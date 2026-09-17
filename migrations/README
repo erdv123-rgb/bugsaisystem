@@ -1,0 +1,3 @@
+Database migrations for the FastAPI backend.
+
+Run `alembic upgrade head` with DATABASE_URL configured.

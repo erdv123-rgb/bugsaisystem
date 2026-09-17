@@ -1,0 +1,8 @@
+.env
+node_modules
+.next
+.git
+.vscode
+__pycache__
+*.pyc
+.pytest_cache
