@@ -1,89 +1,452 @@
-# Document-based RAG Backend (Python)
+# Document-based RAG System
 
-Production-style backend implementation for a document ingestion and query pipeline using:
+A local / internal system for authorized users (site engineers, administrators,
+contractors, managers). Users sign in, upload project documents, and ask questions
+that are answered **only** from their own documents.
 
-- LlamaParse (OCR/parsing to Markdown)
-- Gemini Embeddings (multilingual-ready vectorization)
-- Qdrant (vector storage + payload filtering)
-- Cohere Rerank v3.x (context reranking)
-- Gemini 1.5 Flash (final grounded answer generation)
-- PostgreSQL (document metadata logging)
-
-## Folder Structure
+## Architecture
 
 ```text
-rag_backend/
-  api/
-    routes.py
-    schemas.py
-  config/
-    settings.py
-  database/
-    init_db.py
-    models.py
-    postgres.py
-    repositories.py
-  services/
-    embedding_service.py
-    ingestion_service.py
-    llm_service.py
-    parser_service.py
-    rag_service.py
-    rerank_service.py
-    vector_store_service.py
-  main.py
-  .env.example
+Browser ──► Next.js (frontend + server-side API routes) ──► FastAPI backend
+                                                              ├── PostgreSQL  (users, document metadata)
+                                                              ├── Qdrant      (document chunks + vectors)
+                                                              └── External APIs: LlamaParse, Gemini, Cohere
 ```
 
-## Quick Start
+Document flow:
 
-1. Copy and configure env values:
+1. **Upload**: the file is validated, then parsed to Markdown by **LlamaParse**.
+2. The Markdown is split into chunks and embedded with **Gemini embeddings**.
+3. Chunks are stored in **Qdrant** together with the owner's `user_id` and the `file_id`.
+4. A metadata row (file ID, file name, owner, upload date) is stored in **PostgreSQL**.
 
-```bash
-cp .env.example .env
+Question flow:
+
+1. The question is embedded with Gemini and searched in Qdrant, **filtered by the
+   signed-in user's `user_id`** (and by `file_id` when one document is selected).
+2. **Cohere Rerank** (`rerank-v3.5`) re-orders the results.
+3. **Gemini** (`GEMINI_CHAT_MODEL`) writes an answer grounded only in those chunks.
+
+### Frontend (`src/`)
+
+Routes (Next.js App Router):
+
+| Path | Who | Content |
+|------|-----|---------|
+| `/` | everyone | Sign in (email/username + password), Continue with Google, Create your password. Signed-in users are redirected to their dashboard. |
+| `/dashboard` | signed in | Redirects to the dashboard of the user's role |
+| `/dashboard/admin` | `admin` | System overview, user and role management, document management, own workspace |
+| `/dashboard/site-engineer` | `site_engineer` | Construction progress and reports insights, upload, project documents, AI Q&A |
+| `/dashboard/manager` | `manager` | Project overview, progress summary and reports insights, project documents, AI insights |
+| `/dashboard/contractor` | `contractor` | Assigned project information and construction updates insights, upload, project documents, AI Q&A |
+| `/dashboard/pending` | `pending` | "Account pending approval" |
+
+- Each dashboard page is a server component that loads its data from the backend
+  endpoint for that dashboard (`GET /api/v1/dashboards/<slug>`), which only accepts the
+  matching database role. Opening another role's URL is refused by the backend and the
+  page redirects to the user's own dashboard; signed-out users go to `/`.
+- "Progress", "reports", "assigned project information" and "construction updates" are
+  question shortcuts answered by the AI from the user's **own** documents. There is no
+  separate project/progress database.
+- `app/api/*` are server-side route handlers. The browser only ever calls these; they
+  forward to the backend (`BACKEND_API_URL`) and attach the API key and the user's
+  session token on the server.
+- `lib/backend.ts` is the server-side proxy, `lib/dashboard.ts` the server-side dashboard
+  guard, `lib/roles.ts` the role labels and dashboard paths, `lib/api-client.ts` turns any
+  error into a readable message.
+- Components: `components/LoginView.tsx`, `DashboardShell.tsx` (shared masthead and sign
+  out), `DocumentWorkspace.tsx` (upload, Q&A, own documents), `AdminConsole.tsx`, `StatGrid.tsx`.
+- Styles: `app/globals.css` (design tokens and base elements only),
+  `styles/components.css` (shared components), `styles/auth/login.css`,
+  `styles/dashboards/{admin,site-engineer,manager,contractor}.css`.
+
+### Backend (`rag_backend/`)
+
+FastAPI app with Alembic migrations (`migrations/`) for PostgreSQL.
+
+## Folder structure
+
+```text
+.
+├── docker-compose.yml        PostgreSQL, Qdrant and the backend
+├── Dockerfile                Backend image (Python 3.12, runs as a non-root user)
+├── .env.example              All settings with safe placeholder values
+├── requirements.txt          Backend production dependencies
+├── requirements-dev.txt      Test dependencies
+├── pytest.ini
+├── migrations/               Alembic migrations (document_metadata, users, Google + roles)
+├── rag_backend/
+│   ├── main.py               App setup, startup security checks, error handlers, /health
+│   ├── manage_users.py       Command-line tool to manage accounts and roles
+│   ├── api/
+│   │   ├── routes.py         /api/v1 endpoints
+│   │   └── schemas.py        Request and response models
+│   ├── config/
+│   │   └── settings.py       Settings from environment variables / .env
+│   ├── database/
+│   │   ├── init_db.py        (unused helper; the schema is managed by Alembic)
+│   │   ├── models.py         DocumentMetadata, User
+│   │   ├── postgres.py       Async engine and sessions
+│   │   └── repositories.py
+│   ├── middleware/
+│   │   ├── __init__.py       X-API-Key check (Next.js server ↔ backend)
+│   │   └── auth.py           Signed-in user from the session token; role checks
+│   └── services/
+│       ├── auth_service.py   Password hashing and session tokens
+│       ├── google_oauth_service.py  Sign in with Google (OpenID Connect)
+│       ├── embedding_service.py
+│       ├── errors.py
+│       ├── file_validation.py
+│       ├── ingestion_service.py
+│       ├── llm_service.py
+│       ├── parser_service.py
+│       ├── rag_service.py
+│       ├── rerank_service.py
+│       ├── roles.py          The four roles plus "pending"
+│       └── vector_store_service.py
+├── src/
+│   ├── app/                  Pages (/, /dashboard/<role>) and /api route handlers
+│   ├── components/           LoginView, DashboardShell, DocumentWorkspace, AdminConsole, StatGrid
+│   ├── lib/                  backend proxy, dashboard guard, roles, API client
+│   └── styles/               components.css, auth/login.css, dashboards/<role>.css
+└── tests/                    Backend tests (pytest) and frontend tests (tests/frontend)
 ```
 
-2. Start infrastructure + backend:
+## Authentication and authorization
+
+There are three layers:
+
+1. **User sign-in (always on).** Every document endpoint requires a signed-in user.
+   New users register with **Continue with Google** and then create a password for
+   this system. After that they sign in with their **email (or username) and that
+   password**; Google sign-in stays available as an option. Both methods end in the
+   same application session:
+   - On sign-in the backend issues a session token signed with `AUTH_SECRET_KEY`
+     (HMAC-SHA256) that expires after `SESSION_TTL_HOURS`. The Next.js server keeps it in
+     an **httpOnly, SameSite=Strict cookie**, so page scripts cannot read it.
+   - The backend takes the user's identity **only** from that verified token. Requests
+     that try to send a `user_id` or `role` are rejected (JSON bodies) or ignored (upload form).
+   - Passwords are stored as salted **scrypt** hashes. The Google password is never
+     requested or stored. An account without a password cannot get a session.
+   - Changing a user's password or deactivating the account ends their existing sessions.
+2. **Roles (database, enforced by the backend).** See "Roles" below.
+3. **API key between Next.js and the backend.** The Next.js server sends `API_KEY` as the
+   `X-API-Key` header. The key is read server-side only and is never sent to the browser.
+   Do not create a `NEXT_PUBLIC_` copy of it.
+
+Uploaded documents are stored under the signed-in username in PostgreSQL and Qdrant.
+Searches are filtered by that username, and asking about another user's `file_id`
+returns "Document not found." This is the same for password and Google sign-in.
+
+With `APP_ENV=development`, `API_KEY` and `AUTH_SECRET_KEY` may be empty (a warning is
+logged, and sessions then end on every backend restart). With any other `APP_ENV`, the
+backend **refuses to start** unless both are real secrets of at least 16 characters.
+
+### Roles
+
+| Role | Dashboard | Access |
+|------|-----------|--------|
+| `admin` | `/dashboard/admin` | Own workspace + admin API: users, roles, activate/deactivate, all documents' metadata, delete any document, system overview |
+| `site_engineer` | `/dashboard/site-engineer` | Own workspace: upload, list, delete, query own documents |
+| `manager` | `/dashboard/manager` | Own workspace: upload, list, delete, query own documents |
+| `contractor` | `/dashboard/contractor` | Own workspace: upload, list, delete, query own documents |
+| `pending` | `/dashboard/pending` | Signed in only: no workspace, no admin API |
+
+Each user can open only the dashboard of their own role. Document content stays
+private to its owner for every role; the admin sees other users' file names and owners
+(not content) in order to manage and delete documents.
+
+- Roles are stored in `users.role` (a database check constraint allows only these values).
+- **Google never decides a role.** A first-time Google user is created as `pending`.
+  Only an administrator can assign a role (admin API or `manage_users set-role`).
+- The role is read from the database on **every request** (it is not stored in the
+  session token), so a role change applies immediately.
+- The backend enforces roles with FastAPI dependencies in `rag_backend/middleware/auth.py`:
+  `require_authenticated_user`, `require_workspace_user`, `require_admin`,
+  `require_role("manager")` / `require_roles("admin", "manager")`. Hiding buttons in the
+  page is never relied on.
+- Which roles may use the workspace is defined in one place: `WORKSPACE_ROLES` in
+  `rag_backend/services/roles.py`.
+- An administrator cannot remove their own admin role or deactivate their own account.
+
+### Sign in with Google
+
+Google is used **only to verify identity** (OpenID Connect, scopes `openid email profile`).
+No Gmail or other Google API access is requested, and no Google access token is stored.
+
+Flow:
+
+1. "Continue with Google" opens `/api/auth/google/start` (Next.js). The backend builds
+   Google's authorization URL with a random `state`, `nonce` and PKCE code challenge.
+   These are kept in a signed, 10-minute, httpOnly cookie (`rag_oauth`).
+2. Google sends the browser back to `GOOGLE_REDIRECT_URI`
+   (`/api/auth/google/callback`) with a one-time code.
+3. The backend checks the signature and expiry of the cookie and that `state` matches
+   (CSRF protection), then redeems the code at Google's token endpoint with
+   `GOOGLE_CLIENT_SECRET` and the PKCE verifier (server to server).
+4. The backend validates the ID token's issuer, audience (`GOOGLE_CLIENT_ID`), expiry,
+   nonce and verified email. The token comes directly from Google over HTTPS and is
+   never accepted from the browser.
+5. The backend finds or creates the local account (below) and loads its role from the
+   database.
+6. **If the account has no password yet** (first Google sign-in, or an account created
+   with `--google-only`), no session is issued. The backend returns a signed, single-use
+   setup token (15 minutes, httpOnly `rag_setup` cookie) and the page shows **Create your
+   password**. `POST /auth/password-setup` checks the token, the linked Google account and
+   that no password exists yet, stores the scrypt hash and then issues the normal session.
+   The role is not changed.
+7. If the account already has a password, the normal session is issued straight away.
+   The page then opens the workspace, or "Account pending approval" for `pending` users.
+
+Account matching (never by display name):
+
+1. The Google account ID (`sub`) is already linked: sign in as that account and keep its role.
+2. Otherwise, if an administrator recorded the same email on an account
+   (`manage_users create ... --email` or `set-email`) and that account has no Google
+   account linked yet: link it (Google has verified the email) and keep its role.
+3. Otherwise create a new account with role `pending`. The username is derived from
+   the email (for example `juan` for `juan@gmail.com`, or `juan-2` if taken) and never
+   changes. Names that already own documents are skipped.
+
+If the email is already linked to a *different* Google account, sign-in is refused.
+Repeated sign-ins with the same Google account always resolve to the same user.
+
+Signing out removes the application session only (and cancels an unfinished password
+setup). It does not sign the user out of their Google account.
+
+An existing account created with `--google-only` (for example the first administrator)
+sets its password the same way: **Continue with Google** once, then **Create your
+password**. Its role is kept. An administrator can also set a password directly with
+`manage_users set-password <username>`.
+
+### Managing accounts and roles
 
 ```bash
-docker compose up --build
+# Backend running in Docker (or run "python -m rag_backend.manage_users ..." from the
+# project root with the Python 3.12 virtual environment active):
+
+# Password account
+docker compose exec backend python -m rag_backend.manage_users create maria --role admin
+# Google-only account for a known person: their first Google sign-in links to it
+docker compose exec backend python -m rag_backend.manage_users create juan --role site_engineer --email juan@gmail.com --google-only
+# Assign a role (for example to a "pending" user created by Google sign-in)
+docker compose exec backend python -m rag_backend.manage_users set-role pedro contractor
+docker compose exec backend python -m rag_backend.manage_users set-email ana ana@gmail.com
+docker compose exec backend python -m rag_backend.manage_users set-password maria
+docker compose exec backend python -m rag_backend.manage_users deactivate pedro
+docker compose exec backend python -m rag_backend.manage_users activate pedro
+docker compose exec backend python -m rag_backend.manage_users list
 ```
 
-The backend applies Alembic migrations before starting. PostgreSQL is the single
-metadata database; the Next.js frontend communicates with the backend API and
-does not open its own database connection.
+Administrators can also do this on the admin dashboard (`/dashboard/admin`), which uses
+the admin API: `GET /api/admin/users` and `PATCH /api/admin/users/<username>` with
+`{"role": "manager"}` or `{"is_active": false}`.
 
-For local frontend development, install dependencies and run Next.js separately:
+Usernames are 1-64 characters (lowercase letters, digits, `.`, `-`, `_`) and are
+case-insensitive at sign-in. Passwords must be at least 10 characters. Accounts that
+existed before roles were added start as `pending` until a role is assigned.
+
+## Requirements
+
+- **Python 3.12** for the backend (the Docker image uses `python:3.12-slim`, and
+  `.python-version` pins 3.12). The pinned dependencies are not supported on 3.13+.
+- **Node.js 22.18 or newer** for the frontend.
+- Docker Desktop (or Docker Engine with Compose).
+- API keys for LlamaParse (LlamaCloud), Google Gemini and Cohere.
+
+## Local deployment
+
+1. Create the settings file and fill in real values:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Generate `API_KEY`, `AUTH_SECRET_KEY` and `POSTGRES_PASSWORD` with
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"` (use letters and
+   digits only for the PostgreSQL password).
+
+2. Start PostgreSQL, Qdrant and the backend:
+
+   ```bash
+   docker compose up --build -d
+   ```
+
+   The backend applies the Alembic migrations before it starts.
+
+3. Create the first administrator (password sign-in, or `--email you@gmail.com --google-only`
+   to sign in with Google):
+
+   ```bash
+   docker compose exec backend python -m rag_backend.manage_users create admin --role admin
+   ```
+
+   Optional: to enable Google sign-in, fill in the `GOOGLE_*` settings (see
+   "Google Cloud configuration") and restart the backend and the frontend.
+
+4. Start the frontend:
+
+   ```bash
+   npm install
+   npm run dev          # or: npm run build && npm run start
+   ```
+
+   Open http://localhost:3000 and sign in. Other computers on the internal network can
+   use `http://<this-computer's-IP>:3000`.
+
+### Ports
+
+All ports published by Docker Compose are bound to `127.0.0.1`, so other machines on the
+network cannot reach PostgreSQL, Qdrant or the backend directly.
+
+| Port | Service | Why it is published |
+|------|---------|---------------------|
+| 8000 | Backend | The Next.js server (running outside Docker) calls it |
+| `POSTGRES_HOST_PORT` (default 5432) | PostgreSQL | Only for running the backend, migrations or `manage_users` outside Docker |
+| 6333 | Qdrant | Only for running the backend outside Docker |
+
+If another PostgreSQL already uses port 5432 on your computer, set `POSTGRES_HOST_PORT`
+(for example `5433`) and use the same port in `DATABASE_URL`.
+
+### Changing the PostgreSQL password of an existing database
+
+`POSTGRES_USER` and `POSTGRES_PASSWORD` are only applied when the database volume is first
+created. To change the password of an existing database, update `.env`, then run:
 
 ```bash
-npm install
-npm run dev
+docker compose exec postgres psql -U <POSTGRES_USER> -d <POSTGRES_DB> -c "ALTER USER <POSTGRES_USER> PASSWORD '<new password>';"
+docker compose up -d backend
 ```
 
-Set `NEXT_PUBLIC_API_URL` to the backend URL and keep `CORS_ORIGINS` limited to
-the frontend origins that should be allowed. `NEXT_PUBLIC_API_KEY` must match
-`API_KEY` when API-key authentication is enabled.
+## Environment variables
 
-3. API endpoints:
+See `.env.example` for every setting with a description. The main ones are listed below.
 
-- `POST /api/v1/documents/ingest` (multipart form)
-  - fields: `user_id`, `file`
-- `POST /api/v1/query` (json)
-  - body: `{ "query": "...", "user_id": "...", "file_id": "optional-uuid" }`
+| Variable | Purpose |
+|----------|---------|
+| `GOOGLE_API_KEY`, `LLAMA_CLOUD_API_KEY`, `COHERE_API_KEY` | External API keys |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST_PORT` | Docker PostgreSQL |
+| `DATABASE_URL` | Database URL when the backend runs outside Docker |
+| `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` | Vector database |
+| `GEMINI_EMBEDDING_MODEL`, `GEMINI_CHAT_MODEL` | Gemini models |
+| `CHUNK_SIZE`, `CHUNK_OVERLAP`, `TOP_K_RETRIEVAL`, `TOP_K_RERANK` | Retrieval tuning |
+| `APP_ENV` | `development`, or anything else to enforce secrets |
+| `API_KEY` | Shared secret between the Next.js server and the backend |
+| `AUTH_SECRET_KEY`, `SESSION_TTL_HOURS` | Session signing key and lifetime |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Sign in with Google (optional; all three or none) |
+| `CORS_ORIGINS` | Empty by default (see Security considerations) |
+| `MAX_UPLOAD_SIZE_MB`, `ALLOWED_FILE_TYPES` | Upload limits |
+| `BACKEND_API_URL` | Backend address used by the Next.js server |
 
-## Multi-tenancy Enforcement
+## Supported file types
 
-Qdrant retrieval uses strict payload filters with:
+`pdf, docx, doc, txt, pptx, xlsx, csv, jpg, jpeg, png` (configurable with
+`ALLOWED_FILE_TYPES`), up to `MAX_UPLOAD_SIZE_MB` (default 50 MB).
 
-- `user_id` (always required)
-- `file_id` (optional but enforced when provided)
+Each upload is checked on the backend:
 
-Only vectors matching those payload values are eligible for retrieval.
+- The extension must be allowed. Executable and script types such as `exe`, `bat`,
+  `sh`, `js` and `html` are always blocked.
+- The content must match the extension (PDF header, Office ZIP structure, image
+  signatures, no binary data in `txt`/`csv`).
+- Empty files and files over the size limit are rejected.
+- File names are sanitized: folders such as `../` are removed, along with control and
+  unsafe characters, and the name may be at most 255 characters.
 
-## Validation
+Uploaded files are not stored or served. They are parsed from a temporary file that is
+deleted immediately afterwards.
+
+## API endpoints (backend, all under `/api/v1`, all require `X-API-Key` when set)
+
+| Method and path | Auth | Purpose |
+|-----------------|------|---------|
+| `POST /auth/login` | none | `{ "username": "<email or username>", "password" }` returns a session token |
+| `GET /auth/providers` | none | Which sign-in methods are enabled |
+| `POST /auth/google/start` | none | Google authorization URL + signed transaction |
+| `POST /auth/google/callback` | none | `{ "code", "state", "transaction" }` returns a session token, or `setup_required` + a setup token |
+| `POST /auth/password-setup/info` | setup token | Username and email of the account being set up |
+| `POST /auth/password-setup` | setup token | `{ "setup_token", "password", "password_confirmation" }` creates the first password, returns a session token |
+| `GET /auth/me` | any signed-in user | Username, role and name |
+| `GET /dashboards/{admin,site-engineer,manager,contractor,pending}` | that role only | Dashboard data (own documents; admin also gets the system overview) |
+| `GET /documents` | assigned role | The signed-in user's documents |
+| `DELETE /documents/{file_id}` | assigned role | Delete one of the user's own documents (vectors + metadata) |
+| `POST /documents/ingest` | assigned role | Multipart form with a `file` field |
+| `POST /query` | assigned role | `{ "query": "...", "file_id": "optional-uuid" }` |
+| `GET /admin/users` | admin | All accounts with role and status |
+| `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` |
+| `GET /admin/documents` | admin | Metadata (file name, owner, date) of all documents |
+| `DELETE /admin/documents/{file_id}` | admin | Delete any document (vectors + metadata) |
+| `GET /health` (no prefix) | none | Status of PostgreSQL and Qdrant (503 if either is down) |
+
+## Running the tests
 
 ```bash
-py -3 -m pytest
+# Backend (Python 3.12). External services are replaced by fakes: SQLite instead of
+# PostgreSQL, in-memory Qdrant, and stand-ins for LlamaParse, Gemini and Cohere.
+py -3.12 -m venv .venv
+.venv\Scripts\activate            # Linux/macOS: source .venv/bin/activate
+pip install -r requirements-dev.txt
+python -m pytest
+
+# Frontend
+npm test
 npm run typecheck
 npm run lint
 ```
+
+## Security considerations
+
+- Intended for a **trusted internal network**, not the public internet. To expose it
+  beyond the local network, put it behind HTTPS (the session cookie is marked `Secure`
+  automatically when the site is served over HTTPS).
+- Keep `.env` private. It is ignored by Git and excluded from the Docker image.
+- Use `APP_ENV=production` for the deployed system so missing or placeholder secrets
+  stop the backend from starting.
+- CORS is disabled by default because browsers never call the backend directly. The
+  Next.js server calls it server-to-server, where CORS does not apply. Only set
+  `CORS_ORIGINS` if a browser application must call the backend API itself.
+- Server errors are logged on the backend. Users only see a generic message, never
+  stack traces, connection details or keys.
+- Google sign-in uses state, nonce and PKCE, a fixed redirect URI (no user-supplied
+  redirect targets) and validates the ID token claims server-side. The client secret
+  never leaves the backend.
+- There is no limit on repeated sign-in attempts. This is acceptable on a trusted
+  internal network; add rate limiting before exposing the system more widely.
+- Signing out deletes the session cookie in the browser. A copied token stays valid until
+  it expires, unless the user's password is changed or the account is deactivated.
+
+## Google Cloud configuration
+
+1. Open https://console.cloud.google.com/ and select (or create) a project.
+2. **APIs & Services → OAuth consent screen** (shown as "Google Auth Platform" in newer
+   consoles): choose **External** (or Internal for a Google Workspace organization), fill in
+   the app name and support email, and add only the scopes `openid`, `.../auth/userinfo.email`
+   and `.../auth/userinfo.profile`. While the app is in **Testing**, add each person's
+   Google account under **Test users**.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID**:
+   - Application type: **Web application**
+   - Authorized JavaScript origins: `http://localhost:3000`
+   - Authorized redirect URIs: `http://localhost:3000/api/auth/google/callback`
+4. Copy the client ID and client secret into `.env`:
+
+   ```
+   GOOGLE_CLIENT_ID=<client id>.apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=<client secret>
+   GOOGLE_REDIRECT_URI=http://localhost:3000/api/auth/google/callback
+   ```
+
+5. Restart the backend (`docker compose up -d backend`) and the frontend (`npm run dev`).
+   "Continue with Google" appears on the sign-in panel.
+
+If the system is opened from another address (for example `http://192.168.1.20:3000`),
+add that origin and its `/api/auth/google/callback` redirect URI in Google Cloud and set
+`GOOGLE_REDIRECT_URI` to match. Google accepts plain `http` only for `localhost`; other
+addresses need HTTPS.
+
+## Qdrant payload indexes
+
+The backend creates keyword payload indexes on `user_id` and `file_id` the first time
+it stores chunks (and adds them to an existing collection automatically). Qdrant builds
+them in place, so no data migration or collection recreation is needed. If you change
+`GEMINI_EMBEDDING_MODEL` to a model with a different vector size, use a new
+`QDRANT_COLLECTION` name (the backend reports a clear error otherwise).

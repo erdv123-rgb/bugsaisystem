@@ -5,6 +5,7 @@ from tempfile import NamedTemporaryFile
 from llama_parse import LlamaParse
 
 from rag_backend.config.settings import get_settings
+from rag_backend.services.errors import EmptyDocumentError
 
 logger = logging.getLogger(__name__)
 
@@ -16,8 +17,12 @@ class LlamaParseService:
             api_key=settings.llama_cloud_api_key,
             result_type="markdown",
             parsing_instruction=(
-                "Preserve document structure, headings, bullet points, numbered lists, "
-                "and tables as markdown as accurately as possible."
+                "Read and transcribe everything visible in the document, including text, "
+                "letters, numbers, symbols, layout, headings, bullet points, numbered "
+                "lists, tables, and spacing. Preserve the source exactly as detected. "
+                "Do not correct spelling, characters, numbers, grammar, formatting, or "
+                "any other content. Do not infer missing or unclear information. "
+                "Represent the detected layout as markdown without changing the content."
             ),
             auto_mode=True,
         )
@@ -27,8 +32,10 @@ class LlamaParseService:
         try:
             docs = self.parser.load_data(file_path)
             if not docs:
-                raise ValueError("LlamaParse returned no content.")
+                raise EmptyDocumentError("LlamaParse returned no content.")
             result = "\n\n".join([doc.text for doc in docs if getattr(doc, "text", "")])
+            if not result.strip():
+                raise EmptyDocumentError("LlamaParse returned no readable text.")
             logger.info(f"Successfully parsed file: {file_path}")
             return result
         except Exception as e:

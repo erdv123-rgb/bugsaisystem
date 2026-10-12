@@ -1,4 +1,23 @@
-from pydantic import BaseModel, Field
+import uuid
+from datetime import date, datetime
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+from rag_backend.services.auth_service import (
+    EMAIL_MAX_LENGTH,
+    MAX_PASSWORD_LENGTH,
+    MIN_PASSWORD_LENGTH,
+    normalize_login_identifier,
+)
+
+MAX_QUERY_LENGTH = 4000
+
+# Must match rag_backend.services.roles.ALL_ROLES (checked by a test).
+RoleName = Literal["pending", "admin", "site_engineer", "contractor", "manager"]
+
+# Must match the ck_projects_status check constraint (models.py and migration 0004).
+ProjectStatus = Literal["planning", "ongoing", "on_hold", "completed", "cancelled"]
 
 
 class IngestResponse(BaseModel):
@@ -9,11 +28,585 @@ class IngestResponse(BaseModel):
 
 
 class QueryRequest(BaseModel):
-    query: str = Field(min_length=1)
-    user_id: str = Field(min_length=1)
-    file_id: str | None = None
+    # Unknown fields (for example a client-supplied "user_id") are rejected: the user
+    # is always taken from the signed-in session.
+    model_config = ConfigDict(extra="forbid")
+
+    query: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUERY_LENGTH)
+    ]
+    file_id: uuid.UUID | None = None
 
 
 class QueryResponseModel(BaseModel):
     answer: str
     contexts: list[str]
+
+
+class DocumentSummary(BaseModel):
+    file_id: str
+    filename: str
+    upload_date: datetime
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # An email address or a username.
+    username: str = Field(max_length=EMAIL_MAX_LENGTH)
+    password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+    @field_validator("username")
+    @classmethod
+    def _valid_identifier(cls, value: str) -> str:
+        return normalize_login_identifier(value)
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+    username: str
+    role: RoleName
+
+
+class CurrentUserResponse(BaseModel):
+    username: str
+    role: RoleName
+    name: str | None = None
+
+
+class AuthProvidersResponse(BaseModel):
+    password: bool
+    google: bool
+
+
+class GoogleStartResponse(BaseModel):
+    authorization_url: str
+    transaction: str
+
+
+class GoogleCallbackRequest(BaseModel):
+    # Only the one-time code, the returned state and the signed transaction are accepted.
+    # Identity (sub, email) and role can never be supplied by the client.
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=4096)
+    state: str = Field(min_length=1, max_length=512)
+    transaction: str = Field(min_length=1, max_length=4096)
+
+
+class PasswordSetupRequiredResponse(BaseModel):
+    """Google verified the user, but the account has no password yet: no session is
+    issued until the user creates a password for this system."""
+
+    setup_required: Literal[True] = True
+    setup_token: str
+    expires_in: int
+    username: str
+    email: str | None
+
+
+class PasswordSetupInfoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    setup_token: str = Field(min_length=1, max_length=4096)
+
+
+class PasswordSetupInfoResponse(BaseModel):
+    username: str
+    email: str | None
+
+
+class PasswordSetupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    setup_token: str = Field(min_length=1, max_length=4096)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+    password_confirmation: str = Field(max_length=MAX_PASSWORD_LENGTH)
+
+    @model_validator(mode="after")
+    def _passwords_match(self) -> "PasswordSetupRequest":
+        if self.password != self.password_confirmation:
+            raise ValueError("The passwords do not match.")
+        return self
+
+
+class AdminUserSummary(BaseModel):
+    username: str
+    email: str | None
+    name: str | None
+    role: RoleName
+    is_active: bool
+    has_password: bool
+    google_linked: bool
+    created_at: datetime
+
+
+class AdminDocumentSummary(BaseModel):
+    """Document metadata for the admin dashboard (never the document content)."""
+
+    file_id: str
+    filename: str
+    owner: str
+    upload_date: datetime
+
+
+class AdminOverview(BaseModel):
+    users_total: int
+    users_by_role: dict[str, int]
+    pending_users: int
+    inactive_users: int
+    documents_total: int
+    vector_store: Literal["ok", "unavailable"]
+
+
+class DashboardResponse(BaseModel):
+    dashboard: str
+    username: str
+    role: RoleName
+    name: str | None = None
+    # The signed-in user's own documents (None on the pending page).
+    documents: list[DocumentSummary] | None = None
+    # Only on the admin dashboard.
+    admin: AdminOverview | None = None
+
+
+class DeletedDocumentResponse(BaseModel):
+    deleted: str
+
+
+class AdminUserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: RoleName | None = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_change(self) -> "AdminUserUpdate":
+        if self.role is None and self.is_active is None:
+            raise ValueError("Provide a role or is_active to change.")
+        return self
+
+
+class CreateProjectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Surrounding whitespace is removed; a value that is empty afterwards is rejected.
+    project_code: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+    location: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    start_date: date
+    end_date: date
+    status: ProjectStatus = "planning"
+
+    @model_validator(mode="after")
+    def _end_not_before_start(self) -> "CreateProjectRequest":
+        if self.end_date < self.start_date:
+            raise ValueError("The end date cannot be before the start date.")
+        return self
+
+
+class ProjectResponse(BaseModel):
+    id: str
+    project_code: str
+    name: str
+    location: str
+    latitude: float | None
+    longitude: float | None
+    start_date: date
+    end_date: date
+    status: ProjectStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+class AddProjectMemberRequest(BaseModel):
+    # Only the user to add. The project comes from the URL; the role from the database.
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: uuid.UUID
+
+
+class ProjectMemberResponse(BaseModel):
+    """A project member's public account details (never password or Google fields)."""
+
+    user_id: str
+    username: str
+    name: str | None
+    email: str | None
+    role: RoleName
+    assigned_at: datetime
+
+
+class RemovedProjectMemberResponse(BaseModel):
+    project_id: str
+    user_id: str
+
+
+ProjectDocumentType = Literal["pert_cpm"]
+
+
+class ProjectDocumentResponse(BaseModel):
+    """A project document whose original file was stored (it is not parsed or indexed)."""
+
+    file_id: str
+    filename: str
+    project_id: str
+    project_code: str
+    project_name: str
+    document_type: ProjectDocumentType
+    size_bytes: int
+    uploaded_by: str
+    upload_date: datetime
+
+
+class AssignableUserResponse(BaseModel):
+    """A user who may be added to a project (active, has a role, not yet a member)."""
+
+    user_id: str
+    username: str
+    name: str | None
+    email: str | None
+    role: RoleName
+
+
+class PertCpmBaseline(BaseModel):
+    """The project's PERT-CPM baseline: the contractor's original file, stored unchanged."""
+
+    file_id: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    uploaded_by: str
+    upload_date: datetime
+
+
+class ProjectDetailResponse(ProjectResponse):
+    pert_cpm: PertCpmBaseline | None
+
+
+class UpdateProjectLocationRequest(BaseModel):
+    """A project's map location, chosen by an authorized user (never the device location)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+
+class GeocodePlace(BaseModel):
+    display_name: str
+    latitude: float
+    longitude: float
+
+
+class GeocodeResponse(BaseModel):
+    """Address search suggestions. Nothing is saved until the user confirms a location."""
+
+    query: str
+    results: list[GeocodePlace]
+
+
+class CurrentWeatherResponse(BaseModel):
+    time: str
+    temperature: float
+    weather_code: int | None
+    relative_humidity: float | None
+    precipitation: float | None
+    wind_speed: float | None
+
+
+class DailyForecastResponse(BaseModel):
+    date: str
+    weather_code: int | None
+    temperature_max: float
+    temperature_min: float
+    precipitation_sum: float | None
+    precipitation_probability_max: float | None
+    wind_speed_max: float | None
+
+
+class WeatherAdvisoryResponse(BaseModel):
+    date: str
+    kind: str
+    title: str
+    detail: str
+
+
+class WeatherUnitsResponse(BaseModel):
+    temperature: str
+    precipitation: str
+    precipitation_probability: str
+    wind_speed: str
+
+
+class ProjectWeatherResponse(BaseModel):
+    """The 7-day forecast at the project's stored coordinates.
+
+    status "no-coordinates": the project has no location, so the weather service was not called.
+    advisories is null for roles that are not shown weather notes.
+    """
+
+    status: Literal["ok", "no-coordinates"]
+    latitude: float | None = None
+    longitude: float | None = None
+    timezone: str | None = None
+    units: WeatherUnitsResponse | None = None
+    current: CurrentWeatherResponse | None = None
+    daily: list[DailyForecastResponse] = []
+    advisories: list[WeatherAdvisoryResponse] | None = None
+    missing_project_data: list[str] = []
+    source: str = "Open-Meteo.com (CC BY 4.0)"
+
+
+ActivityCode = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+]
+OptionalText50 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)] | None
+OptionalText255 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] | None
+OptionalText30 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None
+WorkSetting = Literal["outdoor", "indoor", "mixed"]
+
+
+class ProjectActivityInput(BaseModel):
+    """One PERT-CPM activity as typed in by the contractor (never extracted from the file)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: ActivityCode
+    item_no: OptionalText50 = None
+    work_group: OptionalText255 = None
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+    duration_days: int = Field(ge=0, le=3650)
+    # Finish-to-start only, no lags.
+    predecessors: list[ActivityCode] = Field(default_factory=list, max_length=50)
+    unit: OptionalText30 = None
+    quantity: float | None = Field(default=None, ge=0, le=1e12, allow_inf_nan=False)
+    unit_cost: float | None = Field(default=None, ge=0, le=1e12, allow_inf_nan=False)
+    # Quantity x unit cost (filled in when both are given), or a lump sum.
+    amount: float | None = Field(default=None, ge=0, le=1e15, allow_inf_nan=False)
+    work_setting: WorkSetting | None = None
+
+    @model_validator(mode="after")
+    def _clean(self) -> "ProjectActivityInput":
+        for name in ("item_no", "work_group", "unit"):
+            if getattr(self, name) == "":
+                setattr(self, name, None)
+        self.predecessors = list(dict.fromkeys(self.predecessors))
+        if self.quantity is not None and self.unit_cost is not None:
+            computed = round(self.quantity * self.unit_cost, 2)
+            if self.amount is None:
+                self.amount = computed
+            elif abs(self.amount - computed) > 0.01:
+                raise ValueError(
+                    f"Activity {self.code}: the amount does not match quantity × unit cost ({computed:,.2f})."
+                )
+        return self
+
+
+class ReplaceProjectActivitiesRequest(BaseModel):
+    """The project's complete activity list; it replaces the saved list in one transaction."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    activities: list[ProjectActivityInput] = Field(min_length=1, max_length=500)
+
+
+class ProjectActivityResponse(BaseModel):
+    code: str
+    item_no: str | None
+    work_group: str | None
+    description: str
+    duration_days: int
+    predecessors: list[str]
+    unit: str | None
+    quantity: float | None
+    unit_cost: float | None
+    amount: float | None
+    work_setting: WorkSetting | None
+    # Computed by the backend (CPM) from the project start date when the list was saved.
+    planned_start: date
+    planned_finish: date
+    total_float: int
+    is_critical: bool
+
+
+class ActivityScheduleSummaryResponse(BaseModel):
+    activity_count: int
+    project_duration_days: int
+    planned_start: date | None
+    planned_finish: date | None
+    project_end_date: date
+    exceeds_end_date: bool
+    days_beyond_end: int
+    critical_path: list[str]
+    total_amount: float | None
+    activities_with_cost: int
+
+
+class ProjectActivitiesResponse(BaseModel):
+    """A project's PERT-CPM activities as entered by its contractor (source is always 'manual')."""
+
+    project_id: str
+    source: Literal["manual"] = "manual"
+    has_pert_cpm_file: bool
+    entered_by: str | None
+    saved_at: datetime | None
+    activities: list[ProjectActivityResponse]
+    summary: ActivityScheduleSummaryResponse | None
+
+
+RevisionStatus = Literal["pending_review", "confirmed_significant", "not_significant"]
+AlertKind = Literal["pert_cpm_uploaded", "plan_change_confirmed"]
+LetterCategory = Literal["plan_change", "project_concern", "other"]
+
+
+class PertCpmRevisionResponse(BaseModel):
+    """A revised PERT-CPM file and its review. change_summary is typed by the contractor."""
+
+    id: str
+    revision_number: int
+    file_id: str
+    filename: str
+    content_type: str
+    size_bytes: int
+    change_summary: str | None
+    submitted_by: str
+    submitted_at: datetime
+    review_status: RevisionStatus
+    reviewed_by: str | None
+    reviewed_at: datetime | None
+    review_note: str | None
+
+
+class ReviewRevisionRequest(BaseModel):
+    """An explicit review decision; a plan change is only confirmed by this action."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["confirmed_significant", "not_significant"]
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class AlertSourceResponse(BaseModel):
+    file_id: str | None
+    filename: str | None
+    revision_id: str | None
+    revision_number: int | None
+
+
+class ManagerAlertResponse(BaseModel):
+    id: str
+    kind: AlertKind
+    title: str
+    project_id: str
+    project_name: str
+    project_code: str
+    event_date: datetime
+    source: AlertSourceResponse
+    status: str
+    detail: str | None
+    actor: str | None
+
+
+class SendLetterRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_id: uuid.UUID
+    category: LetterCategory
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
+    revision_id: uuid.UUID | None = None
+
+
+class ProjectLetterResponse(BaseModel):
+    id: str
+    project_id: str
+    sender: str
+    recipient_id: str
+    recipient_username: str
+    recipient_name: str | None
+    category: LetterCategory
+    subject: str
+    body: str
+    revision_number: int | None
+    sent_at: datetime
+    read_at: datetime | None
+
+
+class NotificationLetterResponse(BaseModel):
+    id: str
+    project_id: str
+    project_name: str
+    project_code: str
+    sender: str
+    category: LetterCategory
+    subject: str
+    body: str
+    revision_number: int | None
+    sent_at: datetime
+
+
+class ContractorNotificationResponse(BaseModel):
+    id: str
+    read: bool
+    read_at: datetime | None
+    created_at: datetime
+    letter: NotificationLetterResponse
+
+
+class ContractorNotificationsResponse(BaseModel):
+    unread_count: int
+    notifications: list[ContractorNotificationResponse]
+
+
+class RecommendationFactResponse(BaseModel):
+    """One piece of project data a recommendation may cite (ID such as S1 or W2)."""
+
+    id: str
+    source: str
+    label: str
+    text: str
+
+
+class MissingDataResponse(BaseModel):
+    key: str
+    label: str
+    reason: str
+    integration_needed: str
+
+
+class RecommendationItemResponse(BaseModel):
+    title: str
+    recommendation: str
+    category: str
+    priority: str
+    basis: list[str]
+
+
+class ProjectRecommendationsResponse(BaseModel):
+    """AI construction recommendations grounded in the project's own data (decision support only).
+
+    status "insufficient-data": there was nothing to ground recommendations on, so the model
+    was not called. facts lists every piece of data the model was given; missing_data lists
+    what the system does not store yet.
+    """
+
+    status: Literal["ok", "insufficient-data"]
+    project_id: str
+    generated_at: datetime | None = None
+    model: str | None = None
+    reused: bool = False
+    recommendations: list[RecommendationItemResponse] = []
+    withheld: int = 0
+    limitations: list[str] = []
+    facts: list[RecommendationFactResponse]
+    missing_data: list[MissingDataResponse]
+    weather_status: str
+    disclaimer: str = (
+        "Decision support only. Recommendations are generated from the data listed here; a forecast is not "
+        "a guarantee, and no schedule, cost, progress record or decision is changed automatically."
+    )

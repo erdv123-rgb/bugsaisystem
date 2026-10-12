@@ -1,8 +1,17 @@
 .env
+.env.*
 node_modules
 .next
 .git
 .vscode
+.venv
+venv
 __pycache__
 *.pyc
 .pytest_cache
+*.tsbuildinfo
+# The image only runs the Python backend; the frontend and tests are not needed in it.
+src
+tests
+# Original project files stored by a locally run backend
+storage

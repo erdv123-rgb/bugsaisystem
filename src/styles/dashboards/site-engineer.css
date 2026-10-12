@@ -1,0 +1,4 @@
+/* Site engineer dashboard: progress and report insights next to each other. */
+.dash-site-engineer .insight-grid { display: grid; gap: 20px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dash-site-engineer .insight-grid .panel:first-child { background: #e6eee4; }
+@media (max-width: 720px) { .dash-site-engineer .insight-grid { grid-template-columns: 1fr; } }

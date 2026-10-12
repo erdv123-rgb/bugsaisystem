@@ -1,9 +1,30 @@
 import uuid
+from collections.abc import Sequence
+from datetime import date, datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rag_backend.database.models import DocumentMetadata
+from rag_backend.database.models import (
+    ContractorNotification,
+    DocumentMetadata,
+    ManagerAlert,
+    PertCpmRevision,
+    Project,
+    ProjectActivity,
+    ProjectLetter,
+    ProjectMember,
+    User,
+)
+from rag_backend.services.roles import PENDING
+
+
+def upload_alert(project_id: uuid.UUID, document_id: uuid.UUID) -> ManagerAlert:
+    """The managers' alert for an uploaded PERT-CPM file (one per stored file)."""
+    return ManagerAlert(
+        project_id=project_id, kind="pert_cpm_uploaded", document_id=document_id,
+        dedupe_key=f"pert_cpm_uploaded:{document_id}",
+    )
 
 
 class DocumentMetadataRepository:
@@ -17,6 +38,54 @@ class DocumentMetadataRepository:
         await self.session.refresh(document)
         return document
 
+    async def create_project_document(
+        self,
+        *,
+        file_id: uuid.UUID,
+        filename: str,
+        user_id: str,
+        project_id: uuid.UUID,
+        document_type: str,
+        storage_key: str,
+        size_bytes: int,
+        also_add: Sequence[object] = (),
+    ) -> DocumentMetadata:
+        """A project document whose original file is kept in document storage.
+
+        also_add: rows saved in the same commit (for example the managers' upload alert).
+        """
+        document = DocumentMetadata(
+            file_id=file_id,
+            filename=filename,
+            user_id=user_id,
+            project_id=project_id,
+            document_type=document_type,
+            storage_key=storage_key,
+            size_bytes=size_bytes,
+        )
+        self.session.add(document)
+        await self.session.flush()  # rows in also_add may refer to the document
+        self.session.add_all(list(also_add))
+        await self.session.commit()
+        await self.session.refresh(document)
+        return document
+
+    async def get_project_document(
+        self, project_id: uuid.UUID, document_type: str
+    ) -> DocumentMetadata | None:
+        """The project's document of this type (for example its PERT-CPM baseline)."""
+        stmt = (
+            select(DocumentMetadata)
+            .where(
+                DocumentMetadata.project_id == project_id,
+                DocumentMetadata.document_type == document_type,
+            )
+            .order_by(DocumentMetadata.upload_date)
+            .limit(1)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def get_document_by_id(
         self, file_id: uuid.UUID, user_id: str
     ) -> DocumentMetadata | None:
@@ -27,8 +96,444 @@ class DocumentMetadataRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def list_documents(self, user_id: str) -> list[DocumentMetadata]:
+        stmt = (
+            select(DocumentMetadata)
+            .where(DocumentMetadata.user_id == user_id)
+            .order_by(DocumentMetadata.upload_date.desc(), DocumentMetadata.filename)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def get_document(self, file_id: uuid.UUID) -> DocumentMetadata | None:
+        """Any owner's document (admin use only)."""
+        return await self.session.get(DocumentMetadata, file_id)
+
+    async def list_all_documents(self, limit: int = 500) -> list[DocumentMetadata]:
+        """All documents' metadata, newest first (admin use only)."""
+        stmt = (
+            select(DocumentMetadata)
+            .order_by(DocumentMetadata.upload_date.desc(), DocumentMetadata.filename)
+            .limit(limit)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def count_all_documents(self) -> int:
+        result = await self.session.execute(select(func.count()).select_from(DocumentMetadata))
+        return int(result.scalar_one())
+
+    async def has_documents(self, user_id: str) -> bool:
+        stmt = select(DocumentMetadata.file_id).where(DocumentMetadata.user_id == user_id).limit(1)
+        result = await self.session.execute(stmt)
+        return result.first() is not None
+
     async def delete_document(self, file_id: uuid.UUID) -> None:
         document = await self.session.get(DocumentMetadata, file_id)
         if document is not None:
             await self.session.delete(document)
             await self.session.commit()
+
+
+class UserRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def get_by_username(self, username: str) -> User | None:
+        result = await self.session.execute(select(User).where(User.username == username))
+        return result.scalar_one_or_none()
+
+    async def get_by_id(self, user_id: uuid.UUID) -> User | None:
+        return await self.session.get(User, user_id)
+
+    async def get_by_email(self, email: str) -> User | None:
+        result = await self.session.execute(select(User).where(User.email == email.lower()))
+        return result.scalar_one_or_none()
+
+    async def get_by_google_subject(self, subject: str) -> User | None:
+        result = await self.session.execute(select(User).where(User.google_subject_id == subject))
+        return result.scalar_one_or_none()
+
+    async def count_by_role(self) -> dict[str, int]:
+        result = await self.session.execute(select(User.role, func.count()).group_by(User.role))
+        return {role: int(count) for role, count in result.all()}
+
+    async def count_inactive(self) -> int:
+        result = await self.session.execute(
+            select(func.count()).select_from(User).where(User.is_active.is_(False))
+        )
+        return int(result.scalar_one())
+
+    async def list_users(self) -> list[User]:
+        result = await self.session.execute(select(User).order_by(User.username))
+        return list(result.scalars().all())
+
+    async def create_user(
+        self,
+        username: str,
+        password_hash: str | None,
+        *,
+        role: str = PENDING,
+        email: str | None = None,
+        name: str | None = None,
+        google_subject_id: str | None = None,
+    ) -> User:
+        user = User(
+            username=username,
+            password_hash=password_hash,
+            role=role,
+            email=email.lower() if email else None,
+            name=name,
+            google_subject_id=google_subject_id,
+            is_active=True,
+        )
+        self.session.add(user)
+        await self.session.commit()
+        await self.session.refresh(user)
+        return user
+
+    async def update_user(
+        self,
+        user: User,
+        *,
+        password_hash: str | None = None,
+        is_active: bool | None = None,
+        role: str | None = None,
+        email: str | None = None,
+        name: str | None = None,
+        google_subject_id: str | None = None,
+    ) -> User:
+        if password_hash is not None:
+            user.password_hash = password_hash
+        if is_active is not None:
+            user.is_active = is_active
+        if role is not None:
+            user.role = role
+        if email is not None:
+            user.email = email.lower()
+        if name is not None:
+            user.name = name
+        if google_subject_id is not None:
+            user.google_subject_id = google_subject_id
+        await self.session.commit()
+        await self.session.refresh(user)
+        return user
+
+
+class ProjectRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create_project(
+        self,
+        project_code: str,
+        name: str,
+        location: str,
+        start_date: date,
+        end_date: date,
+        latitude: float | None = None,
+        longitude: float | None = None,
+        status: str = "planning",
+    ) -> Project:
+        project = Project(
+            project_code=project_code,
+            name=name,
+            location=location,
+            latitude=latitude,
+            longitude=longitude,
+            start_date=start_date,
+            end_date=end_date,
+            status=status,
+        )
+        self.session.add(project)
+        await self.session.commit()
+        await self.session.refresh(project)
+        return project
+
+    async def update_location(self, project: Project, *, latitude: float, longitude: float) -> Project:
+        project.latitude = latitude
+        project.longitude = longitude
+        await self.session.commit()
+        await self.session.refresh(project)
+        return project
+
+    async def get_project(self, project_id: uuid.UUID) -> Project | None:
+        return await self.session.get(Project, project_id)
+
+    async def get_project_by_code(self, project_code: str) -> Project | None:
+        result = await self.session.execute(select(Project).where(Project.project_code == project_code))
+        return result.scalar_one_or_none()
+
+    async def create_project_with_baseline(
+        self,
+        *,
+        project_code: str,
+        name: str,
+        location: str,
+        start_date: date,
+        end_date: date,
+        latitude: float | None,
+        longitude: float | None,
+        status: str,
+        member_id: uuid.UUID,
+        document: DocumentMetadata,
+    ) -> Project:
+        """Create a project, its first member and its baseline document in ONE commit.
+
+        Either all of them exist afterwards or none do (a duplicate project code raises
+        IntegrityError and nothing is saved). The managers' upload alert is saved with them.
+        """
+        project = Project(
+            id=uuid.uuid4(),
+            project_code=project_code,
+            name=name,
+            location=location,
+            latitude=latitude,
+            longitude=longitude,
+            start_date=start_date,
+            end_date=end_date,
+            status=status,
+        )
+        document.project_id = project.id
+        self.session.add_all([project, ProjectMember(project_id=project.id, user_id=member_id), document])
+        self.session.add(upload_alert(project.id, document.file_id))
+        await self.session.commit()
+        await self.session.refresh(project)
+        return project
+
+    async def get_member(self, project_id: uuid.UUID, user_id: uuid.UUID) -> ProjectMember | None:
+        stmt = select(ProjectMember).where(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == user_id,
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def add_member(self, project_id: uuid.UUID, user_id: uuid.UUID) -> ProjectMember:
+        member = ProjectMember(project_id=project_id, user_id=user_id)
+        self.session.add(member)
+        await self.session.commit()
+        await self.session.refresh(member)
+        return member
+
+    async def list_members(self, project_id: uuid.UUID) -> list[tuple[ProjectMember, User]]:
+        """Each membership of the project with its user, ordered by username."""
+        stmt = (
+            select(ProjectMember, User)
+            .join(User, ProjectMember.user_id == User.id)
+            .where(ProjectMember.project_id == project_id)
+            .order_by(User.username)
+        )
+        result = await self.session.execute(stmt)
+        return [(member, user) for member, user in result.all()]
+
+    async def remove_member(self, member: ProjectMember) -> None:
+        """Delete only the membership row; the user account is kept."""
+        await self.session.delete(member)
+        await self.session.commit()
+
+    async def list_projects_for_user(self, user_id: uuid.UUID) -> list[Project]:
+        stmt = (
+            select(Project)
+            .join(ProjectMember, ProjectMember.project_id == Project.id)
+            .where(ProjectMember.user_id == user_id)
+            .order_by(Project.start_date.desc(), Project.project_code)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_projects(self) -> list[Project]:
+        """Every project (for the roles that manage all projects), in the same order as above."""
+        stmt = select(Project).order_by(Project.start_date.desc(), Project.project_code)
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_assignable_users(self, project_id: uuid.UUID) -> list[User]:
+        """Active users with an assigned role who are not yet members of the project."""
+        members = select(ProjectMember.user_id).where(ProjectMember.project_id == project_id)
+        stmt = (
+            select(User)
+            .where(User.is_active.is_(True), User.role != PENDING, User.id.not_in(members))
+            .order_by(User.username)
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+
+class ProjectActivityRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[ProjectActivity]:
+        result = await self.session.execute(
+            select(ProjectActivity).where(ProjectActivity.project_id == project_id).order_by(ProjectActivity.sort_order)
+        )
+        return list(result.scalars().all())
+
+    async def replace(self, project_id: uuid.UUID, activities: list[ProjectActivity]) -> None:
+        """Replace the project's whole activity list in one transaction (all or nothing)."""
+        try:
+            await self.session.execute(delete(ProjectActivity).where(ProjectActivity.project_id == project_id))
+            self.session.add_all(activities)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+
+class PertCpmRevisionRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[tuple[PertCpmRevision, DocumentMetadata]]:
+        result = await self.session.execute(
+            select(PertCpmRevision, DocumentMetadata)
+            .join(DocumentMetadata, DocumentMetadata.file_id == PertCpmRevision.document_id)
+            .where(PertCpmRevision.project_id == project_id)
+            .order_by(PertCpmRevision.revision_number.desc())
+        )
+        return [(revision, document) for revision, document in result.all()]
+
+    async def get(self, project_id: uuid.UUID, revision_id: uuid.UUID) -> tuple[PertCpmRevision, DocumentMetadata] | None:
+        result = await self.session.execute(
+            select(PertCpmRevision, DocumentMetadata)
+            .join(DocumentMetadata, DocumentMetadata.file_id == PertCpmRevision.document_id)
+            .where(PertCpmRevision.project_id == project_id, PertCpmRevision.id == revision_id)
+        )
+        row = result.first()
+        return (row[0], row[1]) if row else None
+
+    async def next_number(self, project_id: uuid.UUID) -> int:
+        result = await self.session.execute(
+            select(func.max(PertCpmRevision.revision_number)).where(PertCpmRevision.project_id == project_id)
+        )
+        return int(result.scalar_one() or 0) + 1
+
+    async def create(self, document: DocumentMetadata, revision: PertCpmRevision) -> PertCpmRevision:
+        """The stored file's row, the revision and the managers' upload alert, in ONE commit."""
+        try:
+            self.session.add(document)
+            await self.session.flush()  # the revision refers to the document row
+            self.session.add_all([revision, upload_alert(revision.project_id, document.file_id)])
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(revision)
+        return revision
+
+    async def record_review(
+        self, revision: PertCpmRevision, *, decision: str, note: str, reviewer: str
+    ) -> PertCpmRevision | None:
+        """Record the review once (None when it was already reviewed). A confirmed significant
+        change adds the managers' plan-change alert in the same commit."""
+        try:
+            result = await self.session.execute(
+                update(PertCpmRevision)
+                .where(PertCpmRevision.id == revision.id, PertCpmRevision.review_status == "pending_review")
+                .values(review_status=decision, review_note=note, reviewed_by=reviewer, reviewed_at=datetime.now(timezone.utc))
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                await self.session.rollback()
+                return None
+            if decision == "confirmed_significant":
+                self.session.add(
+                    ManagerAlert(
+                        project_id=revision.project_id, kind="plan_change_confirmed", revision_id=revision.id,
+                        document_id=revision.document_id, dedupe_key=f"plan_change_confirmed:{revision.id}",
+                    )
+                )
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(revision)
+        return revision
+
+
+class ManagerAlertRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_alerts(self, project_ids: list[uuid.UUID] | None, limit: int = 100) -> list[tuple]:
+        """Alerts with their project, file and revision; project_ids None means every project."""
+        stmt = (
+            select(ManagerAlert, Project, DocumentMetadata, PertCpmRevision)
+            .join(Project, Project.id == ManagerAlert.project_id)
+            .outerjoin(DocumentMetadata, DocumentMetadata.file_id == ManagerAlert.document_id)
+            .outerjoin(PertCpmRevision, PertCpmRevision.id == ManagerAlert.revision_id)
+            .order_by(ManagerAlert.created_at.desc())
+            .limit(limit)
+        )
+        if project_ids is not None:
+            stmt = stmt.where(ManagerAlert.project_id.in_(project_ids))
+        rows = (await self.session.execute(stmt)).all()
+        # An upload alert of a revised file shows that revision's current review status.
+        file_ids = [document.file_id for _, _, document, _ in rows if document is not None]
+        by_document: dict[uuid.UUID, PertCpmRevision] = {}
+        if file_ids:
+            found = await self.session.execute(select(PertCpmRevision).where(PertCpmRevision.document_id.in_(file_ids)))
+            by_document = {revision.document_id: revision for revision in found.scalars().all()}
+        return [
+            (alert, project, document, revision or (by_document.get(document.file_id) if document is not None else None))
+            for alert, project, document, revision in rows
+        ]
+
+
+class LetterRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def send(self, letter: ProjectLetter) -> tuple[ProjectLetter, ContractorNotification]:
+        """The letter and its notification for the recipient, in ONE commit."""
+        letter.id = letter.id or uuid.uuid4()
+        notification = ContractorNotification(recipient_id=letter.recipient_id, letter_id=letter.id)
+        try:
+            self.session.add(letter)
+            await self.session.flush()  # the notification refers to the letter row
+            self.session.add(notification)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(letter)
+        await self.session.refresh(notification)
+        return letter, notification
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[tuple]:
+        result = await self.session.execute(
+            select(ProjectLetter, User, ContractorNotification)
+            .join(User, User.id == ProjectLetter.recipient_id)
+            .join(ContractorNotification, ContractorNotification.letter_id == ProjectLetter.id)
+            .where(ProjectLetter.project_id == project_id)
+            .order_by(ProjectLetter.sent_at.desc())
+        )
+        return [tuple(row) for row in result.all()]
+
+    def _notifications_for(self, recipient_id: uuid.UUID):
+        # Only letters to this user, on projects they are still a member of.
+        return (
+            select(ContractorNotification, ProjectLetter, Project, PertCpmRevision)
+            .join(ProjectLetter, ProjectLetter.id == ContractorNotification.letter_id)
+            .join(Project, Project.id == ProjectLetter.project_id)
+            .join(ProjectMember, (ProjectMember.project_id == Project.id) & (ProjectMember.user_id == recipient_id))
+            .outerjoin(PertCpmRevision, PertCpmRevision.id == ProjectLetter.revision_id)
+            .where(ContractorNotification.recipient_id == recipient_id, ProjectLetter.recipient_id == recipient_id)
+        )
+
+    async def list_notifications(self, recipient_id: uuid.UUID, limit: int = 100) -> list[tuple]:
+        stmt = self._notifications_for(recipient_id).order_by(ProjectLetter.sent_at.desc()).limit(limit)
+        return [tuple(row) for row in (await self.session.execute(stmt)).all()]
+
+    async def get_notification(self, recipient_id: uuid.UUID, notification_id: uuid.UUID) -> tuple | None:
+        stmt = self._notifications_for(recipient_id).where(ContractorNotification.id == notification_id)
+        row = (await self.session.execute(stmt)).first()
+        return tuple(row) if row else None
+
+    async def mark_read(self, notification: ContractorNotification) -> ContractorNotification:
+        if notification.read_at is None:
+            notification.read_at = datetime.now(timezone.utc)
+            await self.session.commit()
+            await self.session.refresh(notification)
+        return notification

@@ -1,30 +1,133 @@
+/* Truly global styles only: design tokens and base HTML elements.
+   Shared components: src/styles/components.css. Sign-in page: src/styles/auth/login.css.
+   Role dashboards: src/styles/dashboards/<role>.css. */
+
 @import "tailwindcss";
 
-:root { --ink: #16231f; --muted: #60706a; --paper: #f3f5ef; --panel: #fffef9; --line: #d8dfd5; --accent: #e06d45; }
-* { box-sizing: border-box; }
-body { margin: 0; background: radial-gradient(circle at 12% 8%, #e5eee2 0, transparent 34rem), var(--paper); color: var(--ink); font-family: Georgia, "Times New Roman", serif; }
-button, input, textarea { font: inherit; }
-.shell { margin: 0 auto; max-width: 1120px; padding: 64px 24px 96px; }
-.masthead { max-width: 700px; }
-.kicker { color: var(--accent); font-family: ui-sans-serif, system-ui, sans-serif; font-size: .75rem; font-weight: 700; letter-spacing: .12em; margin: 0 0 14px; text-transform: uppercase; }
-h1 { font-size: clamp(2.7rem, 7vw, 5.8rem); line-height: .95; margin: 0; max-width: 780px; }
-.intro { color: var(--muted); font-size: 1.2rem; line-height: 1.5; margin: 24px 0 0; max-width: 580px; }
-.workspace { display: grid; gap: 20px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 64px; }
-.panel, .answer { background: color-mix(in srgb, var(--panel) 90%, transparent); border: 1px solid var(--line); padding: 28px; }
-.panel-query { background: #e6eee4; }
-.panel-heading { display: flex; gap: 16px; min-height: 84px; }
-.step { color: var(--accent); font-family: ui-sans-serif, system-ui, sans-serif; font-size: .8rem; font-weight: 800; }
-h2 { font-size: 1.45rem; margin: 0; }
-.panel p { color: var(--muted); line-height: 1.45; margin: 8px 0 0; }
-.form-stack { display: grid; gap: 18px; margin-top: 28px; }
-label { color: var(--muted); display: grid; font-family: ui-sans-serif, system-ui, sans-serif; font-size: .8rem; font-weight: 700; gap: 8px; letter-spacing: .02em; }
-input, textarea { background: #fff; border: 1px solid var(--line); border-radius: 2px; color: var(--ink); padding: 12px; width: 100%; }
-textarea { min-height: 120px; resize: vertical; }
-button { background: var(--ink); border: 0; border-radius: 2px; color: white; cursor: pointer; padding: 13px 16px; }
-button:disabled { cursor: wait; opacity: .55; }
-.status { color: var(--accent); font-family: ui-sans-serif, system-ui, sans-serif; margin: 20px 0 0; }
-.answer { margin-top: 20px; }
-.answer-text { font-size: 1.4rem; line-height: 1.4; max-width: 820px; }
-.answer h2 { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 20px; }
-.answer ul { color: var(--muted); line-height: 1.55; padding-left: 20px; }
-@media (max-width: 720px) { .shell { padding-top: 40px; } .workspace { grid-template-columns: 1fr; margin-top: 40px; } h1 { font-size: 3.4rem; } }
+:root {
+  --ink: #16231f;
+  --muted: #60706a;
+  --paper: #f3f5ef;
+  --panel: #fffef9;
+  --line: #d8dfd5;
+  --accent: #e06d45;
+
+  /* Text placed directly on the darkened page background (not inside a card). */
+  --on-image: #ffffff;
+  --on-image-muted: rgba(255, 255, 255, 0.86);
+  --accent-on-image: #ffb08f;
+
+  /* Sticky site header (src/styles/header.css). */
+  --header-bg: #fbf1cf;
+  --header-line: #e6d6a3;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  min-height: 100%;
+  margin: 0;
+}
+
+body {
+  /* Shown only if the background image cannot load. */
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+/* Page background for every page, in layers:
+   1-2. body::before  the photo (public/images/background.jpg), blurred by CSS only
+   3.   body::after   dark see-through overlay for readable text
+   4.   page content  normal flow, above both layers and never blurred
+   5.   site header   sticky, above everything (z-index in header.css)
+   Both layers are position: fixed, so the background stays put while the page scrolls
+   (this also works on mobile browsers, unlike background-attachment: fixed). */
+body::before,
+body::after {
+  content: "";
+  pointer-events: none;
+  position: fixed;
+}
+
+body::before {
+  /* Extends past the screen edges so the blur has no faded border. */
+  inset: -40px;
+  z-index: -2;
+  background: url("/images/background.jpg") center / cover no-repeat;
+  filter: blur(8px);
+}
+
+body::after {
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(rgba(10, 18, 15, 0.55), rgba(10, 18, 15, 0.68));
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+h1 {
+  font-size: clamp(2.7rem, 7vw, 5.8rem);
+  line-height: 0.95;
+  margin: 0;
+  max-width: 780px;
+}
+
+h2 {
+  font-size: 1.45rem;
+  margin: 0;
+}
+
+label {
+  color: var(--muted);
+  display: grid;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-size: 0.8rem;
+  font-weight: 700;
+  gap: 8px;
+  letter-spacing: 0.02em;
+}
+
+input,
+select,
+textarea {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: var(--ink);
+  padding: 12px;
+  width: 100%;
+}
+
+textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+button {
+  background: var(--ink);
+  border: 0;
+  border-radius: 2px;
+  color: white;
+  cursor: pointer;
+  padding: 13px 16px;
+}
+
+button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+@media (max-width: 720px) {
+  h1 {
+    font-size: 3.4rem;
+  }
+}

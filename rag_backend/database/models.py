@@ -1,21 +1,355 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime, timezone
 
-from sqlalchemy import DateTime, String, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    JSON,
+    Numeric,
+    String,
+    UniqueConstraint,
+    Uuid,
+    func,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from rag_backend.database.postgres import Base
+from rag_backend.services.roles import (
+    ACTIVITY_SOURCES,
+    ALERT_KINDS,
+    ALL_ROLES,
+    LETTER_CATEGORIES,
+    PENDING,
+    PROJECT_DOCUMENT_UPLOADERS,
+    REVISION_STATUSES,
+    WORK_SETTINGS,
+)
+
+ROLE_CHECK_SQL = "role IN (" + ", ".join(f"'{role}'" for role in ALL_ROLES) + ")"
+
+PROJECT_STATUS_CHECK_SQL = (
+    "status IN ('planning', 'ongoing', 'on_hold', 'completed', 'cancelled')"
+)
+
+DOCUMENT_TYPE_CHECK_SQL = (
+    "document_type IS NULL OR document_type IN ("
+    + ", ".join(f"'{document_type}'" for document_type in PROJECT_DOCUMENT_UPLOADERS)
+    + ")"
+)
 
 
 class DocumentMetadata(Base):
     __tablename__ = "document_metadata"
+    __table_args__ = (CheckConstraint(DOCUMENT_TYPE_CHECK_SQL, name="ck_document_metadata_document_type"),)
 
     file_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
     filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    # Username of the authenticated owner (see User.username).
     user_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     upload_date: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    # Project documents only (for example a PERT-CPM); NULL for documents uploaded to the
+    # document Q&A workspace. A project with documents cannot be deleted.
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    document_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Where the original file is kept (relative to the document storage directory) and its
+    # size. NULL for workspace documents, whose original file is not kept.
+    storage_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class User(Base):
+    __tablename__ = "users"
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_users_username"),
+        UniqueConstraint("email", name="uq_users_email"),
+        UniqueConstraint("google_subject_id", name="uq_users_google_subject_id"),
+        CheckConstraint(ROLE_CHECK_SQL, name="ck_users_role"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    # Permanent account name. It is also the owner key of documents.
+    username: Mapped[str] = mapped_column(String(64), nullable=False)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    google_subject_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    role: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=PENDING, server_default=PENDING
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=true()
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    __table_args__ = (
+        UniqueConstraint("project_code", name="uq_projects_project_code"),
+        CheckConstraint(
+            PROJECT_STATUS_CHECK_SQL,
+            name="ck_projects_status",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    project_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    location: Mapped[str] = mapped_column(String(500), nullable=False)
+
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+
+    status: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="planning",
+        server_default="planning",
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "user_id",
+            name="uq_project_members_project_user",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    assigned_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
+ACTIVITY_WORK_SETTING_CHECK_SQL = (
+    "work_setting IS NULL OR work_setting IN (" + ", ".join(f"'{value}'" for value in WORK_SETTINGS) + ")"
+)
+ACTIVITY_SOURCE_CHECK_SQL = "source IN (" + ", ".join(f"'{value}'" for value in ACTIVITY_SOURCES) + ")"
+
+
+class ProjectActivity(Base):
+    """One PERT-CPM activity of a project, typed in by the project's contractor.
+
+    The contractor enters it from their own PERT-CPM; it is never extracted from the uploaded
+    file, which stays unchanged (source is always 'manual'). planned_start, planned_finish,
+    total_float and is_critical are computed by the backend (CPM) when the list is saved.
+    The whole list of a project is replaced in one transaction on every save.
+    """
+
+    __tablename__ = "project_activities"
+    __table_args__ = (
+        UniqueConstraint("project_id", "code", name="uq_project_activities_project_code"),
+        CheckConstraint("duration_days >= 0", name="ck_project_activities_duration"),
+        CheckConstraint(
+            "(quantity IS NULL OR quantity >= 0) AND (unit_cost IS NULL OR unit_cost >= 0) AND (amount IS NULL OR amount >= 0)",
+            name="ck_project_activities_costs",
+        ),
+        CheckConstraint(ACTIVITY_WORK_SETTING_CHECK_SQL, name="ck_project_activities_work_setting"),
+        CheckConstraint(ACTIVITY_SOURCE_CHECK_SQL, name="ck_project_activities_source"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(20), nullable=False)
+    item_no: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    work_group: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    description: Mapped[str] = mapped_column(String(500), nullable=False)
+    duration_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Codes of the activities that must finish first (finish-to-start, no lags).
+    predecessors: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    unit: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    quantity: Mapped[float | None] = mapped_column(Numeric(16, 3, asdecimal=False), nullable=True)
+    unit_cost: Mapped[float | None] = mapped_column(Numeric(16, 2, asdecimal=False), nullable=True)
+    # Quantity x unit cost, or a lump sum when only the total is known.
+    amount: Mapped[float | None] = mapped_column(Numeric(18, 2, asdecimal=False), nullable=True)
+    work_setting: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    planned_start: Mapped[date] = mapped_column(Date, nullable=False)
+    planned_finish: Mapped[date] = mapped_column(Date, nullable=False)
+    total_float: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_critical: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual", server_default="manual")
+    # Username of the contractor who saved the list (see User.username).
+    entered_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+def _utcnow() -> datetime:
+    # Set by the app (microseconds) so events created close together keep their order.
+    return datetime.now(timezone.utc)
+
+
+def _in_list(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN (" + ", ".join(f"'{value}'" for value in values) + ")"
+
+
+class PertCpmRevision(Base):
+    """A revised PERT-CPM file uploaded by the project's contractor, and its review.
+
+    The original baseline (the project's first PERT-CPM document) is never replaced: each
+    revision is a separate stored file. A revision only counts as a plan change after a
+    manager or site engineer reviews it and explicitly confirms the change is significant.
+    """
+
+    __tablename__ = "pert_cpm_revisions"
+    __table_args__ = (
+        UniqueConstraint("document_id", name="uq_pert_cpm_revisions_document"),
+        UniqueConstraint("project_id", "revision_number", name="uq_pert_cpm_revisions_project_number"),
+        CheckConstraint(_in_list("review_status", REVISION_STATUSES), name="ck_pert_cpm_revisions_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # The stored file (document_metadata row of type pert_cpm). Deleting the document
+    # removes the revision and its alerts with it.
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("document_metadata.file_id", ondelete="CASCADE"), nullable=False
+    )
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Typed by the contractor; the file itself is never read.
+    change_summary: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    submitted_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    review_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending_review", server_default="pending_review"
+    )
+    reviewed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    review_note: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+
+
+class ManagerAlert(Base):
+    """An event shown in the managers' Alerts: a PERT-CPM file was uploaded, or a reviewed
+    plan change was confirmed. dedupe_key makes each event alert once."""
+
+    __tablename__ = "manager_alerts"
+    __table_args__ = (
+        UniqueConstraint("dedupe_key", name="uq_manager_alerts_dedupe_key"),
+        CheckConstraint(_in_list("kind", ALERT_KINDS), name="ck_manager_alerts_kind"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("document_metadata.file_id", ondelete="CASCADE"), nullable=True
+    )
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("pert_cpm_revisions.id", ondelete="CASCADE"), nullable=True
+    )
+    dedupe_key: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
+class ProjectLetter(Base):
+    """A letter a manager sent to a contractor who is a member of the project."""
+
+    __tablename__ = "project_letters"
+    __table_args__ = (CheckConstraint(_in_list("category", LETTER_CATEGORIES), name="ck_project_letters_category"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    sender_username: Mapped[str] = mapped_column(String(255), nullable=False)
+    recipient_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    subject: Mapped[str] = mapped_column(String(200), nullable=False)
+    body: Mapped[str] = mapped_column(String(5000), nullable=False)
+    # The PERT-CPM revision the letter is about, if any.
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("pert_cpm_revisions.id", ondelete="SET NULL"), nullable=True
+    )
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
+class ContractorNotification(Base):
+    """A letter delivered to its contractor, with read/unread status (one per letter)."""
+
+    __tablename__ = "contractor_notifications"
+    __table_args__ = (UniqueConstraint("letter_id", name="uq_contractor_notifications_letter"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    recipient_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    letter_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("project_letters.id", ondelete="CASCADE"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

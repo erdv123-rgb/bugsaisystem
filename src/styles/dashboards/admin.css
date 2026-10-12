@@ -1,0 +1,5 @@
+/* Admin dashboard: system overview, user/role management and document management. */
+.dash-admin .admin-grid { display: grid; gap: 20px; grid-template-columns: 1fr; }
+.dash-admin .stat-value.is-alert { color: var(--accent); }
+.dash-admin .row-muted td { color: var(--muted); }
+.dash-admin .self-note { color: var(--muted); font-size: .8rem; }

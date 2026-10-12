@@ -1,75 +1,491 @@
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+import asyncio
+from dataclasses import asdict
+from datetime import date, datetime, timezone
+import logging
+from functools import lru_cache
+
+import uuid
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rag_backend.api.schemas import IngestResponse, QueryRequest, QueryResponseModel
+from rag_backend.api.schemas import (
+    ActivityScheduleSummaryResponse,
+    AddProjectMemberRequest,
+    AdminDocumentSummary,
+    AdminOverview,
+    AdminUserSummary,
+    AdminUserUpdate,
+    AssignableUserResponse,
+    AlertSourceResponse,
+    AuthProvidersResponse,
+    ContractorNotificationResponse,
+    ContractorNotificationsResponse,
+    CreateProjectRequest,
+    CurrentUserResponse,
+    DashboardResponse,
+    DeletedDocumentResponse,
+    DocumentSummary,
+    GeocodePlace,
+    GeocodeResponse,
+    GoogleCallbackRequest,
+    GoogleStartResponse,
+    PasswordSetupInfoRequest,
+    PasswordSetupInfoResponse,
+    PasswordSetupRequest,
+    PasswordSetupRequiredResponse,
+    IngestResponse,
+    LoginRequest,
+    LoginResponse,
+    ManagerAlertResponse,
+    NotificationLetterResponse,
+    MissingDataResponse,
+    PertCpmBaseline,
+    PertCpmRevisionResponse,
+    ProjectActivitiesResponse,
+    ProjectActivityResponse,
+    ProjectDetailResponse,
+    ProjectDocumentResponse,
+    ProjectLetterResponse,
+    ProjectMemberResponse,
+    ProjectRecommendationsResponse,
+    ProjectResponse,
+    ProjectWeatherResponse,
+    QueryRequest,
+    QueryResponseModel,
+    RecommendationFactResponse,
+    RecommendationItemResponse,
+    RemovedProjectMemberResponse,
+    ReplaceProjectActivitiesRequest,
+    ReviewRevisionRequest,
+    SendLetterRequest,
+    UpdateProjectLocationRequest,
+)
 from rag_backend.config.settings import get_settings
 from rag_backend.database.postgres import get_db_session
+from rag_backend.database.repositories import (
+    DocumentMetadataRepository,
+    LetterRepository,
+    ManagerAlertRepository,
+    PertCpmRevisionRepository,
+    ProjectActivityRepository,
+    ProjectRepository,
+    UserRepository,
+    upload_alert,
+)
 from rag_backend.middleware import verify_api_key
+from rag_backend.database.models import (
+    DocumentMetadata,
+    ManagerAlert,
+    PertCpmRevision,
+    Project,
+    ProjectActivity,
+    ProjectLetter,
+    ProjectMember,
+    User,
+)
+from rag_backend.middleware.auth import (
+    CurrentUser,
+    require_admin,
+    require_authenticated_user,
+    require_role,
+    require_roles,
+    require_workspace_user,
+)
+from rag_backend.services.auth_service import (
+    PASSWORD_SETUP_TTL_SECONDS,
+    create_password_setup_token,
+    create_session_token,
+    dummy_password_hash,
+    hash_password,
+    normalize_username,
+    read_password_setup_token,
+    verify_password,
+)
 from rag_backend.services.embedding_service import ChunkEmbeddingService
+from rag_backend.services.errors import EmptyDocumentError
+from rag_backend.services.file_validation import (
+    UploadValidationError,
+    file_extension,
+    sanitize_filename,
+    validate_file_content,
+)
+from rag_backend.services.google_oauth_service import (
+    GoogleSignInError,
+    GoogleTokenClient,
+    not_configured,
+    read_transaction,
+    resolve_google_user,
+    start_google_sign_in,
+    validate_id_token,
+)
 from rag_backend.services.ingestion_service import DocumentIngestionService
 from rag_backend.services.llm_service import GeminiChatService
 from rag_backend.services.parser_service import LlamaParseService
-from rag_backend.services.rag_service import DocumentRAGService
+from rag_backend.services.rag_service import NO_DOCUMENTS_MESSAGE, DocumentRAGService
 from rag_backend.services.rerank_service import CohereRerankService
+from rag_backend.services.roles import (
+    ADMIN,
+    ALERT_ROLES,
+    CONTRACTOR,
+    DASHBOARD_ROLES,
+    LETTER_SENDER_ROLES,
+    NOTIFICATION_ROLES,
+    PLAN_REVIEWER_ROLES,
+    REVISION_UPLOADER_ROLES,
+    PENDING,
+    PERT_CPM,
+    PROJECT_ACTIVITY_EDITOR_ROLES,
+    PROJECT_ADMIN_ROLES,
+    PROJECT_DOCUMENT_UPLOADERS,
+    PROJECT_LOCATION_EDITOR_ROLES,
+    PROJECT_MEMBER_MANAGER_ROLES,
+    RECOMMENDATION_ROLES,
+    WEATHER_ADVISORY_ROLES,
+)
+from rag_backend.services.document_storage import INLINE_MEDIA_TYPES, DocumentStorage, media_type_for
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
+from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient
+from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
+from rag_backend.services.project_context import build_project_context
+from rag_backend.services.recommendation_service import RecommendationEngine, RecommendationUnavailableError
+from rag_backend.services.weather_advisory import MISSING_PROJECT_DATA, weather_advisories
+from rag_backend.services.weather_service import OpenMeteoClient, WeatherUnavailableError
 
-router = APIRouter(prefix="/api/v1", tags=["rag"])
+logger = logging.getLogger(__name__)
+
+# Every endpoint requires the shared API key sent by the Next.js server.
+router = APIRouter(prefix="/api/v1", tags=["rag"], dependencies=[Depends(verify_api_key)])
 
 
 def get_parser_service() -> LlamaParseService:
+    # Created per request: it is cheap (no network call) and LlamaParse runs its own
+    # event loop inside each parse, so sharing one instance across threads is avoided.
     return LlamaParseService()
 
 
+# The clients below are thread-safe HTTP/gRPC clients without per-request state,
+# so one instance of each is reused for the lifetime of the process.
+@lru_cache(maxsize=1)
 def get_embedding_service() -> ChunkEmbeddingService:
     return ChunkEmbeddingService()
 
 
+@lru_cache(maxsize=1)
 def get_vector_store_service() -> QdrantVectorStoreService:
     return QdrantVectorStoreService()
 
 
+@lru_cache(maxsize=1)
 def get_rerank_service() -> CohereRerankService:
     return CohereRerankService()
 
 
+@lru_cache(maxsize=1)
 def get_llm_service() -> GeminiChatService:
     return GeminiChatService()
 
 
+def get_document_storage() -> DocumentStorage:
+    return DocumentStorage(get_settings().document_storage_dir)
+
+
+# Shared so their caches (and Nominatim's 1-request-per-second spacing) cover every request.
+@lru_cache(maxsize=1)
+def get_weather_client() -> OpenMeteoClient:
+    return OpenMeteoClient(cache_seconds=get_settings().weather_cache_minutes * 60)
+
+
+@lru_cache(maxsize=1)
+def get_geocoding_client() -> NominatimClient:
+    return NominatimClient(user_agent=get_settings().geocoding_user_agent)
+
+
+# Construction recommendations reuse the existing Gemini chat model (LangChain).
+@lru_cache(maxsize=1)
+def get_recommendation_engine() -> RecommendationEngine:
+    return RecommendationEngine(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
+
+
+@router.post("/auth/login", response_model=LoginResponse)
+async def login(
+    payload: LoginRequest,
+    db_session: AsyncSession = Depends(get_db_session),
+) -> LoginResponse:
+    users = UserRepository(db_session)
+    # payload.username is a normalized email address or username.
+    if "@" in payload.username:
+        user = await users.get_by_email(payload.username)
+    else:
+        user = await users.get_by_username(payload.username)
+    # Accounts that have not created a password yet can never sign in this way.
+    stored_hash = user.password_hash if user is not None and user.password_hash else None
+    password_ok = await asyncio.to_thread(
+        verify_password, payload.password, stored_hash or dummy_password_hash()
+    )
+    if user is None or stored_hash is None or not user.is_active or not password_ok:
+        raise HTTPException(status_code=401, detail="Incorrect username or password.")
+
+    return _session_for(user)
+
+
+def _session_for(user: User) -> LoginResponse:
+    """Issue the application's own session token (used by every sign-in method)."""
+    ttl_seconds = get_settings().session_ttl_hours * 3600
+    return LoginResponse(
+        access_token=create_session_token(user.username, user.password_hash, ttl_seconds),
+        expires_in=ttl_seconds,
+        username=user.username,
+        role=user.role,
+    )
+
+
+@router.get("/auth/me", response_model=CurrentUserResponse)
+async def read_current_user(
+    current_user: CurrentUser = Depends(require_authenticated_user),
+) -> CurrentUserResponse:
+    return CurrentUserResponse(
+        username=current_user.username, role=current_user.role, name=current_user.name
+    )
+
+
+@router.get("/auth/providers", response_model=AuthProvidersResponse)
+async def auth_providers() -> AuthProvidersResponse:
+    return AuthProvidersResponse(password=True, google=get_settings().google_oauth_enabled)
+
+
+def get_google_token_client() -> GoogleTokenClient:
+    return GoogleTokenClient()
+
+
+def _google_error(error: GoogleSignInError) -> JSONResponse:
+    return JSONResponse(
+        status_code=error.status_code,
+        content={"detail": error.message, "error_code": error.error_code},
+    )
+
+
+@router.post("/auth/google/start", response_model=GoogleStartResponse)
+async def google_sign_in_start():
+    try:
+        authorization_url, transaction = start_google_sign_in(get_settings())
+    except GoogleSignInError as error:
+        return _google_error(error)
+    return GoogleStartResponse(authorization_url=authorization_url, transaction=transaction)
+
+
+@router.post("/auth/google/callback", response_model=LoginResponse | PasswordSetupRequiredResponse)
+async def google_sign_in_callback(
+    payload: GoogleCallbackRequest,
+    db_session: AsyncSession = Depends(get_db_session),
+    token_client: GoogleTokenClient = Depends(get_google_token_client),
+):
+    settings = get_settings()
+    try:
+        if not settings.google_oauth_enabled:
+            raise not_configured()
+        transaction = read_transaction(payload.transaction, payload.state)
+        tokens = await token_client.exchange_code(
+            code=payload.code,
+            code_verifier=transaction["verifier"],
+            client_id=settings.google_client_id,
+            client_secret=settings.google_client_secret,
+            redirect_uri=settings.google_redirect_uri,
+        )
+        id_token = tokens.get("id_token") if isinstance(tokens, dict) else None
+        if not isinstance(id_token, str):
+            raise GoogleSignInError("google_failed", "Google sign-in failed. Please try again.", 401)
+        identity = validate_id_token(
+            id_token, client_id=settings.google_client_id, nonce=transaction["nonce"]
+        )
+        user = await resolve_google_user(
+            UserRepository(db_session), DocumentMetadataRepository(db_session), identity
+        )
+    except GoogleSignInError as error:
+        return _google_error(error)
+
+    if not user.password_hash:
+        # First Google sign-in (or an account created with --google-only): the user must
+        # create a password for this system before any session is issued.
+        return PasswordSetupRequiredResponse(
+            setup_token=create_password_setup_token(user.username, identity.subject),
+            expires_in=PASSWORD_SETUP_TTL_SECONDS,
+            username=user.username,
+            email=user.email,
+        )
+    # Same session as a password sign-in. The role comes from the database.
+    return _session_for(user)
+
+
+def _setup_error(error_code: str, message: str, status_code: int) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code, content={"detail": message, "error_code": error_code}
+    )
+
+
+async def _user_for_setup_token(users: UserRepository, setup_token: str):
+    """Return the account a setup token belongs to, or an error response."""
+    claims = read_password_setup_token(setup_token)
+    user = await users.get_by_username(claims[0]) if claims else None
+    if claims is None or user is None or user.google_subject_id != claims[1]:
+        return None, _setup_error(
+            "setup_expired",
+            "Your account setup link has expired. Please continue with Google again.",
+            400,
+        )
+    if not user.is_active:
+        return None, _setup_error(
+            "account_inactive",
+            "Your account has been deactivated. Please contact the administrator.",
+            403,
+        )
+    if user.password_hash:
+        return None, _setup_error(
+            "password_already_set",
+            "A password is already set for this account. Sign in with your email and password.",
+            409,
+        )
+    return user, None
+
+
+@router.post("/auth/password-setup/info", response_model=PasswordSetupInfoResponse)
+async def password_setup_info(
+    payload: PasswordSetupInfoRequest,
+    db_session: AsyncSession = Depends(get_db_session),
+):
+    user, error = await _user_for_setup_token(UserRepository(db_session), payload.setup_token)
+    if error is not None:
+        return error
+    return PasswordSetupInfoResponse(username=user.username, email=user.email)
+
+
+@router.post("/auth/password-setup", response_model=LoginResponse)
+async def password_setup(
+    payload: PasswordSetupRequest,
+    db_session: AsyncSession = Depends(get_db_session),
+):
+    """Create the first password for a Google-verified account, then sign the user in.
+
+    This is a password for this system only; the Google password is never involved.
+    The role is not changed (new accounts stay "pending" until an administrator acts).
+    """
+    users = UserRepository(db_session)
+    user, error = await _user_for_setup_token(users, payload.setup_token)
+    if error is not None:
+        return error
+    password_hash = await asyncio.to_thread(hash_password, payload.password)
+    user = await users.update_user(user, password_hash=password_hash)
+    return _session_for(user)
+
+
+def _admin_summary(user: User) -> AdminUserSummary:
+    return AdminUserSummary(
+        username=user.username,
+        email=user.email,
+        name=user.name,
+        role=user.role,
+        is_active=user.is_active,
+        has_password=bool(user.password_hash),
+        google_linked=user.google_subject_id is not None,
+        created_at=user.created_at,
+    )
+
+
+@router.get("/admin/users", response_model=list[AdminUserSummary])
+async def admin_list_users(
+    _: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[AdminUserSummary]:
+    return [_admin_summary(user) for user in await UserRepository(db_session).list_users()]
+
+
+@router.patch("/admin/users/{username}", response_model=AdminUserSummary)
+async def admin_update_user(
+    username: str,
+    payload: AdminUserUpdate,
+    current_user: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> AdminUserSummary:
+    users = UserRepository(db_session)
+    try:
+        target = await users.get_by_username(normalize_username(username))
+    except ValueError:
+        target = None
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if target.username == current_user.username and (
+        (payload.role is not None and payload.role != target.role) or payload.is_active is False
+    ):
+        # Prevents an administrator from locking themselves (and possibly everyone) out.
+        raise HTTPException(
+            status_code=400,
+            detail="You cannot change your own role or deactivate your own account.",
+        )
+
+    updated = await users.update_user(target, role=payload.role, is_active=payload.is_active)
+    return _admin_summary(updated)
+
+
+@router.get("/documents", response_model=list[DocumentSummary])
+async def list_documents(
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[DocumentSummary]:
+    documents = await DocumentMetadataRepository(db_session).list_documents(current_user.username)
+    return [
+        DocumentSummary(file_id=str(d.file_id), filename=d.filename, upload_date=d.upload_date)
+        for d in documents
+    ]
+
+
+async def _read_valid_upload(file: UploadFile) -> tuple[str, str, bytes]:
+    """Validate an uploaded file (name, type, size, content). Returns (filename, extension, content)."""
+    settings = get_settings()
+    allowed_types = settings.allowed_file_type_list
+    allowed_list = ", ".join(allowed_types)
+
+    try:
+        filename = sanitize_filename(file.filename)
+        file_ext = file_extension(filename)
+        if not file_ext:
+            raise UploadValidationError(
+                f"Uploaded file must have an extension. Allowed types: {allowed_list}"
+            )
+        if file_ext not in allowed_types:
+            raise UploadValidationError(
+                f"File type .{file_ext} not allowed. Allowed types: {allowed_list}"
+            )
+
+        # Read at most one byte past the limit so oversized uploads are never fully loaded
+        max_bytes = settings.max_upload_size_mb * 1024 * 1024
+        content = await file.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            raise UploadValidationError(
+                f"File size exceeds limit of {settings.max_upload_size_mb}MB.", status_code=413
+            )
+        if not content:
+            raise UploadValidationError("Uploaded file is empty.")
+
+        validate_file_content(file_ext, content)
+    except UploadValidationError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from None
+    return filename, file_ext, content
+
+
 @router.post("/documents/ingest", response_model=IngestResponse)
 async def ingest_document(
-    user_id: str = Form(...),
     file: UploadFile = File(...),
+    current_user: CurrentUser = Depends(require_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     parser_service: LlamaParseService = Depends(get_parser_service),
     embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
     vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
-    _: str = Depends(verify_api_key),
 ) -> IngestResponse:
-    settings = get_settings()
-    
-    # Validate file is not empty
-    content = await file.read()
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-    
-    # Validate file size
-    file_size_mb = len(content) / (1024 * 1024)
-    if file_size_mb > settings.max_upload_size_mb:
-        raise HTTPException(
-            status_code=413,
-            detail=f"File size exceeds limit of {settings.max_upload_size_mb}MB.",
-        )
-    
-    # Validate file type
-    if file.filename:
-        file_ext = file.filename.split(".")[-1].lower()
-        allowed_types = settings.allowed_file_types.split(",")
-        if file_ext not in allowed_types:
-            raise HTTPException(
-                status_code=400,
-                detail=f"File type .{file_ext} not allowed. Allowed types: {', '.join(allowed_types)}",
-            )
+    filename, _, content = await _read_valid_upload(file)
 
     ingestion_service = DocumentIngestionService(
         db_session=db_session,
@@ -78,11 +494,16 @@ async def ingest_document(
         vector_store_service=vector_store_service,
     )
 
-    result = await ingestion_service.ingest_file_bytes(
-        content=content,
-        filename=file.filename or "uploaded_document",
-        user_id=user_id,
-    )
+    try:
+        result = await ingestion_service.ingest_file_bytes(
+            content=content,
+            filename=filename,
+            user_id=current_user.username,
+        )
+    except EmptyDocumentError:
+        raise HTTPException(
+            status_code=422, detail="No readable text could be extracted from this document."
+        ) from None
 
     return IngestResponse(**DocumentIngestionService.as_dict(result))
 
@@ -90,12 +511,23 @@ async def ingest_document(
 @router.post("/query", response_model=QueryResponseModel)
 async def query_documents(
     payload: QueryRequest,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
     embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
     vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
     rerank_service: CohereRerankService = Depends(get_rerank_service),
     llm_service: GeminiChatService = Depends(get_llm_service),
-    _: str = Depends(verify_api_key),
 ) -> QueryResponseModel:
+    documents = DocumentMetadataRepository(db_session)
+
+    if payload.file_id is not None:
+        # The same response for "does not exist" and "belongs to someone else",
+        # so other users' document IDs cannot be discovered.
+        if await documents.get_document_by_id(payload.file_id, current_user.username) is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+    elif not await documents.has_documents(current_user.username):
+        return QueryResponseModel(answer=NO_DOCUMENTS_MESSAGE, contexts=[])
+
     rag_service = DocumentRAGService(
         embedding_service=embedding_service,
         vector_store_service=vector_store_service,
@@ -105,8 +537,1128 @@ async def query_documents(
 
     result = await rag_service.query(
         query=payload.query,
-        user_id=payload.user_id,
-        file_id=payload.file_id,
+        user_id=current_user.username,
+        file_id=str(payload.file_id) if payload.file_id else None,
     )
 
     return QueryResponseModel(answer=result.answer, contexts=result.contexts)
+
+
+# --- Role dashboards ------------------------------------------------------------------
+# One endpoint per dashboard, each allowed only for its own role (from the database).
+# The Next.js dashboard pages load their data from these endpoints, so opening another
+# role's dashboard URL is refused here and the page redirects to the user's own one.
+
+
+def _document_summaries(documents) -> list[DocumentSummary]:
+    return [
+        DocumentSummary(file_id=str(d.file_id), filename=d.filename, upload_date=d.upload_date)
+        for d in documents
+    ]
+
+
+async def _admin_overview(
+    db_session: AsyncSession, vector_store_service: QdrantVectorStoreService
+) -> AdminOverview:
+    users = UserRepository(db_session)
+    by_role = await users.count_by_role()
+    try:
+        await asyncio.to_thread(vector_store_service.ping)
+        vector_store = "ok"
+    except Exception:
+        vector_store = "unavailable"
+    return AdminOverview(
+        users_total=sum(by_role.values()),
+        users_by_role=by_role,
+        pending_users=by_role.get(PENDING, 0),
+        inactive_users=await users.count_inactive(),
+        documents_total=await DocumentMetadataRepository(db_session).count_all_documents(),
+        vector_store=vector_store,
+    )
+
+
+def _dashboard_endpoint(slug: str, role: str):
+    async def endpoint(
+        current_user: CurrentUser = Depends(require_role(role)),
+        db_session: AsyncSession = Depends(get_db_session),
+        vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
+    ) -> DashboardResponse:
+        documents = None
+        if role != PENDING:
+            documents = _document_summaries(
+                await DocumentMetadataRepository(db_session).list_documents(current_user.username)
+            )
+        admin = await _admin_overview(db_session, vector_store_service) if role == ADMIN else None
+        return DashboardResponse(
+            dashboard=slug,
+            username=current_user.username,
+            role=current_user.role,
+            name=current_user.name,
+            documents=documents,
+            admin=admin,
+        )
+
+    endpoint.__name__ = f"dashboard_{slug.replace('-', '_')}"
+    return endpoint
+
+
+for _slug, _role in DASHBOARD_ROLES.items():
+    router.add_api_route(
+        f"/dashboards/{_slug}",
+        _dashboard_endpoint(_slug, _role),
+        methods=["GET"],
+        response_model=DashboardResponse,
+    )
+
+
+# --- Document management --------------------------------------------------------------
+
+
+async def _delete_document(
+    file_id: uuid.UUID,
+    documents: DocumentMetadataRepository,
+    vector_store_service: QdrantVectorStoreService,
+    document_storage: DocumentStorage,
+) -> DeletedDocumentResponse:
+    document = await documents.get_document(file_id)
+    storage_key = document.storage_key if document is not None else None
+    # Remove the vectors first: if that fails, the metadata row stays and the
+    # deletion can simply be retried.
+    await asyncio.to_thread(vector_store_service.delete_file, str(file_id))
+    await documents.delete_document(file_id)
+    # Then the stored original file, if the document has one (project documents).
+    if storage_key:
+        await asyncio.to_thread(document_storage.delete, storage_key)
+    return DeletedDocumentResponse(deleted=str(file_id))
+
+
+@router.delete("/documents/{file_id}", response_model=DeletedDocumentResponse)
+async def delete_own_document(
+    file_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> DeletedDocumentResponse:
+    documents = DocumentMetadataRepository(db_session)
+    # Same answer for "missing" and "someone else's", so IDs cannot be probed.
+    if await documents.get_document_by_id(file_id, current_user.username) is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return await _delete_document(file_id, documents, vector_store_service, document_storage)
+
+
+@router.get("/admin/documents", response_model=list[AdminDocumentSummary])
+async def admin_list_documents(
+    _: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[AdminDocumentSummary]:
+    return [
+        AdminDocumentSummary(
+            file_id=str(d.file_id), filename=d.filename, owner=d.user_id, upload_date=d.upload_date
+        )
+        for d in await DocumentMetadataRepository(db_session).list_all_documents()
+    ]
+
+
+@router.delete("/admin/documents/{file_id}", response_model=DeletedDocumentResponse)
+async def admin_delete_document(
+    file_id: uuid.UUID,
+    _: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> DeletedDocumentResponse:
+    documents = DocumentMetadataRepository(db_session)
+    if await documents.get_document(file_id) is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    return await _delete_document(file_id, documents, vector_store_service, document_storage)
+
+
+# --- Projects ---------------------------------------------------------------------------
+# Only admins and managers create projects and see the full project list. Everyone else
+# works with the projects they are a member of (GET /projects/me).
+require_project_admin = require_roles(*PROJECT_ADMIN_ROLES)
+
+
+@router.get("/projects", response_model=list[ProjectResponse])
+async def list_all_projects(
+    _: CurrentUser = Depends(require_project_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[ProjectResponse]:
+    return [_project_response(project) for project in await ProjectRepository(db_session).list_projects()]
+
+
+@router.post("/projects", response_model=ProjectResponse, status_code=201)
+async def create_project(
+    payload: CreateProjectRequest,
+    _: CurrentUser = Depends(require_project_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectResponse:
+    projects = ProjectRepository(db_session)
+    try:
+        project = await projects.create_project(
+            project_code=payload.project_code,
+            name=payload.name,
+            location=payload.location,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            status=payload.status,
+        )
+    except IntegrityError:
+        # The request is already validated, so the only constraint left to fail is
+        # the unique project code.
+        await db_session.rollback()
+        raise HTTPException(
+            status_code=409, detail="A project with this project code already exists."
+        ) from None
+
+    return _project_response(project)
+
+
+def _project_response(project: Project) -> ProjectResponse:
+    return ProjectResponse(
+        id=str(project.id),
+        project_code=project.project_code,
+        name=project.name,
+        location=project.location,
+        latitude=project.latitude,
+        longitude=project.longitude,
+        start_date=project.start_date,
+        end_date=project.end_date,
+        status=project.status,
+        created_at=project.created_at,
+        updated_at=project.updated_at,
+    )
+
+
+# --- Project members ------------------------------------------------------------------
+# Admins and managers can see and manage the members of every project. Everyone else
+# only sees projects they are a member of, and only site engineers among them may add
+# or remove members. Contractors and pending users never manage members.
+
+require_member_manager = require_roles(*PROJECT_MEMBER_MANAGER_ROLES)
+
+
+def _member_response(member: ProjectMember, user: User) -> ProjectMemberResponse:
+    return ProjectMemberResponse(
+        user_id=str(user.id),
+        username=user.username,
+        name=user.name,
+        email=user.email,
+        role=user.role,
+        assigned_at=member.assigned_at,
+    )
+
+
+async def _signed_in_account(current_user: CurrentUser, db_session: AsyncSession) -> User:
+    user = await UserRepository(db_session).get_by_username(current_user.username)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
+    return user
+
+
+async def _accessible_project(
+    project_id: uuid.UUID, current_user: CurrentUser, db_session: AsyncSession
+) -> Project:
+    """Return the project if this user may see it, otherwise 404.
+
+    "Does not exist" and "not your project" get the same answer, so project IDs cannot
+    be probed.
+    """
+    projects = ProjectRepository(db_session)
+    project = await projects.get_project(project_id)
+    if project is not None and current_user.role not in PROJECT_ADMIN_ROLES:
+        user = await _signed_in_account(current_user, db_session)
+        if await projects.get_member(project.id, user.id) is None:
+            project = None
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    return project
+
+
+# Declared before the /projects/{project_id}/... routes so "me" is never read as an ID.
+@router.get("/projects/me", response_model=list[ProjectResponse])
+async def list_my_projects(
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[ProjectResponse]:
+    user = await _signed_in_account(current_user, db_session)
+    projects = await ProjectRepository(db_session).list_projects_for_user(user.id)
+    return [_project_response(project) for project in projects]
+
+
+@router.get("/projects/{project_id}/members", response_model=list[ProjectMemberResponse])
+async def list_project_members(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[ProjectMemberResponse]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    members = await ProjectRepository(db_session).list_members(project.id)
+    return [_member_response(member, user) for member, user in members]
+
+
+@router.get(
+    "/projects/{project_id}/assignable-users", response_model=list[AssignableUserResponse]
+)
+async def list_assignable_users(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_member_manager),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[AssignableUserResponse]:
+    """Users who may be added to the project: same access as adding a member."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    users = await ProjectRepository(db_session).list_assignable_users(project.id)
+    return [
+        AssignableUserResponse(
+            user_id=str(user.id), username=user.username, name=user.name, email=user.email, role=user.role
+        )
+        for user in users
+    ]
+
+
+@router.post(
+    "/projects/{project_id}/members", response_model=ProjectMemberResponse, status_code=201
+)
+async def add_project_member(
+    project_id: uuid.UUID,
+    payload: AddProjectMemberRequest,
+    current_user: CurrentUser = Depends(require_member_manager),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectMemberResponse:
+    project = await _accessible_project(project_id, current_user, db_session)
+
+    user = await UserRepository(db_session).get_by_id(payload.user_id)
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if not user.is_active:
+        raise HTTPException(status_code=400, detail="This user's account is deactivated.")
+    if user.role == PENDING:
+        raise HTTPException(
+            status_code=400,
+            detail="This user is waiting for approval and cannot be assigned to a project.",
+        )
+
+    projects = ProjectRepository(db_session)
+    duplicate = HTTPException(status_code=409, detail="This user is already a member of this project.")
+    if await projects.get_member(project.id, user.id) is not None:
+        raise duplicate
+    try:
+        member = await projects.add_member(project.id, user.id)
+    except IntegrityError:
+        # The same user was added by another request at the same moment.
+        await db_session.rollback()
+        raise duplicate from None
+    return _member_response(member, user)
+
+
+@router.delete(
+    "/projects/{project_id}/members/{user_id}", response_model=RemovedProjectMemberResponse
+)
+async def remove_project_member(
+    project_id: uuid.UUID,
+    user_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_member_manager),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> RemovedProjectMemberResponse:
+    project = await _accessible_project(project_id, current_user, db_session)
+    projects = ProjectRepository(db_session)
+    member = await projects.get_member(project.id, user_id)
+    if member is None:
+        raise HTTPException(status_code=404, detail="This user is not a member of this project.")
+    # Only the membership is removed; the user account stays.
+    await projects.remove_member(member)
+    return RemovedProjectMemberResponse(project_id=str(project.id), user_id=str(user_id))
+
+
+# --- Project documents ----------------------------------------------------------------
+# A project document (for now only the contractor's PERT-CPM) is stored as the original
+# file: it is not parsed, indexed or read in any way. Only a role allowed for the document
+# type may upload it, and only to a project they are a member of (checked here, whatever
+# the frontend sends). The document stays private to its uploader, like workspace documents.
+
+
+@router.post(
+    "/projects/{project_id}/documents", response_model=ProjectDocumentResponse, status_code=201
+)
+async def upload_project_document(
+    project_id: uuid.UUID,
+    document_type: str = Form(...),
+    file: UploadFile = File(...),
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> ProjectDocumentResponse:
+    uploader_roles = PROJECT_DOCUMENT_UPLOADERS.get(document_type)
+    if uploader_roles is None:
+        raise HTTPException(status_code=422, detail="Unknown document type.")
+    if current_user.role not in uploader_roles:
+        raise HTTPException(status_code=403, detail="You do not have permission to do that.")
+
+    # Membership is required for every uploader role, so a project ID that is not one of
+    # the user's projects gets the same 404 as one that does not exist.
+    projects = ProjectRepository(db_session)
+    project = await projects.get_project(project_id)
+    user = await _signed_in_account(current_user, db_session)
+    if project is None or await projects.get_member(project.id, user.id) is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+
+    # A project has one PERT-CPM baseline; an existing one is never replaced by an upload.
+    documents = DocumentMetadataRepository(db_session)
+    if await documents.get_project_document(project.id, document_type) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="This project already has a PERT-CPM baseline. It cannot be replaced by uploading another file.",
+        )
+
+    filename, file_ext, content = await _read_valid_upload(file)
+
+    file_id = uuid.uuid4()
+    storage_key = f"{document_type}/{file_id}.{file_ext}"
+    await asyncio.to_thread(document_storage.save, storage_key, content)
+    try:
+        document = await documents.create_project_document(
+            file_id=file_id,
+            filename=filename,
+            user_id=current_user.username,
+            project_id=project.id,
+            document_type=document_type,
+            storage_key=storage_key,
+            size_bytes=len(content),
+            also_add=[upload_alert(project.id, file_id)],
+        )
+    except Exception:
+        # Never keep a stored file without its metadata row.
+        await db_session.rollback()
+        await asyncio.to_thread(document_storage.delete, storage_key)
+        raise
+    return ProjectDocumentResponse(
+        file_id=str(document.file_id),
+        filename=document.filename,
+        project_id=str(project.id),
+        project_code=project.project_code,
+        project_name=project.name,
+        document_type=document_type,
+        size_bytes=len(content),
+        uploaded_by=current_user.username,
+        upload_date=document.upload_date,
+    )
+
+
+def _pert_cpm_baseline(document: DocumentMetadata) -> PertCpmBaseline:
+    return PertCpmBaseline(
+        file_id=str(document.file_id),
+        filename=document.filename,
+        content_type=media_type_for(document.storage_key or ""),
+        size_bytes=document.size_bytes or 0,
+        uploaded_by=document.user_id,
+        upload_date=document.upload_date,
+    )
+
+
+# Declared after GET /projects/me, so "me" is never read as a project ID.
+@router.get("/projects/{project_id}", response_model=ProjectDetailResponse)
+async def get_project_detail(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectDetailResponse:
+    """One project and its PERT-CPM baseline, for anyone who may see the project."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
+    return ProjectDetailResponse(
+        **_project_response(project).model_dump(),
+        pert_cpm=_pert_cpm_baseline(baseline) if baseline is not None else None,
+    )
+
+
+@router.get("/projects/{project_id}/pert-cpm/file")
+async def get_pert_cpm_file(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> FileResponse:
+    """The project's original PERT-CPM file, byte for byte (PDF and images open in the browser)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
+    if baseline is None or not baseline.storage_key:
+        raise HTTPException(status_code=404, detail="This project has no PERT-CPM baseline yet.")
+    if not await asyncio.to_thread(document_storage.exists, baseline.storage_key):
+        logger.error("Stored PERT-CPM file is missing for document %s", baseline.file_id)
+        raise HTTPException(status_code=404, detail="The PERT-CPM file could not be found.")
+    media_type = media_type_for(baseline.storage_key)
+    return FileResponse(
+        document_storage.path(baseline.storage_key),
+        media_type=media_type,
+        filename=baseline.filename,
+        content_disposition_type="inline" if media_type in INLINE_MEDIA_TYPES else "attachment",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
+
+
+# --- Project location and weather -------------------------------------------------------
+# Everything uses the PROJECT's stored coordinates, never the user's device location.
+# Anyone who may see the project sees its forecast; only admins, managers and the
+# project's contractor may set its location. Coordinates are never guessed: an address
+# search only suggests places, and nothing is saved until the user confirms one.
+
+require_location_editor = require_roles(*PROJECT_LOCATION_EDITOR_ROLES)
+
+
+@router.get("/projects/{project_id}/weather", response_model=ProjectWeatherResponse)
+async def get_project_weather(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    weather_client: OpenMeteoClient = Depends(get_weather_client),
+) -> ProjectWeatherResponse:
+    """The 7-day forecast at the project's coordinates (Open-Meteo), with weather notes."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    if project.latitude is None or project.longitude is None:
+        return ProjectWeatherResponse(status="no-coordinates")  # the weather service is not called
+    try:
+        forecast = await weather_client.forecast(project.latitude, project.longitude)
+    except WeatherUnavailableError as error:
+        logger.warning("Weather forecast unavailable for project %s: %s", project.id, error)
+        raise HTTPException(
+            status_code=503, detail="The weather forecast could not be loaded right now. Please try again later."
+        ) from None
+    show_notes = current_user.role in WEATHER_ADVISORY_ROLES
+    return ProjectWeatherResponse(
+        status="ok",
+        latitude=project.latitude,
+        longitude=project.longitude,
+        timezone=forecast.timezone,
+        units=forecast.units,
+        current=asdict(forecast.current) if forecast.current else None,
+        daily=[asdict(day) for day in forecast.daily],
+        advisories=[asdict(note) for note in weather_advisories(forecast.daily)] if show_notes else None,
+        missing_project_data=list(MISSING_PROJECT_DATA) if show_notes else [],
+    )
+
+
+@router.get("/projects/{project_id}/geocode", response_model=GeocodeResponse)
+async def geocode_project_address(
+    project_id: uuid.UUID,
+    q: str | None = None,
+    current_user: CurrentUser = Depends(require_location_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    geocoding_client: NominatimClient = Depends(get_geocoding_client),
+) -> GeocodeResponse:
+    """Places matching an address (the project's own location when none is given)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    query = " ".join((q if q is not None else project.location).split())
+    if not 3 <= len(query) <= 300:
+        raise HTTPException(status_code=422, detail="Enter an address of 3 to 300 characters.")
+    try:
+        places = await geocoding_client.search(query)
+    except GeocodingUnavailableError as error:
+        logger.warning("Address search unavailable for project %s: %s", project.id, error)
+        raise HTTPException(
+            status_code=503, detail="The address search is unavailable right now. Place the marker on the map instead."
+        ) from None
+    return GeocodeResponse(
+        query=query,
+        results=[GeocodePlace(display_name=p.display_name, latitude=p.latitude, longitude=p.longitude) for p in places],
+    )
+
+
+@router.patch("/projects/{project_id}/location", response_model=ProjectResponse)
+async def update_project_location(
+    project_id: uuid.UUID,
+    payload: UpdateProjectLocationRequest,
+    current_user: CurrentUser = Depends(require_location_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectResponse:
+    """Save the location the user placed on the map (a contractor only on their own project)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    project = await ProjectRepository(db_session).update_location(
+        project, latitude=round(payload.latitude, 6), longitude=round(payload.longitude, 6)
+    )
+    return _project_response(project)
+
+
+# --- PERT-CPM revisions ------------------------------------------------------------------
+# The project's contractor uploads a revised PERT-CPM as a NEW stored file; the original
+# baseline is never replaced and no file is read. Every upload alerts the managers that a
+# new file exists. Only a manager, or a site engineer who is a member of the project, can
+# review a revision, and only their explicit "confirmed significant" decision records a
+# plan change (and alerts the managers a second time).
+
+require_revision_uploader = require_roles(*REVISION_UPLOADER_ROLES)
+require_plan_reviewer = require_roles(*PLAN_REVIEWER_ROLES)
+_REVISION_STATUS_LABELS = {
+    "pending_review": "Awaiting review",
+    "confirmed_significant": "Reviewed: significant plan change confirmed",
+    "not_significant": "Reviewed: not a significant change",
+}
+
+
+def _revision_response(revision: PertCpmRevision, document: DocumentMetadata) -> PertCpmRevisionResponse:
+    return PertCpmRevisionResponse(
+        id=str(revision.id),
+        revision_number=revision.revision_number,
+        file_id=str(document.file_id),
+        filename=document.filename,
+        content_type=media_type_for(document.storage_key) if document.storage_key else "application/octet-stream",
+        size_bytes=document.size_bytes or 0,
+        change_summary=revision.change_summary,
+        submitted_by=revision.submitted_by,
+        submitted_at=revision.submitted_at,
+        review_status=revision.review_status,
+        reviewed_by=revision.reviewed_by,
+        reviewed_at=revision.reviewed_at,
+        review_note=revision.review_note,
+    )
+
+
+@router.get("/projects/{project_id}/pert-cpm/revisions", response_model=list[PertCpmRevisionResponse])
+async def list_pert_cpm_revisions(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[PertCpmRevisionResponse]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    rows = await PertCpmRevisionRepository(db_session).list_for_project(project.id)
+    return [_revision_response(revision, document) for revision, document in rows]
+
+
+@router.post("/projects/{project_id}/pert-cpm/revisions", response_model=PertCpmRevisionResponse, status_code=201)
+async def upload_pert_cpm_revision(
+    project_id: uuid.UUID,
+    file: UploadFile = File(...),
+    change_summary: str | None = Form(default=None),
+    current_user: CurrentUser = Depends(require_revision_uploader),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> PertCpmRevisionResponse:
+    """A revised PERT-CPM from the project's contractor (a contractor only on their own project)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    if await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM) is None:
+        raise HTTPException(status_code=409, detail="Upload the original PERT-CPM for this project before a revision.")
+    summary = " ".join((change_summary or "").split()) or None
+    if summary is not None and len(summary) > 2000:
+        raise HTTPException(status_code=422, detail="The summary of changes can be at most 2000 characters.")
+    filename, file_ext, content = await _read_valid_upload(file)
+
+    revisions = PertCpmRevisionRepository(db_session)
+    number = await revisions.next_number(project.id)
+    file_id = uuid.uuid4()
+    storage_key = f"{PERT_CPM}/{file_id}.{file_ext}"
+    await asyncio.to_thread(document_storage.save, storage_key, content)
+    document = DocumentMetadata(
+        file_id=file_id, filename=filename, user_id=current_user.username, project_id=project.id,
+        document_type=PERT_CPM, storage_key=storage_key, size_bytes=len(content),
+    )
+    revision = PertCpmRevision(
+        project_id=project.id, document_id=file_id, revision_number=number, change_summary=summary,
+        submitted_by=current_user.username, review_status="pending_review",
+    )
+    try:
+        revision = await revisions.create(document, revision)
+    except IntegrityError:
+        # Another revision took this number at the same moment: nothing was saved.
+        await asyncio.to_thread(document_storage.delete, storage_key)
+        raise HTTPException(status_code=409, detail="Another revision was uploaded at the same time. Please try again.") from None
+    except Exception:
+        await asyncio.to_thread(document_storage.delete, storage_key)
+        raise
+    await db_session.refresh(document)
+    return _revision_response(revision, document)
+
+
+@router.get("/projects/{project_id}/pert-cpm/revisions/{revision_id}/file")
+async def get_pert_cpm_revision_file(
+    project_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> FileResponse:
+    project = await _accessible_project(project_id, current_user, db_session)
+    found = await PertCpmRevisionRepository(db_session).get(project.id, revision_id)
+    if found is None or not found[1].storage_key:
+        raise HTTPException(status_code=404, detail="Revision not found.")
+    document = found[1]
+    if not await asyncio.to_thread(document_storage.exists, document.storage_key):
+        logger.error("Stored PERT-CPM revision file is missing for document %s", document.file_id)
+        raise HTTPException(status_code=404, detail="The revision file could not be found.")
+    media_type = media_type_for(document.storage_key)
+    return FileResponse(
+        document_storage.path(document.storage_key),
+        media_type=media_type,
+        filename=document.filename,
+        content_disposition_type="inline" if media_type in INLINE_MEDIA_TYPES else "attachment",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
+
+
+@router.post("/projects/{project_id}/pert-cpm/revisions/{revision_id}/review", response_model=PertCpmRevisionResponse)
+async def review_pert_cpm_revision(
+    project_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    payload: ReviewRevisionRequest,
+    current_user: CurrentUser = Depends(require_plan_reviewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> PertCpmRevisionResponse:
+    """Record the review of a revision once: a manager, or a site engineer on their own project."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    revisions = PertCpmRevisionRepository(db_session)
+    found = await revisions.get(project.id, revision_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Revision not found.")
+    revision, document = found
+    already = HTTPException(status_code=409, detail="This revision has already been reviewed.")
+    if revision.review_status != "pending_review":
+        raise already
+    try:
+        reviewed = await revisions.record_review(revision, decision=payload.decision, note=payload.note, reviewer=current_user.username)
+    except IntegrityError:
+        raise already from None
+    if reviewed is None:
+        raise already
+    return _revision_response(reviewed, document)
+
+
+# --- Main dashboard: manager alerts and contractor notifications -------------------------
+# Alerts are for managers only and notifications (letters) for contractors only; admins,
+# site engineers and pending users are refused by the role check before any query runs.
+# Alerts cover only projects the manager may open; notifications only letters addressed to
+# the signed-in contractor on projects they are still a member of.
+
+require_alert_user = require_roles(*ALERT_ROLES)
+require_notification_user = require_roles(*NOTIFICATION_ROLES)
+require_letter_sender = require_roles(*LETTER_SENDER_ROLES)
+
+
+def _alert_response(alert: ManagerAlert, project: Project, document: DocumentMetadata | None, revision: PertCpmRevision | None) -> ManagerAlertResponse:
+    source = AlertSourceResponse(
+        file_id=str(document.file_id) if document else None,
+        filename=document.filename if document else None,
+        revision_id=str(revision.id) if revision else None,
+        revision_number=revision.revision_number if revision else None,
+    )
+    common = dict(id=str(alert.id), kind=alert.kind, project_id=str(project.id), project_name=project.name, project_code=project.project_code, source=source)
+    if alert.kind == "plan_change_confirmed" and revision is not None:
+        return ManagerAlertResponse(
+            **common,
+            title=f"Significant plan change confirmed (PERT-CPM revision {revision.revision_number})",
+            event_date=revision.reviewed_at or alert.created_at,
+            status=f"Confirmed by {revision.reviewed_by}" if revision.reviewed_by else "Confirmed",
+            detail=revision.review_note,
+            actor=revision.reviewed_by,
+        )
+    if revision is not None:
+        return ManagerAlertResponse(
+            **common,
+            title=f"Revised PERT-CPM uploaded (revision {revision.revision_number})",
+            event_date=alert.created_at,
+            status=_REVISION_STATUS_LABELS.get(revision.review_status, revision.review_status),
+            detail=revision.change_summary,
+            actor=revision.submitted_by,
+        )
+    return ManagerAlertResponse(
+        **common,
+        title="PERT-CPM uploaded (original baseline)",
+        event_date=alert.created_at,
+        status="New file uploaded; this is the project's original baseline",
+        detail=None,
+        actor=document.user_id if document else None,
+    )
+
+
+async def _accessible_project_ids(current_user: CurrentUser, db_session: AsyncSession) -> list[uuid.UUID] | None:
+    """None when the user may open every project (the existing rule for admins and managers)."""
+    if current_user.role in PROJECT_ADMIN_ROLES:
+        return None
+    user = await _signed_in_account(current_user, db_session)
+    return [project.id for project in await ProjectRepository(db_session).list_projects_for_user(user.id)]
+
+
+@router.get("/alerts", response_model=list[ManagerAlertResponse])
+async def list_manager_alerts(
+    current_user: CurrentUser = Depends(require_alert_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[ManagerAlertResponse]:
+    project_ids = await _accessible_project_ids(current_user, db_session)
+    rows = await ManagerAlertRepository(db_session).list_alerts(project_ids)
+    return [_alert_response(*row) for row in rows]
+
+
+def _notification_response(row: tuple) -> ContractorNotificationResponse:
+    notification, letter, project, revision = row
+    return ContractorNotificationResponse(
+        id=str(notification.id),
+        read=notification.read_at is not None,
+        read_at=notification.read_at,
+        created_at=notification.created_at,
+        letter=NotificationLetterResponse(
+            id=str(letter.id), project_id=str(project.id), project_name=project.name, project_code=project.project_code,
+            sender=letter.sender_username, category=letter.category, subject=letter.subject, body=letter.body,
+            revision_number=revision.revision_number if revision else None, sent_at=letter.sent_at,
+        ),
+    )
+
+
+@router.get("/notifications", response_model=ContractorNotificationsResponse)
+async def list_contractor_notifications(
+    current_user: CurrentUser = Depends(require_notification_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ContractorNotificationsResponse:
+    user = await _signed_in_account(current_user, db_session)
+    rows = await LetterRepository(db_session).list_notifications(user.id)
+    items = [_notification_response(row) for row in rows]
+    return ContractorNotificationsResponse(unread_count=sum(1 for item in items if not item.read), notifications=items)
+
+
+@router.post("/notifications/{notification_id}/read", response_model=ContractorNotificationResponse)
+async def mark_notification_read(
+    notification_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_notification_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ContractorNotificationResponse:
+    """Mark one of the signed-in contractor's own notifications as read (others are 404)."""
+    user = await _signed_in_account(current_user, db_session)
+    letters = LetterRepository(db_session)
+    row = await letters.get_notification(user.id, notification_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Notification not found.")
+    await letters.mark_read(row[0])
+    return _notification_response(row)
+
+
+def _letter_response(letter: ProjectLetter, recipient: User, read_at, revision_number: int | None) -> ProjectLetterResponse:
+    return ProjectLetterResponse(
+        id=str(letter.id), project_id=str(letter.project_id), sender=letter.sender_username,
+        recipient_id=str(recipient.id), recipient_username=recipient.username, recipient_name=recipient.name,
+        category=letter.category, subject=letter.subject, body=letter.body, revision_number=revision_number,
+        sent_at=letter.sent_at, read_at=read_at,
+    )
+
+
+async def _revision_numbers(db_session: AsyncSession, project_id: uuid.UUID) -> dict[uuid.UUID, int]:
+    return {revision.id: revision.revision_number for revision, _ in await PertCpmRevisionRepository(db_session).list_for_project(project_id)}
+
+
+@router.get("/projects/{project_id}/letters", response_model=list[ProjectLetterResponse])
+async def list_project_letters(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_letter_sender),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[ProjectLetterResponse]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    numbers = await _revision_numbers(db_session, project.id)
+    rows = await LetterRepository(db_session).list_for_project(project.id)
+    return [_letter_response(letter, user, notification.read_at, numbers.get(letter.revision_id)) for letter, user, notification in rows]
+
+
+@router.post("/projects/{project_id}/letters", response_model=ProjectLetterResponse, status_code=201)
+async def send_project_letter(
+    project_id: uuid.UUID,
+    payload: SendLetterRequest,
+    current_user: CurrentUser = Depends(require_letter_sender),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectLetterResponse:
+    """A manager's letter to a contractor of the project; it notifies only that contractor."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    recipient = await UserRepository(db_session).get_by_id(payload.recipient_id)
+    if (
+        recipient is None
+        or recipient.role != CONTRACTOR
+        or not recipient.is_active
+        or await ProjectRepository(db_session).get_member(project.id, recipient.id) is None
+    ):
+        raise HTTPException(status_code=422, detail="The recipient must be an active contractor who is a member of this project.")
+    numbers = await _revision_numbers(db_session, project.id)
+    if payload.revision_id is not None and payload.revision_id not in numbers:
+        raise HTTPException(status_code=422, detail="The PERT-CPM revision does not belong to this project.")
+    letter, notification = await LetterRepository(db_session).send(
+        ProjectLetter(
+            id=uuid.uuid4(), project_id=project.id, sender_username=current_user.username, recipient_id=recipient.id,
+            category=payload.category, subject=payload.subject, body=payload.body, revision_id=payload.revision_id,
+        )
+    )
+    return _letter_response(letter, recipient, notification.read_at, numbers.get(letter.revision_id))
+
+
+# --- General weather and location (main dashboard) ---------------------------------------
+# A city or place the user chooses for general weather. It is never stored and never used
+# as a construction site: project weather always uses the project's own coordinates.
+
+
+@router.get("/weather", response_model=ProjectWeatherResponse)
+async def get_general_weather(
+    latitude: float = Query(ge=-90, le=90),
+    longitude: float = Query(ge=-180, le=180),
+    _: CurrentUser = Depends(require_workspace_user),
+    weather_client: OpenMeteoClient = Depends(get_weather_client),
+) -> ProjectWeatherResponse:
+    try:
+        forecast = await weather_client.forecast(latitude, longitude)
+    except WeatherUnavailableError as error:
+        logger.warning("General weather unavailable: %s", error)
+        raise HTTPException(status_code=503, detail="The weather forecast could not be loaded right now. Please try again later.") from None
+    return ProjectWeatherResponse(
+        status="ok", latitude=round(latitude, 4), longitude=round(longitude, 4), timezone=forecast.timezone,
+        units=forecast.units, current=asdict(forecast.current) if forecast.current else None,
+        daily=[asdict(day) for day in forecast.daily],
+    )
+
+
+@router.get("/geocode", response_model=GeocodeResponse)
+async def geocode_general_location(
+    q: str,
+    _: CurrentUser = Depends(require_workspace_user),
+    geocoding_client: NominatimClient = Depends(get_geocoding_client),
+) -> GeocodeResponse:
+    query = " ".join(q.split())
+    if not 3 <= len(query) <= 300:
+        raise HTTPException(status_code=422, detail="Enter a place of 3 to 300 characters.")
+    try:
+        places = await geocoding_client.search(query)
+    except GeocodingUnavailableError as error:
+        logger.warning("General location search unavailable: %s", error)
+        raise HTTPException(status_code=503, detail="The location search is unavailable right now. Please try again later.") from None
+    return GeocodeResponse(
+        query=query,
+        results=[GeocodePlace(display_name=p.display_name, latitude=p.latitude, longitude=p.longitude) for p in places],
+    )
+
+
+# --- PERT-CPM activities -----------------------------------------------------------------
+# The project's contractor types in the activities of their PERT-CPM (it is never extracted
+# from the uploaded file, which stays unchanged). The backend checks the list, computes the
+# planned dates with CPM from the project start date, and replaces the saved list in one
+# transaction. Everyone who can open the project may view the activities.
+
+require_activity_editor = require_roles(*PROJECT_ACTIVITY_EDITOR_ROLES)
+
+
+async def _activities_response(project: Project, db_session: AsyncSession) -> ProjectActivitiesResponse:
+    activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
+    summary = summarize(project.start_date, project.end_date, activities) if activities else None
+    return ProjectActivitiesResponse(
+        project_id=str(project.id),
+        has_pert_cpm_file=baseline is not None,
+        entered_by=activities[0].entered_by if activities else None,
+        saved_at=max(activity.created_at for activity in activities) if activities else None,
+        activities=[
+            ProjectActivityResponse(
+                code=a.code, item_no=a.item_no, work_group=a.work_group, description=a.description,
+                duration_days=a.duration_days, predecessors=list(a.predecessors), unit=a.unit, quantity=a.quantity,
+                unit_cost=a.unit_cost, amount=a.amount, work_setting=a.work_setting, planned_start=a.planned_start,
+                planned_finish=a.planned_finish, total_float=a.total_float, is_critical=a.is_critical,
+            )
+            for a in activities
+        ],
+        summary=ActivityScheduleSummaryResponse(**asdict(summary)) if summary else None,
+    )
+
+
+@router.get("/projects/{project_id}/activities", response_model=ProjectActivitiesResponse)
+async def list_project_activities(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectActivitiesResponse:
+    project = await _accessible_project(project_id, current_user, db_session)
+    return await _activities_response(project, db_session)
+
+
+@router.put("/projects/{project_id}/activities", response_model=ProjectActivitiesResponse)
+async def replace_project_activities(
+    project_id: uuid.UUID,
+    payload: ReplaceProjectActivitiesRequest,
+    current_user: CurrentUser = Depends(require_activity_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectActivitiesResponse:
+    """Save the contractor's activity list (a contractor only on a project they are a member of)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    if await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM) is None:
+        raise HTTPException(
+            status_code=409, detail="Upload the original PERT-CPM file for this project before entering its activities."
+        )
+    try:
+        schedule = compute_cpm([ScheduleInput(a.code, a.duration_days, tuple(a.predecessors)) for a in payload.activities])
+    except ScheduleError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+    user = await _signed_in_account(current_user, db_session)
+    rows = []
+    for index, item in enumerate(payload.activities):
+        timing = schedule.timings[item.code]
+        start, finish = planned_dates(project.start_date, timing)
+        rows.append(
+            ProjectActivity(
+                project_id=project.id, code=item.code, item_no=item.item_no, work_group=item.work_group,
+                description=item.description, duration_days=item.duration_days, predecessors=list(item.predecessors),
+                unit=item.unit, quantity=item.quantity, unit_cost=item.unit_cost, amount=item.amount,
+                work_setting=item.work_setting, planned_start=start, planned_finish=finish,
+                total_float=timing.total_float, is_critical=timing.critical, sort_order=index,
+                source="manual", entered_by=user.username,
+            )
+        )
+    await ProjectActivityRepository(db_session).replace(project.id, rows)
+    return await _activities_response(project, db_session)
+
+
+# --- Construction recommendations --------------------------------------------------------
+# Gemini recommends from the project's own data only: the project record and dates, the
+# PERT-CPM baseline record and the forecast at the project's coordinates. Each answer must
+# cite that data and is checked before it is shown. Activities, Daily Log Book entries,
+# progress and costs are reported as missing until the system stores them. Nothing is
+# saved or changed: the recommendations are decision support for the Site Engineer and Manager.
+
+require_recommendation_user = require_roles(*RECOMMENDATION_ROLES)
+
+
+@router.post("/projects/{project_id}/recommendations", response_model=ProjectRecommendationsResponse)
+async def generate_project_recommendations(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_recommendation_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    weather_client: OpenMeteoClient = Depends(get_weather_client),
+    engine: RecommendationEngine = Depends(get_recommendation_engine),
+) -> ProjectRecommendationsResponse:
+    project = await _accessible_project(project_id, current_user, db_session)
+    baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
+
+    forecast = None
+    if project.latitude is None or project.longitude is None:
+        weather_status = "no-coordinates"
+    else:
+        try:
+            forecast = await weather_client.forecast(project.latitude, project.longitude)
+            weather_status = "ok"
+        except WeatherUnavailableError as error:
+            logger.warning("Weather unavailable for recommendations on project %s: %s", project.id, error)
+            weather_status = "unavailable"
+    # The project's local date: the forecast's first day (Open-Meteo uses the site's time zone).
+    today = date.fromisoformat(forecast.daily[0].date) if forecast else datetime.now(timezone.utc).date()
+
+    activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    context = build_project_context(
+        project, baseline, forecast, weather_status=weather_status, today=today, activities=activities
+    )
+    response = {
+        "project_id": str(project.id),
+        "facts": [RecommendationFactResponse(**asdict(fact)) for fact in context.facts],
+        "missing_data": [MissingDataResponse(**asdict(item)) for item in context.missing],
+        "weather_status": weather_status,
+    }
+    if not context.has_actionable_data():
+        # Only the project record and its dates: too little to ground any recommendation.
+        return ProjectRecommendationsResponse(status="insufficient-data", **response)
+
+    try:
+        result = await engine.recommend(context)
+    except RecommendationUnavailableError as error:
+        logger.warning("Recommendations unavailable for project %s: %s", project.id, error)
+        raise HTTPException(
+            status_code=503, detail="AI recommendations could not be generated right now. Please try again later."
+        ) from None
+    if result.issues:
+        logger.info("Withheld %d ungrounded recommendation(s) for project %s: %s", result.withheld, project.id, result.issues)
+    return ProjectRecommendationsResponse(
+        status="ok",
+        generated_at=datetime.fromtimestamp(result.generated_at, tz=timezone.utc),
+        model=result.model,
+        reused=result.reused,
+        recommendations=[RecommendationItemResponse(**asdict(item)) for item in result.recommendations],
+        withheld=result.withheld,
+        limitations=result.limitations,
+        **response,
+    )
+
+
+# --- Project from a PERT-CPM submission -------------------------------------------------
+# The contractor starts a project by submitting its PERT-CPM: the basic project details are
+# typed in the form (the file itself is never read), the project is created with the
+# contractor as its first member, and the original file becomes its baseline. Admins,
+# managers and site engineers monitor the project afterwards with the existing rules.
+
+_PROJECT_FORM_FIELDS = ("project_code", "name", "location", "start_date", "end_date", "latitude", "longitude", "status")
+
+
+def _validation_issues(error: ValidationError) -> list[dict]:
+    issues = []
+    for issue in error.errors(include_url=False):
+        field = [str(part) for part in issue.get("loc", ())]
+        message = str(issue.get("msg", "Invalid value.")).removeprefix("Value error, ")
+        issues.append({"loc": ["body", *field], "msg": message, "type": issue.get("type", "value_error")})
+    return issues
+
+
+@router.post("/projects/pert-cpm", response_model=ProjectDetailResponse, status_code=201)
+async def create_project_from_pert_cpm(
+    file: UploadFile = File(...),
+    project_code: str | None = Form(None),
+    name: str | None = Form(None),
+    location: str | None = Form(None),
+    start_date: str | None = Form(None),
+    end_date: str | None = Form(None),
+    latitude: str | None = Form(None),
+    longitude: str | None = Form(None),
+    status: str | None = Form(None),
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> ProjectDetailResponse:
+    if current_user.role not in PROJECT_DOCUMENT_UPLOADERS[PERT_CPM]:
+        raise HTTPException(status_code=403, detail="You do not have permission to do that.")
+
+    # The same project rules as POST /projects (required fields, ranges, end >= start).
+    values = dict(zip(_PROJECT_FORM_FIELDS, (project_code, name, location, start_date, end_date, latitude, longitude, status)))
+    try:
+        details = CreateProjectRequest.model_validate({key: value for key, value in values.items() if value not in (None, "")})
+    except ValidationError as error:
+        raise HTTPException(status_code=422, detail=_validation_issues(error)) from None
+
+    projects = ProjectRepository(db_session)
+    duplicate = HTTPException(status_code=409, detail="A project with this project code already exists.")
+    if await projects.get_project_by_code(details.project_code) is not None:
+        raise duplicate
+
+    filename, file_ext, content = await _read_valid_upload(file)
+    user = await _signed_in_account(current_user, db_session)
+
+    file_id = uuid.uuid4()
+    storage_key = f"{PERT_CPM}/{file_id}.{file_ext}"
+    await asyncio.to_thread(document_storage.save, storage_key, content)
+    document = DocumentMetadata(
+        file_id=file_id,
+        filename=filename,
+        user_id=current_user.username,
+        document_type=PERT_CPM,
+        storage_key=storage_key,
+        size_bytes=len(content),
+    )
+    try:
+        project = await projects.create_project_with_baseline(
+            project_code=details.project_code,
+            name=details.name,
+            location=details.location,
+            start_date=details.start_date,
+            end_date=details.end_date,
+            latitude=details.latitude,
+            longitude=details.longitude,
+            status=details.status,
+            member_id=user.id,
+            document=document,
+        )
+    except IntegrityError:
+        # Another project took the code meanwhile: nothing was saved, so drop the file too.
+        await db_session.rollback()
+        await asyncio.to_thread(document_storage.delete, storage_key)
+        raise duplicate from None
+    except Exception:
+        await db_session.rollback()
+        await asyncio.to_thread(document_storage.delete, storage_key)
+        raise
+
+    await db_session.refresh(document)
+    return ProjectDetailResponse(**_project_response(project).model_dump(), pert_cpm=_pert_cpm_baseline(document))

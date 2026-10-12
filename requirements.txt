@@ -1,13 +1,16 @@
+# Production dependencies for the FastAPI backend.
+# Supported Python version: 3.12 (same as the Docker image). Python 3.13+ is not supported
+# with these pins; several of them have no prebuilt wheels for newer versions.
+# Test-only packages live in requirements-dev.txt.
+
 fastapi==0.116.1
 uvicorn[standard]==0.34.0
 python-multipart==0.0.20
 pydantic==2.9.2
 pydantic-settings==2.5.2
-fastapi-cors==0.0.6
 
 sqlalchemy==2.0.35
 asyncpg==0.30.0
-psycopg2-binary==2.9.10
 alembic==1.14.1
 
 langchain-core==0.3.49
@@ -15,18 +18,16 @@ langchain-google-genai==2.1.2
 langchain-text-splitters==0.3.6
 
 llama-parse==0.5.16
+# Not imported directly: required by llama-parse, pinned for reproducible installs.
 llama-index-core==0.12.42
 qdrant-client==1.12.1
+# HTTP client for the Google sign-in token exchange (also required by qdrant-client and cohere).
+httpx==0.28.1
 cohere==5.11.4
 
+# Not imported directly: pinned versions of transitive dependencies.
+# python-dotenv is required by pydantic-settings, tenacity by langchain-core and
+# llama-index-core, orjson by langsmith (used by langchain-core).
 python-dotenv==1.0.1
 tenacity==9.0.0
 orjson==3.10.11
-python-jose[cryptography]==3.3.0
-
-# Add this to fix google genai warning
-google-genai==1.7.0
-
-# Testing
-pytest==8.3.5
-pytest-asyncio==0.25.3

@@ -1,0 +1,284 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { requestJson } from "@/lib/api-client";
+import type { ApiResult } from "@/lib/api-client";
+import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
+import { EMPTY_PROJECT_FORM, PROJECT_STATUSES, userLabel, validateNewProject } from "@/lib/project-assignment";
+import type { AssignableUser, NewProjectForm, ProjectMember } from "@/lib/project-assignment";
+import { roleLabel } from "@/lib/roles";
+import type { ProjectSummary } from "@/lib/types";
+import "@/styles/dashboards/project-assignment.css";
+
+type Props = {
+  /** "all": admin and manager (every project, may create projects). "own": site engineer. */
+  access: "all" | "own";
+  username: string;
+  initialProjects: ProjectSummary[];
+  loadError?: string;
+};
+
+type Notice = { kind: "success" | "error"; text: string } | null;
+type ProjectData = [ApiResult<ProjectMember[]>, ApiResult<AssignableUser[]>];
+
+function fetchProject(projectId: string): Promise<ProjectData> {
+  return Promise.all([
+    requestJson<ProjectMember[]>(`/api/projects/${projectId}/members`, undefined, "Members could not be loaded."),
+    requestJson<AssignableUser[]>(`/api/projects/${projectId}/assignable-users`, undefined, "Users could not be loaded."),
+  ]);
+}
+
+// Project assignment: choose a project, see its members, add or remove members, and (admins
+// and managers) create projects. Every action is checked by the backend; the page only
+// offers what the signed-in role is expected to be allowed to do.
+export default function ProjectAssignment({ access, username, initialProjects, loadError }: Props) {
+  const router = useRouter();
+  const [projects, setProjects] = useState(initialProjects);
+  const [listError, setListError] = useState(loadError ?? "");
+  const [selectedId, setSelectedId] = useState(initialProjects[0]?.id ?? "");
+  const [members, setMembers] = useState<ProjectMember[]>([]);
+  const [assignable, setAssignable] = useState<AssignableUser[]>([]);
+  const [assignableError, setAssignableError] = useState("");
+  const [addUserId, setAddUserId] = useState("");
+  const [loadedFor, setLoadedFor] = useState("");
+  const loadingProject = selectedId !== "" && loadedFor !== selectedId;
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState<NewProjectForm>(EMPTY_PROJECT_FORM);
+  const [createNotice, setCreateNotice] = useState<Notice>(null);
+  const selected = projects.find((project) => project.id === selectedId) ?? null;
+
+  const signedOut = useCallback((status: number) => {
+    if (status !== 401) return false;
+    router.replace("/");
+    return true;
+  }, [router]);
+
+  const refreshProjects = useCallback(async (selectId?: string) => {
+    const response = await requestJson<ProjectSummary[]>(access === "all" ? "/api/projects" : "/api/projects/me", undefined, "Projects could not be loaded.");
+    if (!response.ok) {
+      if (!signedOut(response.status)) setListError(response.message);
+      return;
+    }
+    setListError("");
+    setProjects(response.data);
+    setSelectedId((current) => {
+      const wanted = selectId ?? current;
+      return response.data.some((project) => project.id === wanted) ? wanted : response.data[0]?.id ?? "";
+    });
+  }, [access, signedOut]);
+
+  // Members and assignable users of one project, applied to the page in a second step so a
+  // response for a project that is no longer selected can be ignored.
+  const applyProject = useCallback((projectId: string, [memberResponse, assignableResponse]: ProjectData) => {
+    setLoadedFor(projectId);
+    if (!memberResponse.ok) {
+      if (!signedOut(memberResponse.status)) setNotice({ kind: "error", text: memberResponse.message });
+      setMembers([]);
+    } else {
+      setMembers(memberResponse.data);
+    }
+    if (!assignableResponse.ok) {
+      if (!signedOut(assignableResponse.status)) setAssignableError(assignableResponse.message);
+      setAssignable([]);
+    } else {
+      setAssignableError("");
+      setAssignable(assignableResponse.data);
+    }
+    setAddUserId("");
+  }, [signedOut]);
+
+  const loadProject = useCallback(async (projectId: string) => {
+    applyProject(projectId, await fetchProject(projectId));
+  }, [applyProject]);
+
+  // Load the selected project's data whenever the selection changes. With no project
+  // selected, the members panel is not shown.
+  useEffect(() => {
+    if (!selectedId) return;
+    let current = true;
+    void fetchProject(selectedId).then((data) => {
+      if (current) applyProject(selectedId, data);
+    });
+    return () => {
+      current = false;
+    };
+  }, [selectedId, applyProject]);
+
+  function selectProject(projectId: string) {
+    setNotice(null);
+    setSelectedId(projectId);
+  }
+
+  async function addMember(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const user = assignable.find((candidate) => candidate.user_id === addUserId);
+    if (!selected || !user) {
+      setNotice({ kind: "error", text: "Choose a user to add." });
+      return;
+    }
+    setBusy(true);
+    const response = await requestJson<ProjectMember>(
+      `/api/projects/${selected.id}/members`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user_id: user.user_id }) },
+      "The user could not be added.",
+    );
+    setBusy(false);
+    if (!response.ok) {
+      if (!signedOut(response.status)) setNotice({ kind: "error", text: response.message });
+      return;
+    }
+    setNotice({ kind: "success", text: `${userLabel(user)} was added to ${selected.name}.` });
+    await loadProject(selected.id);
+  }
+
+  async function removeMember(member: ProjectMember) {
+    if (!selected) return;
+    const self = member.username === username;
+    const question = self ? `Remove yourself from ${selected.name}? You will no longer see this project.` : `Remove ${userLabel(member)} from ${selected.name}?`;
+    if (!window.confirm(question)) return;
+    setBusy(true);
+    const response = await requestJson<unknown>(`/api/projects/${selected.id}/members/${member.user_id}`, { method: "DELETE" }, "The member could not be removed.");
+    setBusy(false);
+    if (!response.ok) {
+      if (!signedOut(response.status)) setNotice({ kind: "error", text: response.message });
+      return;
+    }
+    setNotice({ kind: "success", text: `${userLabel(member)} was removed from ${selected.name}.` });
+    // A site engineer who removes themselves loses access to the project.
+    if (self && access === "own") await refreshProjects();
+    else await loadProject(selected.id);
+  }
+
+  async function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const checked = validateNewProject(form);
+    if (!checked.ok) {
+      setCreateNotice({ kind: "error", text: checked.message });
+      return;
+    }
+    setBusy(true);
+    const response = await requestJson<ProjectSummary>(
+      "/api/projects",
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(checked.payload) },
+      "The project could not be created.",
+    );
+    setBusy(false);
+    if (!response.ok) {
+      if (!signedOut(response.status)) setCreateNotice({ kind: "error", text: response.message });
+      return;
+    }
+    setCreateNotice({ kind: "success", text: `Project ${response.data.project_code} was created.` });
+    setForm(EMPTY_PROJECT_FORM);
+    setNotice(null);
+    await refreshProjects(response.data.id);
+  }
+
+  const field = (key: keyof NewProjectForm) => ({
+    value: form[key],
+    onChange: (event: { target: { value: string } }) => setForm((current) => ({ ...current, [key]: event.target.value })),
+    disabled: busy,
+  });
+
+  return (
+    <div className="assign">
+      {access === "all" && (
+        <section className="assign-panel" aria-label="Create project">
+          <div className="assign-heading">
+            <h2>Create project</h2>
+            <button type="button" onClick={() => setCreating((open) => !open)} aria-expanded={creating}>{creating ? "Close" : "New project"}</button>
+          </div>
+          {creating && (
+            <form className="assign-create" onSubmit={createProject}>
+              <label>Project code *<input {...field("project_code")} maxLength={50} required /></label>
+              <label>Project name *<input {...field("name")} maxLength={255} required /></label>
+              <label className="assign-wide">Location *<input {...field("location")} maxLength={500} required /></label>
+              <label>Latitude<input {...field("latitude")} inputMode="decimal" placeholder="Optional" /></label>
+              <label>Longitude<input {...field("longitude")} inputMode="decimal" placeholder="Optional" /></label>
+              <label>Start date *<input type="date" {...field("start_date")} required /></label>
+              <label>End date *<input type="date" {...field("end_date")} required /></label>
+              <label>Status
+                <select {...field("status")}>
+                  {PROJECT_STATUSES.map((status) => <option key={status} value={status}>{projectStatusLabel(status)}</option>)}
+                </select>
+              </label>
+              <div className="assign-actions"><button type="submit" disabled={busy}>Create project</button></div>
+            </form>
+          )}
+          {createNotice && <p className={`assign-notice assign-notice--${createNotice.kind}`} role={createNotice.kind === "error" ? "alert" : "status"}>{createNotice.text}</p>}
+        </section>
+      )}
+
+      <div className="assign-body">
+        <section className="assign-panel assign-projects" aria-label="Projects">
+          <h2>{access === "all" ? "All projects" : "Your projects"}</h2>
+          {listError ? (
+            <p className="assign-notice assign-notice--error" role="alert">{listError}</p>
+          ) : projects.length === 0 ? (
+            <p className="assign-empty">{access === "all" ? "No projects yet. Create one to start assigning members." : "You are not assigned to a project yet."}</p>
+          ) : (
+            <ul>
+              {projects.map((project) => (
+                <li key={project.id}>
+                  <button type="button" aria-pressed={project.id === selectedId} onClick={() => selectProject(project.id)}>
+                    <strong>{project.name}</strong>
+                    <span>{project.project_code} · {projectStatusLabel(project.status)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section className="assign-panel assign-detail" aria-label="Project members">
+          {!selected ? (
+            <p className="assign-empty">Select a project to see its members.</p>
+          ) : (
+            <>
+              <div className="assign-project">
+                <h2>{selected.name}</h2>
+                <p>{selected.project_code} · {projectStatusLabel(selected.status)} · {formatProjectDate(selected.start_date)} – {formatProjectDate(selected.end_date)}</p>
+                <p><Link href={`/dashboard/projects/${selected.id}`}>Open project page</Link></p>
+              </div>
+              {notice && <p className={`assign-notice assign-notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
+
+              <h3>Current members</h3>
+              {loadingProject ? (
+                <p className="assign-empty">Loading…</p>
+              ) : members.length === 0 ? (
+                <p className="assign-empty">No members yet.</p>
+              ) : (
+                <ul className="assign-members">
+                  {members.map((member) => (
+                    <li key={member.user_id}>
+                      <span><strong>{userLabel(member)}</strong><small>{roleLabel(member.role)}</small></span>
+                      <button type="button" className="button-quiet" onClick={() => removeMember(member)} disabled={busy}>Remove</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <h3>Add member</h3>
+              {assignableError ? (
+                <p className="assign-empty">{assignableError}</p>
+              ) : (
+                <form className="assign-add" onSubmit={addMember}>
+                  <select value={addUserId} onChange={(event) => setAddUserId(event.target.value)} disabled={busy || loadingProject || assignable.length === 0} aria-label="User to add">
+                    <option value="">{assignable.length === 0 ? "No users available to add" : "Choose a user"}</option>
+                    {assignable.map((user) => <option key={user.user_id} value={user.user_id}>{userLabel(user)} — {roleLabel(user.role)}</option>)}
+                  </select>
+                  <button type="submit" disabled={busy || !addUserId}>Add</button>
+                </form>
+              )}
+              <p className="assign-hint">Only active users with an assigned role can be added. Users waiting for approval are not listed.</p>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

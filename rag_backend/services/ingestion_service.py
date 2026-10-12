@@ -1,11 +1,13 @@
 import logging
 import asyncio
+from pathlib import Path
 from dataclasses import asdict, dataclass
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rag_backend.database.repositories import DocumentMetadataRepository
 from rag_backend.services.embedding_service import ChunkEmbeddingService
+from rag_backend.services.errors import EmptyDocumentError
 from rag_backend.services.parser_service import LlamaParseService
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
 
@@ -36,7 +38,7 @@ class DocumentIngestionService:
     async def ingest_file_path(self, file_path: str, user_id: str) -> IngestionResult:
         """Ingest a document from a file path."""
         try:
-            filename = file_path.split("/")[-1]
+            filename = Path(file_path).name
             markdown = await asyncio.to_thread(self.parser_service.parse_file, file_path)
             logger.info(f"Parsed file: {filename}")
             return await self._persist_and_index(markdown, filename, user_id)
@@ -80,7 +82,7 @@ class DocumentIngestionService:
             chunk_metadata = [c.metadata for c in chunk_records]
 
             if not chunk_texts:
-                raise ValueError(f"No chunks extracted from {filename}")
+                raise EmptyDocumentError(f"No chunks extracted from {filename}")
 
             embeddings = await asyncio.to_thread(
                 self.chunk_embedding_service.embed_texts, chunk_texts

@@ -1,0 +1,4 @@
+/* Contractor dashboard: assigned work and construction updates side by side. */
+.dash-contractor .insight-grid { display: grid; gap: 20px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dash-contractor .insight-grid .panel:first-child { background: #e6eee4; }
+@media (max-width: 720px) { .dash-contractor .insight-grid { grid-template-columns: 1fr; } }

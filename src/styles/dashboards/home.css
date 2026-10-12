@@ -1,0 +1,44 @@
+/* Project homepage (site engineer, manager, contractor, pending): a light panel with the
+   search bar, the contractor companies on the left and the project cards. */
+
+.project-home { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; margin-top: 48px; padding: 24px; }
+
+/* Search bar with icon, centered at the top. */
+.project-home-search { margin: 0 auto 24px; max-width: 520px; position: relative; }
+.project-home-search svg { fill: none; height: 18px; left: 14px; pointer-events: none; position: absolute; stroke: var(--muted); stroke-linecap: round; stroke-width: 2; top: 50%; transform: translateY(-50%); width: 18px; }
+.project-home-search input { border-radius: 999px; padding-left: 42px; }
+.project-home-search input:disabled { background: #f6f7f3; cursor: not-allowed; }
+
+.project-home-body { align-items: start; display: grid; gap: 24px; grid-template-columns: 220px minmax(0, 1fr); }
+
+/* Contractor companies. */
+.project-home-companies { border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.project-home-companies h2 { font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; }
+.project-home-companies ul { list-style: none; margin: 12px 0 0; padding: 0; }
+.project-home-companies button { background: transparent; border-radius: 6px; color: var(--ink); padding: 8px 10px; text-align: left; width: 100%; }
+.project-home-companies button[aria-pressed="true"] { background: #e6eee4; font-weight: 700; }
+.project-home-companies p { color: var(--muted); font-size: .85rem; line-height: 1.4; margin: 12px 0 0; }
+
+.project-home-total { font-size: 1.05rem; margin: 0 0 16px; }
+
+/* Project cards. */
+.project-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); list-style: none; margin: 0; padding: 0; }
+.project-card { background: #fff; border: 1px solid var(--line); border-radius: 10px; height: 100%; padding: 16px 18px; }
+.project-card h3 { font-size: 1rem; line-height: 1.3; margin: 0 0 12px; overflow-wrap: anywhere; }
+.project-card dl { display: grid; gap: 6px; margin: 0; }
+.project-card dl div { display: flex; gap: 8px; justify-content: space-between; }
+.project-card dt { color: var(--muted); font-size: .8rem; }
+.project-card dd { font-size: .85rem; margin: 0; text-align: right; }
+.project-card-link { color: inherit; display: block; height: 100%; text-decoration: none; }
+.project-card-link:hover .project-card, .project-card-link:focus-visible .project-card { border-color: var(--accent); }
+.project-card-progress { border-top: 1px solid var(--line); color: var(--muted); font-size: .8rem; margin: 14px 0 0; padding-top: 10px; }
+
+.project-home-empty { border: 1px dashed var(--line); border-radius: 10px; padding: 28px; text-align: center; }
+.project-home-empty p { color: var(--muted); line-height: 1.45; margin: 0; }
+.project-home-empty p + p { margin-top: 6px; }
+.project-home-empty strong { color: var(--ink); }
+
+@media (max-width: 720px) {
+  .project-home { margin-top: 32px; padding: 16px; }
+  .project-home-body { grid-template-columns: 1fr; }
+}

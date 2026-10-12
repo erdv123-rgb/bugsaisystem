@@ -1,0 +1,73 @@
+"""Application roles.
+
+Roles are stored in the database (users.role) and only an administrator can change
+them. Google sign-in never decides a role: it only proves who the user is.
+"""
+
+ADMIN = "admin"
+SITE_ENGINEER = "site_engineer"
+CONTRACTOR = "contractor"
+MANAGER = "manager"
+# Signed in, but waiting for an administrator to assign a role. No workspace access.
+PENDING = "pending"
+
+ASSIGNED_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, CONTRACTOR, MANAGER)
+ALL_ROLES: tuple[str, ...] = (PENDING, *ASSIGNED_ROLES)
+
+# Roles that may use the document workspace (upload, list, query their own documents).
+# Every assigned role keeps the existing workspace features; "pending" has none.
+WORKSPACE_ROLES: tuple[str, ...] = ASSIGNED_ROLES
+
+# Roles that may see and manage the members of every project.
+PROJECT_ADMIN_ROLES: tuple[str, ...] = (ADMIN, MANAGER)
+# Roles that may add or remove project members. A site engineer may only do this on
+# projects they are a member of. Contractors never manage members.
+PROJECT_MEMBER_MANAGER_ROLES: tuple[str, ...] = (ADMIN, MANAGER, SITE_ENGINEER)
+# Roles that may set a project's map location: the roles that create projects (admins and
+# managers, and the contractor who submits the PERT-CPM). A contractor only on projects
+# they are a member of.
+PROJECT_LOCATION_EDITOR_ROLES: tuple[str, ...] = (ADMIN, MANAGER, CONTRACTOR)
+# Roles that may enter and edit a project's PERT-CPM activities (only on projects they are
+# a member of). Everyone else who can open the project may view them.
+PROJECT_ACTIVITY_EDITOR_ROLES: tuple[str, ...] = (CONTRACTOR,)
+# Where an activity's work happens (optional, entered by the contractor).
+WORK_SETTINGS: tuple[str, ...] = ("outdoor", "indoor", "mixed")
+# How activity data entered the system. Only manual entry exists; nothing is extracted from
+# the uploaded PERT-CPM file.
+ACTIVITY_SOURCES: tuple[str, ...] = ("manual",)
+
+# Main dashboard feeds. Alerts (new PERT-CPM uploads, confirmed plan changes) are for
+# managers only; notifications (letters from a manager) are for contractors only. Admins
+# and site engineers get neither, and the backend refuses them both.
+ALERT_ROLES: tuple[str, ...] = (MANAGER,)
+NOTIFICATION_ROLES: tuple[str, ...] = (CONTRACTOR,)
+# Managers send letters to a project's contractor.
+LETTER_SENDER_ROLES: tuple[str, ...] = (MANAGER,)
+# A revised PERT-CPM is uploaded by the project's contractor and reviewed by a manager or a
+# site engineer who is a member of the project.
+REVISION_UPLOADER_ROLES: tuple[str, ...] = (CONTRACTOR,)
+PLAN_REVIEWER_ROLES: tuple[str, ...] = (MANAGER, SITE_ENGINEER)
+REVISION_STATUSES: tuple[str, ...] = ("pending_review", "confirmed_significant", "not_significant")
+ALERT_KINDS: tuple[str, ...] = ("pert_cpm_uploaded", "plan_change_confirmed")
+LETTER_CATEGORIES: tuple[str, ...] = ("plan_change", "project_concern", "other")
+
+# Roles given construction recommendations (AI recommendations and weather notes) for
+# planning site work: decision support for the Site Engineer and Manager. Admins too.
+RECOMMENDATION_ROLES: tuple[str, ...] = (ADMIN, MANAGER, SITE_ENGINEER)
+WEATHER_ADVISORY_ROLES: tuple[str, ...] = RECOMMENDATION_ROLES
+
+# Project document types (document_metadata.document_type) and the roles that may upload
+# each one to a project they are a member of. The PERT-CPM is prepared by the contractor
+# and is stored as the original file only (it is not parsed or indexed).
+PERT_CPM = "pert_cpm"
+PROJECT_DOCUMENT_UPLOADERS: dict[str, tuple[str, ...]] = {PERT_CPM: (CONTRACTOR,)}
+
+# Each role has exactly one dashboard (URL slug -> role). A user can only open the
+# dashboard of their own database role.
+DASHBOARD_ROLES: dict[str, str] = {
+    "admin": ADMIN,
+    "site-engineer": SITE_ENGINEER,
+    "manager": MANAGER,
+    "contractor": CONTRACTOR,
+    "pending": PENDING,
+}

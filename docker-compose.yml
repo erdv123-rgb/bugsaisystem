@@ -1,18 +1,29 @@
+# Local / internal deployment. Values in ${...} come from the .env file next to this file.
+#
+# Every published port is bound to 127.0.0.1, so it is reachable from this computer only,
+# never from other machines on the network. Users reach the system through the Next.js
+# frontend, which talks to the backend on this computer.
+#   - 8000 (backend): needed by the Next.js server when it runs outside Docker.
+#   - 5432 (PostgreSQL) and 6333 (Qdrant): only needed to run the backend, migrations or
+#     the user-management command outside Docker. Inside Docker, services talk to each
+#     other over the Compose network and do not need these ports.
 services:
   postgres:
     image: postgres:16-alpine
     container_name: rag_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: rag_db
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
     ports:
-      - "5432:5432"
+      # Set POSTGRES_HOST_PORT in .env if port 5432 is already used on this computer
+      # (for example by a separately installed PostgreSQL).
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d rag_db"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -22,8 +33,7 @@ services:
     container_name: rag_qdrant
     restart: unless-stopped
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "127.0.0.1:6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
 
@@ -41,11 +51,16 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+asyncpg://postgres:postgres@postgres:5432/rag_db
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       QDRANT_URL: http://qdrant:6333
+      DOCUMENT_STORAGE_DIR: /app/storage/documents
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    volumes:
+      # Original project files (PERT-CPM uploads), kept across rebuilds and restarts.
+      - document_files:/app/storage
 
 volumes:
   postgres_data:
   qdrant_data:
+  document_files:

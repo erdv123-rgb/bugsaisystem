@@ -1,6 +1,18 @@
 from functools import lru_cache
-from pydantic import Field
+
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# File types that can never be uploaded, even if added to ALLOWED_FILE_TYPES by mistake.
+BLOCKED_FILE_TYPES = frozenset(
+    {
+        "exe", "dll", "com", "bat", "cmd", "msi", "scr", "ps1", "sh", "bash",
+        "js", "mjs", "vbs", "jar", "py", "php", "html", "htm", "svg",
+    }
+)
+
+# Secrets shorter than this are rejected outside development.
+MIN_SECRET_LENGTH = 16
 
 
 class Settings(BaseSettings):
@@ -22,19 +34,80 @@ class Settings(BaseSettings):
     gemini_embedding_model: str = Field(
         default="models/gemini-embedding-001", alias="GEMINI_EMBEDDING_MODEL"
     )
-    gemini_chat_model: str = Field(default="gemini-1.5-flash", alias="GEMINI_CHAT_MODEL")
+    gemini_chat_model: str = Field(default="gemini-flash-latest", alias="GEMINI_CHAT_MODEL")
 
     chunk_size: int = Field(default=1200, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(default=120, alias="CHUNK_OVERLAP")
     top_k_retrieval: int = Field(default=20, alias="TOP_K_RETRIEVAL")
     top_k_rerank: int = Field(default=5, alias="TOP_K_RERANK")
 
+    # Shared secret between the Next.js server and this backend (X-API-Key header).
     api_key: str | None = Field(default=None, alias="API_KEY")
-    cors_origins: str = Field(default="http://localhost:3000", alias="CORS_ORIGINS")
-    max_upload_size_mb: int = Field(default=50, alias="MAX_UPLOAD_SIZE_MB")
+    # Secret used to sign user login sessions.
+    auth_secret_key: str | None = Field(default=None, alias="AUTH_SECRET_KEY")
+    session_ttl_hours: int = Field(default=12, ge=1, le=168, alias="SESSION_TTL_HOURS")
+
+    # Sign in with Google (OpenID Connect). Optional: Google sign-in is offered only when
+    # all three are set. The client secret is used by this backend only.
+    google_client_id: str | None = Field(default=None, alias="GOOGLE_CLIENT_ID")
+    google_client_secret: str | None = Field(default=None, alias="GOOGLE_CLIENT_SECRET")
+    google_redirect_uri: str | None = Field(default=None, alias="GOOGLE_REDIRECT_URI")
+
+    # Browsers never call the backend directly (the Next.js server proxies every request),
+    # so CORS is off by default. Only set this if a browser app must call the backend itself.
+    cors_origins: str = Field(default="", alias="CORS_ORIGINS")
+    max_upload_size_mb: int = Field(default=50, ge=1, le=500, alias="MAX_UPLOAD_SIZE_MB")
     allowed_file_types: str = Field(
         default="pdf,docx,doc,txt,pptx,xlsx,csv,jpg,jpeg,png", alias="ALLOWED_FILE_TYPES"
     )
+    # Where original project files (for example PERT-CPM uploads) are kept. In Docker this
+    # is the persistent document_files volume (/app/storage/documents).
+    document_storage_dir: str = Field(default="storage/documents", alias="DOCUMENT_STORAGE_DIR")
+
+    # Project map and weather. Open-Meteo and OpenStreetMap Nominatim need no API key.
+    # Nominatim's usage policy asks every application to identify itself in the User-Agent;
+    # add a contact (website or e-mail) here for a deployed system.
+    geocoding_user_agent: str = Field(
+        default="ConstructionManagementSystem/1.0 (thesis project)", alias="GEOCODING_USER_AGENT"
+    )
+    weather_cache_minutes: int = Field(default=10, ge=1, le=180, alias="WEATHER_CACHE_MINUTES")
+
+    @field_validator("app_env")
+    @classmethod
+    def _normalize_app_env(cls, value: str) -> str:
+        return value.strip().lower()
+
+    @property
+    def is_development(self) -> bool:
+        return self.app_env == "development"
+
+    @property
+    def google_oauth_enabled(self) -> bool:
+        return bool(self.google_client_id and self.google_client_secret and self.google_redirect_uri)
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def allowed_file_type_list(self) -> list[str]:
+        types = [t.strip().lstrip(".").lower() for t in self.allowed_file_types.split(",")]
+        return [t for t in dict.fromkeys(types) if t and t not in BLOCKED_FILE_TYPES]
+
+    def startup_problems(self) -> list[str]:
+        """Return reasons the backend must refuse to start (empty when it may start)."""
+        if self.is_development:
+            return []
+        problems: list[str] = []
+        for name, value in (("API_KEY", self.api_key), ("AUTH_SECRET_KEY", self.auth_secret_key)):
+            if not value:
+                problems.append(f"{name} must be set when APP_ENV is '{self.app_env}'.")
+            elif value.startswith("change-me") or len(value) < MIN_SECRET_LENGTH:
+                problems.append(
+                    f"{name} must be a real secret of at least {MIN_SECRET_LENGTH} characters, "
+                    "not the placeholder from .env.example."
+                )
+        return problems
 
 
 @lru_cache(maxsize=1)

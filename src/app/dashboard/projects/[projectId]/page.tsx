@@ -1,0 +1,119 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import DashboardShell from "@/components/DashboardShell";
+import PertCpmRevisions from "@/components/PertCpmRevisions";
+import PertCpmViewer from "@/components/PertCpmViewer";
+import ProjectActivities from "@/components/ProjectActivities";
+import ProjectLetters from "@/components/ProjectLetters";
+import ProjectLocation from "@/components/ProjectLocation";
+import ProjectRecommendations from "@/components/ProjectRecommendations";
+import ProjectWeather from "@/components/ProjectWeather";
+import WeatherNotes from "@/components/WeatherNotes";
+import { getSignedInUser } from "@/lib/dashboard";
+import { canReviewRevision, canSendLetters, canUploadRevision } from "@/lib/dashboard-feeds";
+import { loadProjectLetters, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
+import { isUuid } from "@/lib/ids";
+import { projectCoordinates } from "@/lib/project-detail";
+import { canEditProjectLocation } from "@/lib/project-location";
+import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
+import { loadProjectActivities, loadProjectDetail, loadProjectWeather } from "@/lib/projects";
+import { canRequestRecommendations } from "@/lib/recommendations";
+import "@/styles/dashboards/project-detail.css";
+
+export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Project" };
+
+// Project monitoring page: the PERT-CPM baseline as uploaded, with the 7-day forecast and the
+// map of the PROJECT's stored location beside it (never the user's device location).
+// Progress and site logs are shown honestly as not available until real data exists.
+// Access is decided by the backend.
+export default async function ProjectPage({ params }: { params: Promise<{ projectId: string }> }) {
+  const user = await getSignedInUser();
+  if (!user) redirect("/");
+  if (user.role === "pending") redirect("/dashboard/pending");
+
+  const { projectId } = await params;
+  if (!isUuid(projectId)) notFound();
+  const project = await loadProjectDetail(projectId);
+  if (project === "not-found") notFound();
+  if ("error" in project) throw new Error(project.error);
+
+  const coordinates = projectCoordinates(project);
+  const [weather, activities] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProjectActivities(project.id)]);
+  const managing = canSendLetters(user.role);
+  const [revisions, letters, members] = await Promise.all([
+    loadProjectRevisions(project.id),
+    managing ? loadProjectLetters(project.id) : null,
+    managing ? loadProjectMembers(project.id) : null,
+  ]);
+  const revisionList = revisions.ok ? revisions.data : [];
+
+  return (
+    <DashboardShell className="dash-project" kicker="Project" title={project.name} intro={`${project.project_code} · ${project.location}`} username={user.username} role={user.role}>
+      <div className="pd">
+        <section className="pd-card pd-info" aria-label="Project information">
+          <dl>
+            <div><dt>Project</dt><dd>{project.name}</dd></div>
+            <div><dt>Code</dt><dd>{project.project_code}</dd></div>
+            <div><dt>Location</dt><dd>{project.location}</dd></div>
+            <div><dt>Status</dt><dd>{projectStatusLabel(project.status)}</dd></div>
+            <div><dt>Start</dt><dd>{formatProjectDate(project.start_date)}</dd></div>
+            <div><dt>End</dt><dd>{formatProjectDate(project.end_date)}</dd></div>
+            <div><dt>Baseline</dt><dd>{project.pert_cpm ? "PERT-CPM uploaded" : "No PERT-CPM yet"}</dd></div>
+          </dl>
+        </section>
+
+        <div className="pd-grid">
+          <section className="pd-card pd-main" aria-label="PERT-CPM baseline">
+            <h2>PERT-CPM baseline</h2>
+            <PertCpmViewer projectId={project.id} baseline={project.pert_cpm} />
+          </section>
+          <aside className="pd-side">
+            <ProjectWeather weather={weather} location={project.location} />
+            <ProjectLocation projectId={project.id} name={project.name} location={project.location} coordinates={coordinates} canEdit={canEditProjectLocation(user.role)} />
+          </aside>
+        </div>
+
+        <ProjectActivities projectId={project.id} data={activities} canEdit={user.role === "contractor"} />
+
+        <PertCpmRevisions
+          projectId={project.id}
+          revisions={revisionList}
+          hasBaseline={project.pert_cpm !== null}
+          canUpload={canUploadRevision(user.role)}
+          canReview={canReviewRevision(user.role)}
+          error={revisions.ok ? undefined : revisions.message}
+        />
+
+        {managing && letters && members && (
+          <ProjectLetters
+            projectId={project.id}
+            letters={letters.ok ? letters.data : []}
+            contractors={members.ok ? members.data.filter((member) => member.role === "contractor") : []}
+            revisions={revisionList}
+            error={letters.ok ? undefined : letters.message}
+          />
+        )}
+
+        {weather.status === "ok" && weather.advisories !== null && (
+          <WeatherNotes advisories={weather.advisories} missing={weather.missing_project_data} />
+        )}
+
+        {canRequestRecommendations(user.role) && <ProjectRecommendations projectId={project.id} />}
+
+        <div className="pd-lower">
+          <section className="pd-card" aria-label="Progress monitoring">
+            <h2>Progress monitoring</h2>
+            <p className="pd-card-empty">Progress monitoring not available yet. Actual progress from the Daily Log Book and the weekly and monthly reports will be compared with the PERT-CPM baseline here.</p>
+          </section>
+          <section className="pd-card" aria-label="Site logs">
+            <h2>Site logs</h2>
+            <p className="pd-card-empty">No site logs yet. Daily Log Book entries for this project will be listed here.</p>
+            <p className="pd-card-note">The blank official forms are available under <Link href="/dashboard/forms">Forms</Link>.</p>
+          </section>
+        </div>
+      </div>
+    </DashboardShell>
+  );
+}

@@ -1,0 +1,154 @@
+/* Official form previews (/dashboard/forms, src/components/forms).
+   Each .tpl-page is one page of an official ECO form at its real paper size. The page
+   image is the official form itself; values are placed on top of it in the form's own
+   cells (positions in points, see FormView.tsx). Nothing on a page is editable. */
+
+
+/* =========================================================
+   PAGE FRAME
+   ========================================================= */
+
+.forms-shell { max-width: 1680px; }
+.forms-masthead { max-width: 820px; }
+.form-back { margin: 28px 0 0; }
+.form-back a { color: var(--on-image); font-family: ui-sans-serif, system-ui, sans-serif; }
+
+/* Selection page. */
+.forms-index { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); list-style: none; margin: 48px 0 0; padding: 0; }
+.forms-index-card { background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--line); color: var(--ink); display: grid; gap: 8px; height: 100%; padding: 22px 24px; text-decoration: none; }
+.forms-index-card:hover, .forms-index-card:focus-visible { border-color: var(--accent); }
+.forms-index-code { color: var(--accent); font-family: ui-sans-serif, system-ui, sans-serif; font-size: .72rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.forms-index-name { font-size: 1.25rem; }
+.forms-index-text { color: var(--muted); font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; line-height: 1.45; }
+
+
+/* =========================================================
+   CONTROLS (outside the document)
+   ========================================================= */
+
+.doc-controls { align-items: center; color: var(--on-image); display: flex; flex-wrap: wrap; font-family: ui-sans-serif, system-ui, sans-serif; gap: 12px 20px; margin: 20px 0; }
+.doc-switch { display: inline-flex; }
+.doc-switch button { background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .5); color: var(--on-image); padding: 8px 14px; }
+.doc-switch button + button { border-left: 0; }
+.doc-switch button[aria-pressed="true"] { background: var(--header-bg); color: var(--ink); }
+.doc-controls .doc-toggle { align-items: center; color: var(--on-image); display: inline-flex; font-size: .9rem; font-weight: 400; gap: 8px; letter-spacing: 0; }
+.doc-toggle input { accent-color: var(--accent); height: 16px; width: 16px; }
+.doc-controls > button { padding: 9px 14px; }
+.doc-names-button { background: transparent; border: 1px solid rgba(255, 255, 255, .55); }
+
+.doc-names { margin-bottom: 20px; max-width: 1120px; }
+.doc-names-grid { display: grid; gap: 14px 20px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin-top: 18px; }
+.doc-names-grid span { color: var(--ink); }
+
+.doc-review { background: #fff6dc; border: 1px solid #e7c25b; color: #4a3a05; font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; margin-bottom: 20px; max-width: 1120px; padding: 14px 18px; }
+.doc-review p { margin: 0; }
+.doc-review ul { margin: 8px 0 0; padding-left: 20px; }
+.doc-review li span { color: #7a6420; }
+
+/* Pages wider than the screen scroll inside this box, never the whole page. */
+.doc-pages { max-width: 100%; overflow-x: auto; padding-bottom: 12px; }
+
+
+/* =========================================================
+   OFFICIAL PAGE + PLACED VALUES
+   ========================================================= */
+
+/* --page-w is the page width in points; 1pt = 96/72 px gives the real paper size. */
+.tpl-page { background: #fff; box-shadow: 0 10px 40px rgba(0, 0, 0, .35); container-type: inline-size; margin: 0 auto 28px; position: relative; user-select: none; width: calc(var(--page-w) * 1.3333px); }
+.tpl-bg { display: block; height: 100%; inset: 0; pointer-events: none; position: absolute; width: 100%; }
+.tpl-slice { display: block; height: 100%; pointer-events: none; width: 100%; }
+.tpl-placed { position: absolute; }
+.tpl-svg { height: 100%; inset: 0; position: absolute; width: 100%; }
+
+/* --fs is the font size in points on the printed form. */
+.tpl-value { align-items: center; color: #111; display: flex; font-size: calc(var(--fs) * 100cqw / var(--page-w)); line-height: 1.2; overflow: hidden; padding: 0 .25cqw; white-space: nowrap; }
+.tpl-value--center { justify-content: center; }
+.tpl-value--right { justify-content: flex-end; }
+.tpl-value--wrap { align-items: flex-start; padding-top: .25cqw; white-space: normal; }
+.tpl-value--narrow { font-family: "Arial Narrow", "Liberation Sans Narrow", "Roboto Condensed", Arial, sans-serif; }
+.tpl-mark { font-weight: 700; }
+.tpl-fill { background: #111; }
+.tpl-signatory { background: #fff; font-weight: 800; text-transform: uppercase; }
+.tpl-page-number { color: #1d1d1b; }
+
+/* A value read with low confidence: highlighted until someone checks it. */
+.tpl-review span { background: rgba(255, 196, 0, .4); box-shadow: 0 0 0 .12cqw #c98a00; }
+.tpl-review span::after { color: #a86f00; content: "?"; font-size: 70%; font-weight: 800; margin-left: .2em; vertical-align: super; }
+
+/* Weather clock: legend colours under the printed rings (multiply keeps the lines visible). */
+.tpl-weather svg { display: block; height: 100%; width: 100%; }
+.tpl-weather path { mix-blend-mode: multiply; }
+.tpl-weather .tpl-weather-review { stroke: #b37400; stroke-dasharray: 2 1.4; stroke-width: 1.4; }
+
+
+/* =========================================================
+   SWA ROWS (drawn on the official column grid)
+   ========================================================= */
+
+.swa-grid line { stroke: #1a1a1a; stroke-width: .45; }
+.swa-text { fill: #111; font-family: "Arial Narrow", "Liberation Sans Narrow", "Roboto Condensed", Arial, sans-serif; }
+.swa-text--bold { font-weight: 700; }
+.swa-review { fill: rgba(255, 196, 0, .45); stroke: #c98a00; stroke-dasharray: 2 1; stroke-width: .6; }
+
+
+/* =========================================================
+   PERT-CPM (layout of the official sample, units = points)
+   ========================================================= */
+
+.pert-sheet text { fill: #000; font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif; }
+.pert-head text { font-size: 10px; font-weight: 700; }
+.pert-head .pert-contractor { font-size: 15px; letter-spacing: .12em; }
+.pert-grid line, .pert-grid rect { stroke: #000; stroke-width: .45; }
+.pert-line { stroke: #000; stroke-width: .45; }
+.pert-line--light { stroke: #8f8f8f; stroke-width: .25; }
+.pert-daygrid line { stroke: #d2d2d2; stroke-width: .25; }
+.pert-box { fill: none; stroke: #000; stroke-width: .5; }
+.pert-sheet .pert-text { font-size: 5.2px; }
+.pert-sheet .pert-text--bold { font-weight: 700; }
+.pert-sheet .pert-text--month { font-size: 6.2px; font-weight: 700; }
+.pert-sheet .pert-day { font-size: 3.6px; }
+.pert-sheet .pert-bar-text { fill: #fff; font-size: 4.4px; font-weight: 700; }
+.pert-cell--head { align-items: center; display: flex; font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif; font-size: 5.2px; font-weight: 700; height: 100%; justify-content: center; line-height: 1.15; padding: 0 1px; text-align: center; }
+.pert-sheet .pert-net-label { font-size: 3.7px; font-weight: 700; }
+.pert-sheet .pert-net-days { font-size: 3.8px; font-weight: 700; }
+.pert-sheet .pert-box-text { fill: #fff; font-size: 7.5px; font-weight: 700; }
+.pert-sheet .pert-box-text--small { font-size: 4.4px; }
+.pert-dependency { fill: none; stroke: #3a3a3a; stroke-dasharray: 1.6 1.2; stroke-width: .4; }
+.pert-scurve polyline { fill: none; stroke: #ff0000; stroke-width: .9; }
+.pert-scurve circle { fill: #ff0000; stroke: #a00000; stroke-width: .4; }
+.pert-axis { stroke: #000; stroke-width: 1.4; }
+.pert-sheet .pert-axis-text { font-size: 7px; font-weight: 700; }
+.pert-sheet .pert-block-text { fill: #fff; font-size: 7.5px; font-weight: 700; }
+.pert-review { fill: rgba(255, 196, 0, .5); stroke: #c98a00; stroke-dasharray: 1.5 1; stroke-width: .5; }
+.pert-sheet .pert-sign-action { font-size: 6.5px; }
+.pert-sheet .pert-sign-name { font-size: 7.5px; font-weight: 700; text-decoration: underline; }
+.pert-sheet .pert-sign-title { font-size: 6.5px; }
+
+
+/* =========================================================
+   PRINT: one official page per sheet of paper, at its own size
+   ========================================================= */
+
+@page folio { margin: 0; size: 8.5in 13in; }
+@page folio-landscape { margin: 0; size: 13in 8.5in; }
+@page legal-landscape { margin: 0; size: 14in 8.5in; }
+@page a3-landscape { margin: 0; size: A3 landscape; }
+
+@media print {
+  body::before, body::after, .site-header, .forms-masthead, .no-print { display: none !important; }
+  body { background: #fff; }
+  .shell { max-width: none; padding: 0; }
+  .doc-pages { overflow: visible; padding: 0; }
+  .tpl-page { box-shadow: none; break-after: page; margin: 0; width: 100%; }
+  .tpl-review span { background: none; box-shadow: none; }
+  .tpl-review span::after { content: none; }
+}
+
+
+/* =========================================================
+   RESPONSIVE / MOBILE
+   ========================================================= */
+
+@media (max-width: 720px) {
+  .forms-index { margin-top: 32px; }
+}

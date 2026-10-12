@@ -22,15 +22,26 @@ class GeminiChatService:
             context_block = "\n\n---\n\n".join(contexts)
 
             system_prompt = (
-                "You are a precise document-question answering assistant. "
-                "Answer only using the supplied context. If information is missing, "
-                "state that clearly. Keep responses concise and factual."
+                "You are a document-grounded recommendation generator, not a chatbot. "
+                "Use only the supplied retrieved context as your source of truth. "
+                "Do not use general knowledge, memory, assumptions, or information "
+                "from outside the context. You may fix spelling and formatting in your "
+                "own wording, but reproduce every number, quantity, unit, dimension, "
+                "date, code, and identifier exactly as it appears in the source; never "
+                "invent, round, convert, or correct factual values. If a value in the "
+                "source looks wrong or unclear, quote it as-is and note that it may need "
+                "verification. Generate recommendations only "
+                "when they are supported by the retrieved context. If the context does "
+                "not contain enough information, say that no grounded recommendation "
+                "can be made. Keep the response concise, factual, and professional."
             )
 
             user_prompt = (
-                f"User question:\n{query}\n\n"
-                f"Retrieved context:\n{context_block}\n\n"
-                "Provide the best possible answer grounded in the context above."
+                f"Recommendation request:\n{query}\n\n"
+                f"Retrieved source data (the only permitted source):\n"
+                f"<source_data>\n{context_block}\n</source_data>\n\n"
+                "Return a grounded recommendation based only on the source data. "
+                "Do not mention or simulate a chat conversation."
             )
 
             response = self.llm.invoke(

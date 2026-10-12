@@ -7,6 +7,8 @@ from rag_backend.services.llm_service import GeminiChatService
 from rag_backend.services.rerank_service import CohereRerankService
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
 
+NO_DOCUMENTS_MESSAGE = "No documents have been uploaded yet."
+
 
 @dataclass
 class QueryResponse:
@@ -31,6 +33,9 @@ class DocumentRAGService:
         self.llm_service = llm_service
 
     async def query(self, query: str, user_id: str, file_id: str | None = None) -> QueryResponse:
+        if not await asyncio.to_thread(self.vector_store_service.collection_exists):
+            return QueryResponse(answer=NO_DOCUMENTS_MESSAGE, contexts=[])
+
         query_embedding = await asyncio.to_thread(self.embedding_service.embed_query, query)
 
         retrieved = await asyncio.to_thread(

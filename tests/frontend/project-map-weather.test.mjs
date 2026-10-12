@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+
+import {
+  canEditProjectLocation,
+  DEFAULT_MAP_VIEW,
+  geocodeMessage,
+  geocodeUrl,
+  isValidCoordinates,
+  locationUrl,
+  OSM_ATTRIBUTION,
+  OSM_TILE_URL,
+  pickedCoordinates,
+  roundCoordinates,
+} from "../../src/lib/project-location.ts";
+import { describeWeatherCode, forecastDayLabel, parseProjectWeather, WEATHER_UNAVAILABLE, weatherIcon, withUnit } from "../../src/lib/weather.ts";
+
+const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
+const UNITS = { temperature: "°C", precipitation: "mm", precipitation_probability: "%", wind_speed: "km/h" };
+const DAY = { date: "2026-10-10", weather_code: 61, temperature_max: 31.2, temperature_min: 24.1, precipitation_sum: 25.4, precipitation_probability_max: 90, wind_speed_max: 22 };
+const BACKEND_FORECAST = {
+  status: "ok", latitude: 17.6132, longitude: 121.727, timezone: "Asia/Manila", units: UNITS,
+  current: { time: "2026-10-10T14:00", temperature: 30.4, weather_code: 61, relative_humidity: 74, precipitation: 0.4, wind_speed: 11.2 },
+  daily: Array.from({ length: 7 }, (_, i) => ({ ...DAY, date: `2026-10-${10 + i}` })),
+  advisories: [{ date: "2026-10-10", kind: "heavy-rain", title: "Heavy rain forecast (25.4 mm forecast)", detail: "Consider reviewing…" }],
+  missing_project_data: ["Daily Log Book entries (OCR of the Daily Log Book is not available yet)."],
+  source: "Open-Meteo.com (CC BY 4.0)",
+};
+
+describe("weather forecast from the backend (Open-Meteo at the project's coordinates)", () => {
+  it("keeps the 7 days, units, current weather and notes the backend sent", () => {
+    const weather = parseProjectWeather(BACKEND_FORECAST);
+    assert.equal(weather.status, "ok");
+    assert.equal(weather.daily.length, 7);
+    assert.deepEqual(weather.units, UNITS);
+    assert.equal(weather.current.temperature, 30.4);
+    assert.equal(weather.advisories.length, 1);
+    assert.equal(weather.missing_project_data.length, 1);
+  });
+
+  it("passes on 'no coordinates' and treats odd answers as unavailable, never filled in", () => {
+    assert.deepEqual(parseProjectWeather({ status: "no-coordinates", daily: [] }), { status: "no-coordinates" });
+    for (const odd of [null, {}, { status: "ok" }, { status: "ok", units: UNITS, daily: [] }, { status: "ok", units: UNITS, daily: [{ date: "2026-10-10" }] }, "<html>"]) {
+      assert.deepEqual(parseProjectWeather(odd), { status: "unavailable", message: WEATHER_UNAVAILABLE });
+    }
+  });
+
+  it("drops days without temperatures and keeps notes hidden when the backend sends none", () => {
+    const weather = parseProjectWeather({ ...BACKEND_FORECAST, daily: [DAY, { ...DAY, date: "2026-10-11", temperature_max: null }], advisories: null, missing_project_data: [] });
+    assert.deepEqual(weather.daily.map((day) => day.date), ["2026-10-10"]);
+    assert.equal(weather.advisories, null);
+  });
+
+  it("labels days, units and conditions", () => {
+    assert.equal(forecastDayLabel("2026-10-10"), "Sat 10 Oct");
+    assert.equal(withUnit(31.2, "°C"), "31°C");
+    assert.equal(withUnit(25.44, "mm", 1), "25.4 mm");
+    assert.equal(withUnit(90, "%"), "90%");
+    assert.equal(withUnit(null, "km/h"), "—");
+    assert.equal(describeWeatherCode(95), "Thunderstorm");
+    assert.equal(describeWeatherCode(1234), "Unknown conditions");
+    assert.equal(weatherIcon(0), "☀");
+    assert.equal(weatherIcon(63), "☂");
+    assert.equal(weatherIcon(95), "⛈");
+  });
+
+  it("is loaded from the backend only when the project has coordinates", () => {
+    const loader = source("src/lib/projects.ts");
+    assert.match(loader, /if \(!hasCoordinates\) return \{ status: "no-coordinates" \};/);
+    assert.match(loader, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/weather`/);
+    // No component calls a weather service directly; the backend does.
+    for (const file of ["src/components/ProjectWeather.tsx", "src/components/ForecastDetails.tsx", "src/components/GeneralWeather.tsx", "src/app/dashboard/projects/[projectId]/page.tsx", "src/lib/weather.ts"]) {
+      assert.doesNotMatch(source(file), /api\.open-meteo\.com/, file);
+    }
+  });
+
+  it("shows the forecast table, units and Open-Meteo attribution, and honest empty states", () => {
+    // The forecast itself is shared by the project page and the dashboard's general weather.
+    const forecast = source("src/components/ForecastDetails.tsx");
+    assert.match(forecast, /<table className="pd-forecast">/);
+    assert.match(forecast, /day\.precipitation_probability_max !== null/);
+    assert.match(forecast, /Weather data by\{" "\}\s*<a href="https:\/\/open-meteo\.com\/"/);
+    assert.match(forecast, /A forecast, not a guarantee\./);
+    const card = source("src/components/ProjectWeather.tsx");
+    assert.match(card, /<ForecastDetails weather=\{weather\} \/>/);
+    assert.match(card, /this project has no map location yet/);
+  });
+
+  it("shows weather notes as decision support, with the missing project data listed", () => {
+    const notes = source("src/components/WeatherNotes.tsx");
+    assert.match(notes, /A forecast is not a guarantee, and no activity is stopped or rescheduled automatically\./);
+    assert.match(notes, /These notes use the weather forecast only\. They do not consider:/);
+    assert.match(source("src/app/dashboard/projects/[projectId]/page.tsx"), /weather\.status === "ok" && weather\.advisories !== null && \(/);
+  });
+});
+
+describe("project location map (OpenStreetMap + Leaflet)", () => {
+  it("uses the standard OSM tiles with the required attribution", () => {
+    assert.equal(OSM_TILE_URL, "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
+    assert.match(OSM_ATTRIBUTION, /OpenStreetMap<\/a> contributors/);
+    const canvas = source("src/components/ProjectMapCanvas.tsx");
+    assert.match(canvas, /<TileLayer url=\{OSM_TILE_URL\} attribution=\{OSM_ATTRIBUTION\}/);
+    assert.match(canvas, /import "leaflet\/dist\/leaflet\.css";/);
+  });
+
+  it("renders Leaflet in the browser only", () => {
+    const location = source("src/components/ProjectLocation.tsx");
+    assert.match(location, /^"use client";/);
+    assert.match(location, /dynamic\(\(\) => import\("\.\/ProjectMapCanvas"\), \{\s*ssr: false,/);
+    assert.match(source("src/components/ProjectMapCanvas.tsx"), /^"use client";/);
+  });
+
+  it("offers location editing to admins, managers and contractors only (the backend checks again)", () => {
+    assert.equal(canEditProjectLocation("admin"), true);
+    assert.equal(canEditProjectLocation("manager"), true);
+    assert.equal(canEditProjectLocation("contractor"), true);
+    assert.equal(canEditProjectLocation("site_engineer"), false);
+    assert.equal(canEditProjectLocation("pending"), false);
+  });
+
+  it("accepts only real coordinates and rounds them like the backend", () => {
+    assert.equal(isValidCoordinates({ latitude: 17.6, longitude: 121.7 }), true);
+    for (const bad of [null, { latitude: 91, longitude: 0 }, { latitude: 0, longitude: 181 }, { latitude: Number.NaN, longitude: 0 }, { latitude: "17", longitude: 121 }]) {
+      assert.equal(isValidCoordinates(bad), false);
+    }
+    assert.deepEqual(roundCoordinates({ latitude: 17.61312345678, longitude: 121.72698765432 }), { latitude: 17.613123, longitude: 121.726988 });
+    assert.deepEqual(pickedCoordinates(17.6131, 121.7269 + 360), { latitude: 17.6131, longitude: 121.7269 });
+    assert.equal(pickedCoordinates(95, 121), null);
+  });
+
+  it("explains search results and never saves a suggestion automatically", () => {
+    assert.match(geocodeMessage([]), /No matching place was found.*Click the map/);
+    assert.match(geocodeMessage([{ display_name: "A", latitude: 1, longitude: 1 }]), /then save/);
+    assert.match(geocodeMessage([{ display_name: "A", latitude: 1, longitude: 1 }, { display_name: "B", latitude: 2, longitude: 2 }]), /Several places match/);
+    const location = source("src/components/ProjectLocation.tsx");
+    // The only write is the Save button's PATCH.
+    assert.equal((location.match(/method: "PATCH"/g) ?? []).length, 1);
+    assert.match(location, /async function save\(\) \{\s*if \(!draft\) return;/);
+  });
+
+  it("opens with no marker when the project has no coordinates", () => {
+    assert.deepEqual(DEFAULT_MAP_VIEW.center, { latitude: 12.8797, longitude: 121.774 });
+    const canvas = source("src/components/ProjectMapCanvas.tsx");
+    assert.match(canvas, /\{saved && \(/);
+    assert.match(canvas, /\{draft && \(/);
+    assert.match(source("src/components/ProjectLocation.tsx"), /No map location has been set for this project yet\./);
+  });
+
+  it("goes through this app's server routes, which forward only valid project IDs", () => {
+    assert.equal(locationUrl(PROJECT_ID), `/api/projects/${PROJECT_ID}/location`);
+    assert.equal(geocodeUrl(PROJECT_ID, "Carig Sur, Tuguegarao"), `/api/projects/${PROJECT_ID}/geocode?q=Carig+Sur%2C+Tuguegarao`);
+    const save = source("src/app/api/projects/[projectId]/location/route.ts");
+    assert.match(save, /if \(!isUuid\(projectId\)\)/);
+    assert.match(save, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/location`, \{\s*method: "PATCH"/);
+    const search = source("src/app/api/projects/[projectId]/geocode/route.ts");
+    assert.match(search, /if \(!isUuid\(projectId\)\)/);
+    assert.match(search, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/geocode\$\{search\}`/);
+    assert.doesNotMatch(source("src/components/ProjectLocation.tsx"), /nominatim\.openstreetmap\.org/);
+  });
+
+  it("keeps Leaflet's layers below the sticky site header", () => {
+    assert.match(source("src/styles/dashboards/project-detail.css"), /\.pd-leaflet \{[^}]*isolation: isolate;[^}]*z-index: 0;/);
+  });
+});

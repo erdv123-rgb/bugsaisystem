@@ -1,0 +1,225 @@
+"""A contractor starts a project by submitting its PERT-CPM (project + member + baseline)."""
+
+import pytest
+from sqlalchemy import func, select
+
+from rag_backend.api import routes
+from rag_backend.database.models import DocumentMetadata, Project, ProjectMember
+from rag_backend.database.repositories import ProjectRepository
+from rag_backend.main import app
+from rag_backend.services.document_storage import DocumentStorage
+
+# maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
+from test_project_members import people  # noqa: F401
+
+PDF = b"%PDF-1.7\n% contractor PERT-CPM\n1 0 obj << >> endobj\n%%EOF\n"
+DETAILS = {
+    "project_code": "PRJ-PERT-1",
+    "name": "Science Building Phase 1",
+    "location": "Tuguegarao City, Cagayan",
+    "start_date": "2026-01-05",
+    "end_date": "2026-12-20",
+    "latitude": "17.6132",
+    "longitude": "121.7270",
+}
+
+
+@pytest.fixture
+def storage(client, tmp_path):
+    files = DocumentStorage(tmp_path / "document-files")
+    app.dependency_overrides[routes.get_document_storage] = lambda: files
+    return files
+
+
+@pytest.fixture
+def no_ai_pipeline(client, monkeypatch):
+    """Fail the test if the submission touches parsing (OCR), embeddings or document ingestion."""
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("The PERT-CPM must not be parsed, embedded or indexed.")
+
+    app.dependency_overrides[routes.get_parser_service] = forbidden
+    app.dependency_overrides[routes.get_embedding_service] = forbidden
+    monkeypatch.setattr(routes, "DocumentIngestionService", forbidden)
+
+
+async def submit(client, headers, details=DETAILS, filename="pert-cpm.pdf", content=PDF, include_file=True):
+    files = {"file": (filename, content)} if include_file else None
+    return await client.post("/api/v1/projects/pert-cpm", headers=headers, data=details, files=files)
+
+
+async def counts(session_factory) -> tuple[int, int, int]:
+    async with session_factory() as session:
+        total = lambda model: session.execute(select(func.count()).select_from(model))  # noqa: E731
+        return tuple([(await total(model)).scalar_one() for model in (Project, ProjectMember, DocumentMetadata)])
+
+
+def stored(storage: DocumentStorage) -> list[bytes]:
+    return [path.read_bytes() for path in storage.root.rglob("*") if path.is_file()] if storage.root.exists() else []
+
+
+async def test_contractor_creates_a_project_by_submitting_its_pert_cpm(client, people, storage, no_ai_pipeline, vector_store, session_factory) -> None:  # noqa: F811
+    # No project and no assignment exist beforehand, and nobody approves the submission.
+    assert await counts(session_factory) == (0, 0, 0)
+
+    response = await submit(client, people["headers"]["pedro"])
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["project_code"] == "PRJ-PERT-1"
+    assert body["name"] == "Science Building Phase 1"
+    assert body["location"] == "Tuguegarao City, Cagayan"
+    assert (body["latitude"], body["longitude"]) == (17.6132, 121.727)
+    assert body["status"] == "planning"
+    assert body["pert_cpm"]["filename"] == "pert-cpm.pdf"
+    assert body["pert_cpm"]["uploaded_by"] == "pedro"
+
+    async with session_factory() as session:
+        [project] = (await session.execute(select(Project))).scalars().all()
+        [member] = (await session.execute(select(ProjectMember))).scalars().all()
+        [document] = (await session.execute(select(DocumentMetadata))).scalars().all()
+    assert str(project.id) == body["id"]
+    assert str(member.user_id) == people["ids"]["pedro"] and member.project_id == project.id  # first member
+    assert document.project_id == project.id and document.document_type == "pert_cpm"
+    assert stored(storage) == [PDF]  # original file, unchanged
+    assert not vector_store.collection_exists()  # not indexed
+
+
+async def test_contractor_can_open_the_new_project_immediately(client, people, storage) -> None:  # noqa: F811
+    project_id = (await submit(client, people["headers"]["pedro"])).json()["id"]
+    pedro = people["headers"]["pedro"]
+
+    assert [project["id"] for project in (await client.get("/api/v1/projects/me", headers=pedro)).json()] == [project_id]
+    detail = (await client.get(f"/api/v1/projects/{project_id}", headers=pedro)).json()
+    assert detail["name"] == "Science Building Phase 1" and detail["pert_cpm"]["content_type"] == "application/pdf"
+    file = await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=pedro)
+    assert file.status_code == 200 and file.content == PDF
+
+
+async def test_each_submission_creates_its_own_project(client, people, storage, session_factory) -> None:  # noqa: F811
+    pedro = people["headers"]["pedro"]
+    ids = []
+    for index, content in enumerate([PDF, PDF + b"% B", PDF + b"% C"]):
+        response = await submit(client, pedro, {**DETAILS, "project_code": f"PRJ-{index}", "name": f"Project {index}"}, content=content)
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+
+    assert len(set(ids)) == 3
+    assert await counts(session_factory) == (3, 3, 3)
+    for project_id, content in zip(ids, [PDF, PDF + b"% B", PDF + b"% C"]):
+        assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=pedro)).content == content
+
+
+async def test_duplicate_project_code_is_rejected_without_changes(client, people, storage, session_factory) -> None:  # noqa: F811
+    first = await submit(client, people["headers"]["pedro"])
+
+    second = await submit(client, people["headers"]["pedro"], {**DETAILS, "name": "Other"}, content=PDF + b"% other")
+
+    assert second.status_code == 409
+    assert second.json()["detail"] == "A project with this project code already exists."
+    assert await counts(session_factory) == (1, 1, 1)
+    assert stored(storage) == [PDF]
+    assert (await client.get(f"/api/v1/projects/{first.json()['id']}", headers=people["headers"]["pedro"])).json()["name"] == DETAILS["name"]
+
+
+async def test_code_taken_at_the_last_moment_leaves_nothing_behind(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811
+    await submit(client, people["headers"]["pedro"])
+
+    # Simulate another submission taking the code between the check and the save.
+    async def not_found(self, project_code):
+        return None
+
+    monkeypatch.setattr(ProjectRepository, "get_project_by_code", not_found)
+    response = await submit(client, people["headers"]["pedro"], content=PDF + b"% race")
+
+    assert response.status_code == 409
+    assert await counts(session_factory) == (1, 1, 1)
+    assert stored(storage) == [PDF]  # the second file was removed again
+
+
+async def test_storage_failure_creates_no_project(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811
+    def broken(self, key, content):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(DocumentStorage, "save", broken)
+    response = await submit(client, people["headers"]["pedro"])
+
+    assert response.status_code == 500
+    assert await counts(session_factory) == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": ""}, {"project_code": "   "}, {"location": ""}, {"start_date": ""}, {"end_date": ""},
+        {"end_date": "2026-01-04"}, {"latitude": "95"}, {"longitude": "east"}, {"status": "paused"},
+    ],
+    ids=["name", "code", "location", "start", "end", "end-before-start", "latitude", "longitude", "status"],
+)
+async def test_invalid_project_details_create_nothing(client, people, storage, session_factory, change) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["pedro"], {**DETAILS, **change})
+
+    assert response.status_code == 422
+    assert isinstance(response.json()["detail"], list)
+    assert await counts(session_factory) == (0, 0, 0)
+    assert stored(storage) == []
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "status"),
+    [("plan.exe", b"MZ", 400), ("plan.pdf", b"not a pdf", 400), ("plan.pdf", b"", 400)],
+    ids=["type-not-allowed", "content-mismatch", "empty"],
+)
+async def test_invalid_file_creates_nothing(client, people, storage, session_factory, filename, content, status) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["pedro"], filename=filename, content=content)
+    assert response.status_code == status
+    assert await counts(session_factory) == (0, 0, 0)
+    assert stored(storage) == []
+
+
+async def test_file_is_required(client, people, storage, session_factory) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["pedro"], include_file=False)
+    assert response.status_code == 422
+    assert await counts(session_factory) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("username", ["maria", "ana", "juan", "nobody"])
+async def test_only_contractors_submit_pert_cpm_projects(client, people, storage, session_factory, username) -> None:  # noqa: F811
+    response = await submit(client, people["headers"][username])
+    assert response.status_code == 403
+    assert await counts(session_factory) == (0, 0, 0)
+
+
+async def test_requires_sign_in(client, storage) -> None:
+    assert (await submit(client, {})).status_code == 401
+
+
+async def test_project_access_after_submission(client, people, storage) -> None:  # noqa: F811
+    project_id = (await submit(client, people["headers"]["pedro"])).json()["id"]
+    path = f"/api/v1/projects/{project_id}"
+
+    # Admins and managers monitor every project; others need membership.
+    for username in ("maria", "ana"):
+        assert (await client.get(path, headers=people["headers"][username])).status_code == 200
+    assert (await client.get(path, headers=people["headers"]["juan"])).status_code == 404
+    assert (await client.get(path, headers=people["headers"]["nobody"])).status_code == 403
+
+    # Existing project assignment adds a site engineer, who can then monitor it.
+    added = await client.post(f"{path}/members", json={"user_id": people["ids"]["juan"]}, headers=people["headers"]["ana"])
+    assert added.status_code == 201
+    assert (await client.get(f"{path}/pert-cpm/file", headers=people["headers"]["juan"])).content == PDF
+
+
+async def test_another_contractor_cannot_open_the_project(client, people, storage, session_factory) -> None:  # noqa: F811
+    from conftest import login
+    from rag_backend.database.repositories import UserRepository
+    from rag_backend.services.auth_service import hash_password
+
+    async with session_factory() as session:
+        await UserRepository(session).create_user("carlos", hash_password("contractor-two-pw"), role="contractor")
+    carlos = await login(client, "carlos", "contractor-two-pw")
+    project_id = (await submit(client, people["headers"]["pedro"])).json()["id"]
+
+    assert (await client.get(f"/api/v1/projects/{project_id}", headers=carlos)).status_code == 404
+    assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=carlos)).status_code == 404
+    assert (await client.get("/api/v1/projects/me", headers=carlos)).json() == []

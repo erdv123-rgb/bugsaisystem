@@ -1,0 +1,69 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { requestJson } from "@/lib/api-client";
+import { LETTER_CATEGORY_LABELS, notificationReadUrl } from "@/lib/dashboard-feeds";
+import type { ContractorNotification } from "@/lib/dashboard-feeds";
+import { formatProjectDate } from "@/lib/project-home";
+import "@/styles/dashboards/project-detail.css";
+import "@/styles/dashboards/main-dashboard.css";
+
+// The contractor's Notifications: letters a manager sent them (contractor dashboard only;
+// the backend returns only the signed-in contractor's own letters). Opening a letter marks
+// it as read.
+export default function ContractorNotifications({ initial, error }: { initial: ContractorNotification[]; error?: string }) {
+  const router = useRouter();
+  const [items, setItems] = useState(initial);
+  const [problem, setProblem] = useState("");
+  const unread = items.filter((item) => !item.read).length;
+
+  async function markRead(item: ContractorNotification) {
+    if (item.read) return;
+    const response = await requestJson<ContractorNotification>(notificationReadUrl(item.id), { method: "POST" }, "The letter could not be marked as read.");
+    if (!response.ok) {
+      if (response.status === 401) return router.replace("/");
+      setProblem(response.message);
+      return;
+    }
+    setItems((current) => current.map((entry) => (entry.id === item.id ? { ...entry, read: true, read_at: response.data.read_at } : entry)));
+  }
+
+  return (
+    <section className="pd-card md-feed" aria-label="Notifications">
+      <div className="pd-card-head">
+        <h2>Notifications</h2>
+        {unread > 0 && <span className="md-badge">{unread} unread</span>}
+      </div>
+      <p className="pd-card-sub">Letters from the manager about your projects, such as construction plan changes or project concerns.</p>
+      {error ? (
+        <p className="pd-card-empty">{error}</p>
+      ) : items.length === 0 ? (
+        <p className="pd-card-empty">No letters yet.</p>
+      ) : (
+        <ul className="md-feed-list">
+          {items.map((item) => (
+            <li key={item.id} className={`md-feed-item${item.read ? "" : " md-unread"}`}>
+              <details onToggle={(event) => (event.currentTarget.open ? void markRead(item) : undefined)}>
+                <summary>
+                  <span className="md-feed-meta">
+                    {item.read ? "Read" : "Unread"} · {LETTER_CATEGORY_LABELS[item.letter.category]} · {formatProjectDate(item.letter.sent_at.slice(0, 10))}
+                  </span>
+                  <span className="md-feed-title"><strong>{item.letter.subject}</strong></span>
+                  <span className="md-feed-project">{item.letter.project_name} ({item.letter.project_code}) · from {item.letter.sender}</span>
+                </summary>
+                <div className="md-letter">
+                  {item.letter.revision_number !== null && <p className="pd-card-note">About PERT-CPM revision {item.letter.revision_number}.</p>}
+                  <p className="md-letter-body">{item.letter.body}</p>
+                  <p className="pd-card-note"><Link href={`/dashboard/projects/${item.letter.project_id}`}>Open the project</Link></p>
+                </div>
+              </details>
+            </li>
+          ))}
+        </ul>
+      )}
+      {problem && <p className="pd-location-error" role="alert">{problem}</p>}
+    </section>
+  );
+}

@@ -1,0 +1,84 @@
+// Server-side only: loads projects for the project homepage and the project assignment page.
+// Import this only from server components.
+import { redirect } from "next/navigation";
+import { proxyToBackend } from "./backend";
+import { parseProjectActivities } from "./project-activities";
+import type { ProjectActivities } from "./project-activities";
+import type { ProjectDetail } from "./project-detail";
+import type { ProjectSummary } from "./types";
+import { parseProjectWeather, WEATHER_UNAVAILABLE } from "./weather";
+import type { ProjectWeather } from "./weather";
+
+export type MyProjects = { ok: true; projects: ProjectSummary[] } | { ok: false; message: string };
+
+async function result(response: Response): Promise<MyProjects> {
+  if (response.status === 401) redirect("/");
+  if (!response.ok) {
+    let detail: unknown;
+    try {
+      detail = ((await response.json()) as { detail?: unknown }).detail;
+    } catch {
+      // handled below
+    }
+    return { ok: false, message: typeof detail === "string" ? detail : "Your projects could not be loaded. Please try again." };
+  }
+  return { ok: true, projects: (await response.json()) as ProjectSummary[] };
+}
+
+/**
+ * The projects the signed-in user is a member of (existing GET /api/v1/projects/me).
+ * The backend decides access from the database role and project membership. Pending users
+ * are refused there (403), so the pending page never calls this.
+ */
+export async function loadMyProjects(): Promise<MyProjects> {
+  return result(await proxyToBackend("/api/v1/projects/me"));
+}
+
+/** Every project (GET /api/v1/projects); the backend allows only admins and managers. */
+export async function loadAllProjects(): Promise<MyProjects> {
+  return result(await proxyToBackend("/api/v1/projects"));
+}
+
+/**
+ * One project and its PERT-CPM baseline (GET /api/v1/projects/{id}). The backend allows
+ * admins and managers on every project and other users on their own projects; everything
+ * else is "not found", so the page cannot be used to probe project IDs.
+ */
+export async function loadProjectDetail(projectId: string): Promise<ProjectDetail | "not-found" | { error: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}`);
+  if (response.status === 401) redirect("/");
+  if (response.status === 404 || response.status === 403 || response.status === 422) return "not-found";
+  if (!response.ok) return { error: "The project could not be loaded. Please try again." };
+  return (await response.json()) as ProjectDetail;
+}
+
+/** The project's contractor-entered PERT-CPM activities (GET /api/v1/projects/{id}/activities). */
+export async function loadProjectActivities(projectId: string): Promise<ProjectActivities | { error: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/activities`);
+  if (response.status === 401) redirect("/");
+  const failed = { error: "The PERT-CPM activities could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    return parseProjectActivities(await response.json()) ?? failed;
+  } catch {
+    return failed;
+  }
+}
+
+/**
+ * The project's 7-day forecast (GET /api/v1/projects/{id}/weather). The backend calls
+ * Open-Meteo at the project's stored coordinates and caches the result; without coordinates
+ * this function does not call the backend at all. Failures are shown, never filled in.
+ */
+export async function loadProjectWeather(projectId: string, hasCoordinates: boolean): Promise<ProjectWeather> {
+  if (!hasCoordinates) return { status: "no-coordinates" };
+  // proxyToBackend turns network errors and timeouts into error responses (it never throws).
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/weather`, {}, { timeoutMs: 15_000 });
+  if (response.status === 401) redirect("/");
+  if (!response.ok) return { status: "unavailable", message: WEATHER_UNAVAILABLE };
+  try {
+    return parseProjectWeather(await response.json());
+  } catch {
+    return { status: "unavailable", message: WEATHER_UNAVAILABLE };
+  }
+}

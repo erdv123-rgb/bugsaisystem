@@ -1,11 +1,11 @@
 import asyncio
-import os
 from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
+from rag_backend.config.settings import get_settings
 from rag_backend.database import models as _models
 from rag_backend.database.postgres import Base
 
@@ -13,7 +13,9 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
+# Read DATABASE_URL the same way the app does (environment first, then .env).
+# "%" is escaped because Alembic's config uses ConfigParser interpolation.
+config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
 target_metadata = Base.metadata
 
 
