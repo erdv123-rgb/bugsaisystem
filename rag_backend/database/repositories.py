@@ -2,11 +2,12 @@ import uuid
 from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rag_backend.database.models import (
     ContractorNotification,
+    DailyLogbook,
     DocumentMetadata,
     ManagerAlert,
     PertCpmRevision,
@@ -16,7 +17,11 @@ from rag_backend.database.models import (
     ProjectMember,
     User,
 )
-from rag_backend.services.roles import PENDING
+from rag_backend.services.roles import DAILY_LOGBOOK, PENDING
+
+# Daily Logbook scans are project records managed on the logbook pages (and removed only
+# with their logbook), so they are not part of the uploader's document Q&A workspace.
+_WORKSPACE_DOCUMENT = or_(DocumentMetadata.document_type.is_(None), DocumentMetadata.document_type != DAILY_LOGBOOK)
 
 
 def upload_alert(project_id: uuid.UUID, document_id: uuid.UUID) -> ManagerAlert:
@@ -92,6 +97,7 @@ class DocumentMetadataRepository:
         stmt = select(DocumentMetadata).where(
             DocumentMetadata.file_id == file_id,
             DocumentMetadata.user_id == user_id,
+            _WORKSPACE_DOCUMENT,
         )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
@@ -99,7 +105,7 @@ class DocumentMetadataRepository:
     async def list_documents(self, user_id: str) -> list[DocumentMetadata]:
         stmt = (
             select(DocumentMetadata)
-            .where(DocumentMetadata.user_id == user_id)
+            .where(DocumentMetadata.user_id == user_id, _WORKSPACE_DOCUMENT)
             .order_by(DocumentMetadata.upload_date.desc(), DocumentMetadata.filename)
         )
         result = await self.session.execute(stmt)
@@ -124,7 +130,7 @@ class DocumentMetadataRepository:
         return int(result.scalar_one())
 
     async def has_documents(self, user_id: str) -> bool:
-        stmt = select(DocumentMetadata.file_id).where(DocumentMetadata.user_id == user_id).limit(1)
+        stmt = select(DocumentMetadata.file_id).where(DocumentMetadata.user_id == user_id, _WORKSPACE_DOCUMENT).limit(1)
         result = await self.session.execute(stmt)
         return result.first() is not None
 
@@ -537,3 +543,102 @@ class LetterRepository:
             await self.session.commit()
             await self.session.refresh(notification)
         return notification
+
+
+class DailyLogbookRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[tuple[DailyLogbook, DocumentMetadata]]:
+        result = await self.session.execute(
+            select(DailyLogbook, DocumentMetadata)
+            .join(DocumentMetadata, DocumentMetadata.file_id == DailyLogbook.document_id)
+            .where(DailyLogbook.project_id == project_id)
+            .order_by(DailyLogbook.log_date.desc())
+        )
+        return [(logbook, document) for logbook, document in result.all()]
+
+    async def get(self, project_id: uuid.UUID, logbook_id: uuid.UUID) -> tuple[DailyLogbook, DocumentMetadata] | None:
+        result = await self.session.execute(
+            select(DailyLogbook, DocumentMetadata)
+            .join(DocumentMetadata, DocumentMetadata.file_id == DailyLogbook.document_id)
+            .where(DailyLogbook.project_id == project_id, DailyLogbook.id == logbook_id)
+        )
+        row = result.first()
+        return (row[0], row[1]) if row else None
+
+    async def get_by_date(self, project_id: uuid.UUID, log_date: date) -> tuple[DailyLogbook, DocumentMetadata] | None:
+        result = await self.session.execute(
+            select(DailyLogbook, DocumentMetadata)
+            .join(DocumentMetadata, DocumentMetadata.file_id == DailyLogbook.document_id)
+            .where(DailyLogbook.project_id == project_id, DailyLogbook.log_date == log_date)
+        )
+        row = result.first()
+        return (row[0], row[1]) if row else None
+
+    async def create(
+        self, document: DocumentMetadata, logbook: DailyLogbook, *, replacing: tuple[DailyLogbook, DocumentMetadata] | None = None
+    ) -> DailyLogbook:
+        """The scan's row and the logbook in ONE commit; an unverified draft it replaces is removed
+        in the same commit (all or nothing). A verified logbook is never replaced here."""
+        try:
+            if replacing is not None:
+                old_logbook, old_document = replacing
+                removed = await self.session.execute(
+                    delete(DailyLogbook)
+                    .where(DailyLogbook.id == old_logbook.id, DailyLogbook.status == "needs_review")
+                    .execution_options(synchronize_session=False)
+                )
+                if removed.rowcount != 1:
+                    raise LookupError("The draft to replace was verified or removed meanwhile.")
+                await self.session.execute(delete(DocumentMetadata).where(DocumentMetadata.file_id == old_document.file_id))
+            self.session.add(document)
+            await self.session.flush()  # the logbook refers to the document row
+            self.session.add(logbook)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(logbook)
+        return logbook
+
+    async def save_review(self, logbook: DailyLogbook, *, data: dict, cl_no: str | None, reviewer: str, verify: bool) -> DailyLogbook | None:
+        """Save the reviewed values (and verify) only while the logbook is still unverified.
+        None when it was verified meanwhile."""
+        values: dict = {"reviewed_data": data, "cl_no": cl_no, "reviewed_by": reviewer, "updated_at": datetime.now(timezone.utc)}
+        if verify:
+            values |= {"status": "verified", "verified_by": reviewer, "verified_at": datetime.now(timezone.utc)}
+        try:
+            result = await self.session.execute(
+                update(DailyLogbook)
+                .where(DailyLogbook.id == logbook.id, DailyLogbook.status == "needs_review")
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                await self.session.rollback()
+                return None
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(logbook)
+        return logbook
+
+    async def delete_draft(self, logbook: DailyLogbook) -> bool:
+        """Remove an unverified logbook and its scan's row (False when it was verified meanwhile)."""
+        try:
+            result = await self.session.execute(
+                delete(DailyLogbook)
+                .where(DailyLogbook.id == logbook.id, DailyLogbook.status == "needs_review")
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount != 1:
+                await self.session.rollback()
+                return False
+            await self.session.execute(delete(DocumentMetadata).where(DocumentMetadata.file_id == logbook.document_id))
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        return True

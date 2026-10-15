@@ -1,0 +1,79 @@
+/* Daily logbooks: upload and list, and the review page (the original scan beside the values
+   read from it, then the official form). Same light panels and colours as the project page. */
+
+.lb-upload { border-top: 1px solid var(--line); display: grid; gap: 10px 16px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin-top: 14px; padding-top: 14px; }
+.lb-upload label { display: grid; font-size: .82rem; gap: 4px; }
+.lb-upload .lb-check, .lb-upload p { grid-column: 1 / -1; }
+.lb-check { align-items: center; display: flex !important; gap: 8px; }
+.lb-check input { width: auto; }
+
+.lb-list { display: grid; gap: 10px; list-style: none; margin: 14px 0 0; padding: 0; }
+.lb-item { border: 1px solid var(--line); border-left: 4px solid #c58a2b; border-radius: 8px; padding: 10px 12px; }
+.lb-item.lb-verified { border-left-color: #6b8f7b; }
+.lb-item p { font-size: .86rem; line-height: 1.45; margin: 0; overflow-wrap: anywhere; }
+.lb-item p + p { margin-top: 4px; }
+.lb-item-head { align-items: baseline; display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: space-between; }
+.lb-item .lb-meta { color: var(--muted); font-size: .78rem; }
+.lb-badge { border-radius: 999px; font-size: .75rem; padding: 3px 10px; }
+.lb-badge.lb-needs_review { background: #f6e7c8; color: #7a5310; }
+.lb-badge.lb-verified { background: #dfeee3; color: #2f5a3d; }
+
+/* Review page: scan and fields side by side. */
+.lb-review { align-items: start; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.lb-scan { position: sticky; top: 90px; }
+.lb-scan h2, .lb-fields h2 { margin-bottom: 12px; }
+.lb-scan-frame { background: #fff; border: 1px solid var(--line); border-radius: 8px; display: block; height: 80vh; min-height: 520px; width: 100%; }
+.lb-scan-image { background: #fff; border: 1px solid var(--line); border-radius: 8px; display: block; height: auto; max-height: 80vh; max-width: 100%; object-fit: contain; }
+.lb-fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
+.lb-group { border-top: 1px solid var(--line); padding: 12px 0 4px; }
+.lb-group h3 { font-size: .9rem; margin: 0 0 8px; }
+.lb-activity h4 { font-size: .8rem; margin: 8px 0 4px; }
+.lb-grid { display: grid; gap: 6px 12px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.lb-row { align-items: end; display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 6px; }
+.lb-row > .lb-field { flex: 1 1 140px; }
+.lb-row-name { flex: 1 1 100%; font-size: .8rem; font-weight: 600; }
+.lb-visitor { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+
+.lb-field { display: grid; gap: 3px; }
+.lb-field label { display: grid; font-size: .76rem; gap: 3px; }
+.lb-field label span { color: var(--muted); }
+.lb-field input, .lb-field select, .lb-field textarea { border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; padding: 6px 8px; width: 100%; }
+.lb-field textarea { min-height: 52px; resize: vertical; }
+/* Below the review threshold: the same amber as "needs review" elsewhere. */
+.lb-low input, .lb-low select, .lb-low textarea { background: #fff6e0; border-color: #c58a2b; }
+.lb-low label span, .lb-low em { color: #7a5310; }
+.lb-low em { font-style: normal; font-weight: 600; }
+.lb-confirm { background: none; border: 1px solid #c58a2b; border-radius: 6px; color: #7a5310; cursor: pointer; font-size: .72rem; justify-self: start; padding: 2px 8px; }
+.lb-issue { color: #a23b1d; font-size: .72rem; }
+.lb-add, .lb-remove { font-size: .78rem; margin-top: 6px; }
+.lb-none { color: var(--muted); font-size: .8rem; margin: 0; }
+
+.lb-weather { display: grid; gap: 6px 10px; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+.lb-slot { display: grid; gap: 3px; }
+.lb-slot label { display: grid; font-size: .72rem; gap: 2px; }
+.lb-slot select { border: 1px solid var(--line); border-radius: 6px; font-size: .8rem; padding: 4px 6px; }
+.lb-slot.lb-low select { background: #fff6e0; border-color: #c58a2b; }
+
+.lb-actions { border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; padding-top: 14px; }
+.lb-ocr { background: #f7f8f4; border: 1px solid var(--line); border-radius: 6px; font-size: .75rem; max-height: 320px; overflow: auto; padding: 8px; white-space: pre-wrap; }
+.lb-form { margin-top: 12px; }
+
+@media (max-width: 960px) {
+  .lb-review { grid-template-columns: 1fr; }
+  .lb-scan { position: static; }
+  .lb-scan-frame { height: 70vh; min-height: 420px; }
+}
+
+/* The official form on a light panel: the form controls are made for the dark forms page. */
+.lb-form .doc-controls, .lb-form .doc-controls .doc-toggle { color: var(--ink); }
+.lb-form .doc-names-button { border-color: var(--line); color: var(--ink); }
+.lb-form .tpl-page { box-shadow: 0 4px 18px rgba(0, 0, 0, .18); }
+
+@media print {
+  .pd > .pd-card-note, .lb-form .doc-controls { display: none !important; }
+  .lb-official { background: none; border: 0; padding: 0; }
+}
+
+/* The weather clock could not be read automatically. */
+.lb-unread { background: #fff6e0; border: 1px solid #c58a2b; border-radius: 8px; display: grid; gap: 6px; margin-bottom: 8px; padding: 8px 10px; }
+.lb-unread p { color: #7a5310; font-size: .8rem; margin: 0; }

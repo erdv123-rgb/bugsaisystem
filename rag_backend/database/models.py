@@ -13,6 +13,7 @@ from sqlalchemy import (
     JSON,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
     func,
@@ -26,9 +27,10 @@ from rag_backend.services.roles import (
     ALERT_KINDS,
     ALL_ROLES,
     LETTER_CATEGORIES,
+    LOGBOOK_STATUSES,
     PENDING,
-    PROJECT_DOCUMENT_UPLOADERS,
     REVISION_STATUSES,
+    STORED_DOCUMENT_TYPES,
     WORK_SETTINGS,
 )
 
@@ -40,7 +42,7 @@ PROJECT_STATUS_CHECK_SQL = (
 
 DOCUMENT_TYPE_CHECK_SQL = (
     "document_type IS NULL OR document_type IN ("
-    + ", ".join(f"'{document_type}'" for document_type in PROJECT_DOCUMENT_UPLOADERS)
+    + ", ".join(f"'{document_type}'" for document_type in STORED_DOCUMENT_TYPES)
     + ")"
 )
 
@@ -353,3 +355,50 @@ class ContractorNotification(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DailyLogbook(Base):
+    """One Daily Construction Logbook Sheet (SD-ECO-ECO-008) of a project, for one date.
+
+    The site engineer uploads the handwritten scan; OCR (LlamaParse) reads it and the LLM
+    (Gemini) maps the text to the form's fields, each value with a confidence. The original
+    scan is kept unchanged (document_metadata row of type daily_logbook). extracted_data is
+    the machine reading and is never changed; reviewed_data holds the site engineer's
+    corrections. A logbook is monitoring data only once its status is "verified", and a
+    verified logbook is never replaced or edited.
+    """
+
+    __tablename__ = "daily_logbooks"
+    __table_args__ = (
+        UniqueConstraint("project_id", "log_date", name="uq_daily_logbooks_project_date"),
+        UniqueConstraint("document_id", name="uq_daily_logbooks_document"),
+        CheckConstraint(_in_list("status", LOGBOOK_STATUSES), name="ck_daily_logbooks_status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # Entered by the site engineer at upload; the date read from the scan is only compared with it.
+    log_date: Mapped[date] = mapped_column(Date, nullable=False)
+    cl_no: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # The stored original scan. RESTRICT: the scan is removed only together with its logbook.
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("document_metadata.file_id", ondelete="RESTRICT"), nullable=False
+    )
+    ocr_text: Mapped[str] = mapped_column(Text, nullable=False)
+    # LogbookData shape (src/lib/forms/form-data.ts): every value is {value, confidence}.
+    extracted_data: Mapped[dict] = mapped_column(JSON, nullable=False)
+    reviewed_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Problems found when the model's answer was checked (dropped or flagged values).
+    extraction_issues: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    extraction_model: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="needs_review", server_default="needs_review")
+    uploaded_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    reviewed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    verified_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
+    )

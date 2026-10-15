@@ -11,13 +11,14 @@ import ProjectRecommendations from "@/components/ProjectRecommendations";
 import ProjectWeather from "@/components/ProjectWeather";
 import WeatherNotes from "@/components/WeatherNotes";
 import { getSignedInUser } from "@/lib/dashboard";
+import { canEditLogbooks, logbooksPagePath } from "@/lib/daily-logbooks";
 import { canReviewRevision, canSendLetters, canUploadRevision } from "@/lib/dashboard-feeds";
 import { loadProjectLetters, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
 import { isUuid } from "@/lib/ids";
 import { projectCoordinates } from "@/lib/project-detail";
 import { canEditProjectLocation } from "@/lib/project-location";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
-import { loadProjectActivities, loadProjectDetail, loadProjectWeather } from "@/lib/projects";
+import { loadProjectActivities, loadProjectDetail, loadProjectLogbooks, loadProjectWeather } from "@/lib/projects";
 import { canRequestRecommendations } from "@/lib/recommendations";
 import "@/styles/dashboards/project-detail.css";
 
@@ -42,12 +43,14 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   const coordinates = projectCoordinates(project);
   const [weather, activities] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProjectActivities(project.id)]);
   const managing = canSendLetters(user.role);
-  const [revisions, letters, members] = await Promise.all([
+  const [revisions, letters, members, logbooks] = await Promise.all([
     loadProjectRevisions(project.id),
     managing ? loadProjectLetters(project.id) : null,
     managing ? loadProjectMembers(project.id) : null,
+    loadProjectLogbooks(project.id),
   ]);
   const revisionList = revisions.ok ? revisions.data : [];
+  const verifiedLogbooks = logbooks.ok ? logbooks.logbooks.filter((logbook) => logbook.status === "verified").length : 0;
 
   return (
     <DashboardShell className="dash-project" kicker="Project" title={project.name} intro={`${project.project_code} · ${project.location}`} username={user.username} role={user.role}>
@@ -109,8 +112,18 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
           </section>
           <section className="pd-card" aria-label="Site logs">
             <h2>Site logs</h2>
-            <p className="pd-card-empty">No site logs yet. Daily Log Book entries for this project will be listed here.</p>
-            <p className="pd-card-note">The blank official forms are available under <Link href="/dashboard/forms">Forms</Link>.</p>
+            {!logbooks.ok ? (
+              <p className="pd-card-empty">{logbooks.message}</p>
+            ) : logbooks.logbooks.length === 0 ? (
+              <p className="pd-card-empty">No site logs yet. Daily Log Book entries for this project will be listed here.</p>
+            ) : (
+              <p className="pd-card-empty">
+                {logbooks.logbooks.length} daily {logbooks.logbooks.length === 1 ? "logbook" : "logbooks"}: {verifiedLogbooks} verified, {logbooks.logbooks.length - verifiedLogbooks} awaiting the site engineer&apos;s review. Latest: {formatProjectDate(logbooks.logbooks[0].log_date)}.
+              </p>
+            )}
+            <p className="pd-card-note">
+              <Link href={logbooksPagePath(project.id)}>{canEditLogbooks(user.role) ? "Upload and review daily logbooks" : "Open the daily logbooks"}</Link> · The blank official forms are available under <Link href="/dashboard/forms">Forms</Link>.
+            </p>
           </section>
         </div>
       </div>

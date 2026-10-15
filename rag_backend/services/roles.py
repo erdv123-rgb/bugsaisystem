@@ -62,6 +62,16 @@ WEATHER_ADVISORY_ROLES: tuple[str, ...] = RECOMMENDATION_ROLES
 PERT_CPM = "pert_cpm"
 PROJECT_DOCUMENT_UPLOADERS: dict[str, tuple[str, ...]] = {PERT_CPM: (CONTRACTOR,)}
 
+# Daily Construction Logbook Sheet (SD-ECO-ECO-008). The project's site engineer uploads the
+# scanned sheet (OCR + LLM extraction) and reviews and verifies the extracted values, only on
+# projects they are a member of. Everyone who can open the project may view the logbooks.
+# The scan is stored through its own endpoint, never the generic project document upload.
+DAILY_LOGBOOK = "daily_logbook"
+LOGBOOK_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
+LOGBOOK_STATUSES: tuple[str, ...] = ("needs_review", "verified")
+# Every document type stored with its original file (document_metadata.document_type).
+STORED_DOCUMENT_TYPES: tuple[str, ...] = (*PROJECT_DOCUMENT_UPLOADERS, DAILY_LOGBOOK)
+
 # Each role has exactly one dashboard (URL slug -> role). A user can only open the
 # dashboard of their own database role.
 DASHBOARD_ROLES: dict[str, str] = {

@@ -26,8 +26,13 @@ from rag_backend.api.schemas import (
     ContractorNotificationsResponse,
     CreateProjectRequest,
     CurrentUserResponse,
+    DailyLogbookResponse,
+    DailyLogbookSummaryResponse,
     DashboardResponse,
     DeletedDocumentResponse,
+    DeletedLogbookResponse,
+    LogbookFileResponse,
+    SaveLogbookReviewRequest,
     DocumentSummary,
     GeocodePlace,
     GeocodeResponse,
@@ -67,6 +72,7 @@ from rag_backend.api.schemas import (
 from rag_backend.config.settings import get_settings
 from rag_backend.database.postgres import get_db_session
 from rag_backend.database.repositories import (
+    DailyLogbookRepository,
     DocumentMetadataRepository,
     LetterRepository,
     ManagerAlertRepository,
@@ -78,6 +84,7 @@ from rag_backend.database.repositories import (
 )
 from rag_backend.middleware import verify_api_key
 from rag_backend.database.models import (
+    DailyLogbook,
     DocumentMetadata,
     ManagerAlert,
     PertCpmRevision,
@@ -131,8 +138,10 @@ from rag_backend.services.roles import (
     ADMIN,
     ALERT_ROLES,
     CONTRACTOR,
+    DAILY_LOGBOOK,
     DASHBOARD_ROLES,
     LETTER_SENDER_ROLES,
+    LOGBOOK_EDITOR_ROLES,
     NOTIFICATION_ROLES,
     PLAN_REVIEWER_ROLES,
     REVISION_UPLOADER_ROLES,
@@ -149,6 +158,17 @@ from rag_backend.services.roles import (
 from rag_backend.services.document_storage import INLINE_MEDIA_TYPES, DocumentStorage, media_type_for
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
 from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient
+from rag_backend.services.logbook_extraction import (
+    REVIEW_THRESHOLD,
+    LogbookDataError,
+    LogbookExtractionUnavailableError,
+    LogbookInterpreter,
+    WeatherClockReader,
+    validate_extraction,
+    with_weather,
+    validate_reviewed_data,
+    values_needing_review,
+)
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
 from rag_backend.services.project_context import build_project_context
 from rag_backend.services.recommendation_service import RecommendationEngine, RecommendationUnavailableError
@@ -208,6 +228,18 @@ def get_geocoding_client() -> NominatimClient:
 @lru_cache(maxsize=1)
 def get_recommendation_engine() -> RecommendationEngine:
     return RecommendationEngine(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
+
+
+# Daily Logbook interpretation reuses the same Gemini chat model (LangChain structured output).
+@lru_cache(maxsize=1)
+def get_logbook_interpreter() -> LogbookInterpreter:
+    return LogbookInterpreter(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
+
+
+# The weather clock is read from the scan image by the same Gemini model (vision).
+@lru_cache(maxsize=1)
+def get_weather_clock_reader() -> WeatherClockReader:
+    return WeatherClockReader(get_llm_service().llm)
 
 
 @router.post("/auth/login", response_model=LoginResponse)
@@ -669,8 +701,12 @@ async def admin_delete_document(
     document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> DeletedDocumentResponse:
     documents = DocumentMetadataRepository(db_session)
-    if await documents.get_document(file_id) is None:
+    document = await documents.get_document(file_id)
+    if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if document.document_type == DAILY_LOGBOOK:
+        # The scan is the source of a logbook record; it is removed only with its (unverified) logbook.
+        raise HTTPException(status_code=409, detail="This is a Daily Logbook scan. It can only be removed with its logbook, on the project's logbook page.")
     return await _delete_document(file_id, documents, vector_store_service, document_storage)
 
 
@@ -1662,3 +1698,277 @@ async def create_project_from_pert_cpm(
 
     await db_session.refresh(document)
     return ProjectDetailResponse(**_project_response(project).model_dump(), pert_cpm=_pert_cpm_baseline(document))
+
+
+# --- Daily Construction Logbook (OCR) -------------------------------------------------------
+# The project's site engineer uploads the scanned handwritten Daily Construction Logbook Sheet
+# for one date. LlamaParse transcribes it (OCR) and Gemini maps the text to the form's fields;
+# the backend checks the answer and keeps every value with a confidence. Nothing is saved
+# unless both steps succeed. Values below the review threshold must be corrected or confirmed
+# by the site engineer before the logbook can be verified; a verified logbook is never
+# replaced or edited. Everyone who can open the project may view its logbooks. Logbooks are
+# stored as monitoring data only: they are not used by the recommendations yet.
+
+require_logbook_editor = require_roles(*LOGBOOK_EDITOR_ROLES)
+LOGBOOK_SCAN_TYPES = ("pdf", "jpg", "jpeg", "png")
+OCR_TIMEOUT_SECONDS = 240.0
+
+
+def _logbook_data(logbook: DailyLogbook) -> dict:
+    return logbook.reviewed_data if logbook.reviewed_data is not None else logbook.extracted_data
+
+
+def _logbook_summary(logbook: DailyLogbook, document: DocumentMetadata) -> dict:
+    return dict(
+        id=str(logbook.id),
+        project_id=str(logbook.project_id),
+        log_date=logbook.log_date,
+        cl_no=logbook.cl_no,
+        status=logbook.status,
+        values_to_review=0 if logbook.status == "verified" else len(values_needing_review(_logbook_data(logbook))),
+        uploaded_by=logbook.uploaded_by,
+        uploaded_at=logbook.created_at,
+        verified_by=logbook.verified_by,
+        verified_at=logbook.verified_at,
+        file=LogbookFileResponse(
+            file_id=str(document.file_id),
+            filename=document.filename,
+            content_type=media_type_for(document.storage_key or ""),
+            size_bytes=document.size_bytes or 0,
+        ),
+    )
+
+
+def _logbook_response(logbook: DailyLogbook, document: DocumentMetadata) -> DailyLogbookResponse:
+    return DailyLogbookResponse(
+        **_logbook_summary(logbook, document),
+        data=_logbook_data(logbook),
+        extracted=logbook.extracted_data,
+        ocr_text=logbook.ocr_text,
+        extraction_issues=list(logbook.extraction_issues or []),
+        extraction_model=logbook.extraction_model,
+        reviewed_by=logbook.reviewed_by,
+        updated_at=logbook.updated_at,
+        review_threshold=REVIEW_THRESHOLD,
+    )
+
+
+def _cl_no(data: dict) -> str | None:
+    return (data.get("clNo") or {}).get("value") or None
+
+
+@router.get("/projects/{project_id}/logbooks", response_model=list[DailyLogbookSummaryResponse])
+async def list_daily_logbooks(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[DailyLogbookSummaryResponse]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    rows = await DailyLogbookRepository(db_session).list_for_project(project.id)
+    return [DailyLogbookSummaryResponse(**_logbook_summary(logbook, document)) for logbook, document in rows]
+
+
+@router.post("/projects/{project_id}/logbooks", response_model=DailyLogbookResponse, status_code=201)
+async def upload_daily_logbook(
+    project_id: uuid.UUID,
+    file: UploadFile = File(...),
+    log_date: str = Form(...),
+    replace_draft: bool = Form(False),
+    current_user: CurrentUser = Depends(require_logbook_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+    parser_service: LlamaParseService = Depends(get_parser_service),
+    interpreter: LogbookInterpreter = Depends(get_logbook_interpreter),
+    weather_reader: WeatherClockReader = Depends(get_weather_clock_reader),
+) -> DailyLogbookResponse:
+    """OCR and interpret a scanned logbook (a site engineer only on a project they are a member of)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    try:
+        day = date.fromisoformat(log_date.strip())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter the logbook date as YYYY-MM-DD.") from None
+
+    # One logbook per project and date. A verified one is never replaced; an unverified draft
+    # only when the site engineer explicitly asks for it.
+    logbooks = DailyLogbookRepository(db_session)
+    existing = await logbooks.get_by_date(project.id, day)
+    if existing is not None and existing[0].status == "verified":
+        raise HTTPException(status_code=409, detail=f"A verified logbook already exists for {day.isoformat()}. It cannot be replaced.")
+    if existing is not None and not replace_draft:
+        raise HTTPException(
+            status_code=409,
+            detail=f"An unverified logbook already exists for {day.isoformat()}. Review it, or choose to replace the draft with the new scan.",
+        )
+
+    filename, file_ext, content = await _read_valid_upload(file)
+    if file_ext not in LOGBOOK_SCAN_TYPES:
+        raise HTTPException(status_code=400, detail="Upload the scanned logbook as a PDF, JPG or PNG file.")
+
+    # The weather clock (coloured by hand) is read from the scan image while OCR runs. A failed
+    # clock reading never fails the upload: the weather is then left empty and flagged.
+    weather_task = asyncio.create_task(weather_reader.read(content, file_ext))
+
+    # 1. OCR (LlamaParse). Nothing is stored yet.
+    try:
+        ocr_text = await asyncio.wait_for(asyncio.to_thread(parser_service.parse_bytes, content, filename), OCR_TIMEOUT_SECONDS)
+    except EmptyDocumentError:
+        weather_task.cancel()
+        raise HTTPException(status_code=422, detail="No text could be read from this scan. Check that the scan is clear and upload it again.") from None
+    except Exception as error:
+        weather_task.cancel()
+        logger.warning("Logbook OCR unavailable for project %s: %s", project.id, error)
+        raise HTTPException(status_code=503, detail="The OCR service is unavailable right now. Nothing was saved; please try again later.") from None
+
+    # 2. Interpretation (Gemini), then the backend's own checks.
+    try:
+        answer = await interpreter.interpret(ocr_text)
+    except LogbookExtractionUnavailableError as error:
+        weather_task.cancel()
+        logger.warning("Logbook interpretation unavailable for project %s: %s", project.id, error)
+        raise HTTPException(status_code=503, detail="The AI extraction service is unavailable right now. Nothing was saved; please try again later.") from None
+    try:
+        reading = await weather_task
+    except LogbookExtractionUnavailableError as error:
+        logger.warning("Weather clock reading unavailable for project %s: %s", project.id, error)
+        reading = None
+    answer, weather_problem = with_weather(answer, reading)
+    data, issues = validate_extraction(answer, log_date=day, weather_problem=weather_problem)
+
+    # 3. Store the original scan, then the logbook and its scan's row in one commit.
+    file_id = uuid.uuid4()
+    storage_key = f"{DAILY_LOGBOOK}/{file_id}.{file_ext}"
+    await asyncio.to_thread(document_storage.save, storage_key, content)
+    document = DocumentMetadata(
+        file_id=file_id, filename=filename, user_id=current_user.username, project_id=project.id,
+        document_type=DAILY_LOGBOOK, storage_key=storage_key, size_bytes=len(content),
+    )
+    logbook = DailyLogbook(
+        project_id=project.id, log_date=day, cl_no=_cl_no(data), document_id=file_id, ocr_text=ocr_text,
+        extracted_data=data, extraction_issues=issues, extraction_model=interpreter.model_name,
+        status="needs_review", uploaded_by=current_user.username,
+    )
+    try:
+        logbook = await logbooks.create(document, logbook, replacing=existing)
+    except (IntegrityError, LookupError):
+        await asyncio.to_thread(document_storage.delete, storage_key)
+        raise HTTPException(status_code=409, detail=f"Another logbook for {day.isoformat()} was saved at the same time. Reload the page and try again.") from None
+    except Exception:
+        await asyncio.to_thread(document_storage.delete, storage_key)
+        raise
+    if existing is not None and existing[1].storage_key:
+        await asyncio.to_thread(document_storage.delete, existing[1].storage_key)  # the replaced draft's scan
+    await db_session.refresh(document)
+    return _logbook_response(logbook, document)
+
+
+async def _project_logbook(
+    project_id: uuid.UUID, logbook_id: uuid.UUID, current_user: CurrentUser, db_session: AsyncSession
+) -> tuple[DailyLogbook, DocumentMetadata]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    found = await DailyLogbookRepository(db_session).get(project.id, logbook_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Logbook not found.")
+    return found
+
+
+@router.get("/projects/{project_id}/logbooks/{logbook_id}", response_model=DailyLogbookResponse)
+async def get_daily_logbook(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DailyLogbookResponse:
+    return _logbook_response(*await _project_logbook(project_id, logbook_id, current_user, db_session))
+
+
+@router.get("/projects/{project_id}/logbooks/{logbook_id}/file")
+async def get_daily_logbook_file(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> FileResponse:
+    """The original scan, byte for byte (PDF and images open in the browser)."""
+    _, document = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    if not document.storage_key or not await asyncio.to_thread(document_storage.exists, document.storage_key):
+        logger.error("Stored logbook scan is missing for document %s", document.file_id)
+        raise HTTPException(status_code=404, detail="The logbook scan could not be found.")
+    media_type = media_type_for(document.storage_key)
+    return FileResponse(
+        document_storage.path(document.storage_key),
+        media_type=media_type,
+        filename=document.filename,
+        content_disposition_type="inline" if media_type in INLINE_MEDIA_TYPES else "attachment",
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
+
+
+async def _save_logbook_review(
+    project_id: uuid.UUID, logbook_id: uuid.UUID, payload: SaveLogbookReviewRequest,
+    current_user: CurrentUser, db_session: AsyncSession, *, verify: bool,
+) -> DailyLogbookResponse:
+    logbook, document = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    locked = HTTPException(status_code=409, detail="This logbook is already verified and can no longer be changed.")
+    if logbook.status == "verified":
+        raise locked
+    try:
+        data = validate_reviewed_data(payload.data, log_date=logbook.log_date)
+    except LogbookDataError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    if verify:
+        pending = values_needing_review(data)
+        if pending:
+            shown = ", ".join(pending[:5]) + (f" and {len(pending) - 5} more" if len(pending) > 5 else "")
+            raise HTTPException(
+                status_code=409,
+                detail=f"{len(pending)} value(s) still need review before the logbook can be verified: {shown}.",
+            )
+    saved = await DailyLogbookRepository(db_session).save_review(
+        logbook, data=data, cl_no=_cl_no(data), reviewer=current_user.username, verify=verify
+    )
+    if saved is None:
+        raise locked
+    return _logbook_response(saved, document)
+
+
+@router.put("/projects/{project_id}/logbooks/{logbook_id}", response_model=DailyLogbookResponse)
+async def save_daily_logbook_review(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    payload: SaveLogbookReviewRequest,
+    current_user: CurrentUser = Depends(require_logbook_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DailyLogbookResponse:
+    """Save the site engineer's corrections (the logbook stays unverified)."""
+    return await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=False)
+
+
+@router.post("/projects/{project_id}/logbooks/{logbook_id}/verify", response_model=DailyLogbookResponse)
+async def verify_daily_logbook(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    payload: SaveLogbookReviewRequest,
+    current_user: CurrentUser = Depends(require_logbook_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DailyLogbookResponse:
+    """Save the final values and mark the logbook verified (refused while values need review)."""
+    return await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True)
+
+
+@router.delete("/projects/{project_id}/logbooks/{logbook_id}", response_model=DeletedLogbookResponse)
+async def delete_daily_logbook(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_logbook_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> DeletedLogbookResponse:
+    """Delete an unverified draft and its scan. Verified logbooks are kept."""
+    logbook, document = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    locked = HTTPException(status_code=409, detail="A verified logbook cannot be deleted.")
+    if logbook.status == "verified" or not await DailyLogbookRepository(db_session).delete_draft(logbook):
+        raise locked
+    if document.storage_key:
+        await asyncio.to_thread(document_storage.delete, document.storage_key)
+    return DeletedLogbookResponse(deleted=str(logbook_id))

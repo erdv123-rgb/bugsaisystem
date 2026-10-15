@@ -38,6 +38,7 @@ function reviewItems(data: LogbookData): ReviewItem[] {
   };
   add("CL No.", data.clNo);
   add("Date", data.date);
+  if (data.weatherUnread) items.push({ label: "Weather (the clock could not be read automatically)", confidence: 0 });
   for (const [slot, confidence] of Object.entries(data.weatherConfidence)) {
     if (confidence < REVIEW_THRESHOLD) items.push({ label: `Weather, ${slotLabel(slot)}`, confidence });
   }
@@ -46,6 +47,11 @@ function reviewItems(data: LogbookData): ReviewItem[] {
     add(`Equipment, ${name} (status)`, row.status);
     add(`Equipment, ${name} (no. of units)`, row.units);
   }
+  (data.equipmentOthers ?? []).forEach((row, index) => {
+    add(`Equipment, others row ${index + 1}`, row.name);
+    add(`Equipment, others row ${index + 1} (status)`, row.status);
+    add(`Equipment, others row ${index + 1} (no. of units)`, row.units);
+  });
   for (const [category, lines] of Object.entries(data.activities)) lines.forEach((line, index) => add(`${category}, line ${index + 1}`, line));
   for (const [label, value] of Object.entries(data.concerns)) add(label.replace(":", ""), value);
   return items;
@@ -109,6 +115,15 @@ function Page1Values({ project, data }: { project: FormProject; data: LogbookDat
       {EQUIPMENT_RIGHT.map((name, index) => (
         <EquipmentRow key={name} row={data.equipment[name]} top={EQUIPMENT_ROWS[index]} bottom={EQUIPMENT_ROWS[index + 1]} status={[308.5, 366.5]} units={[511.5, 556.5]} />
       ))}
+      {(data.equipmentOthers ?? []).slice(0, EQUIPMENT_ROWS.length - 1 - EQUIPMENT_RIGHT.length).map((other, index) => {
+        const row = EQUIPMENT_RIGHT.length + index; // "Others (Specify):" and the blank rows below it
+        return (
+          <span key={`other-${index}`}>
+            <Value box={[index === 0 ? 440 : 368, EQUIPMENT_ROWS[row], 510, EQUIPMENT_ROWS[row + 1]]} field={other.name} size={8} />
+            <EquipmentRow row={other} top={EQUIPMENT_ROWS[row]} bottom={EQUIPMENT_ROWS[row + 1]} status={[308.5, 366.5]} units={[511.5, 556.5]} />
+          </span>
+        );
+      })}
     </>
   );
 }

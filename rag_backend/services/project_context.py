@@ -55,8 +55,9 @@ MISSING_DATA: tuple[MissingData, ...] = (
     MissingData(
         "daily_logbook",
         "Daily Log Book entries (manpower, equipment, activities, weather, concerns)",
-        "There is no Daily Log Book OCR processing or storage yet; only the blank official form exists.",
-        "Daily Log Book upload, OCR extraction, review by the Site Engineer, and storage per project and date.",
+        "Daily Log Book scans are uploaded, read with OCR, reviewed by the Site Engineer and stored per project "
+        "and date, but logbook entries are not used by the recommendations yet.",
+        "Adding the project's verified Daily Log Book entries to the recommendation facts.",
     ),
     MissingData(
         "accomplishment",

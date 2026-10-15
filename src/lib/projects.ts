@@ -2,6 +2,8 @@
 // Import this only from server components.
 import { redirect } from "next/navigation";
 import { proxyToBackend } from "./backend";
+import { parseLogbookDetail, parseLogbookList } from "./daily-logbooks";
+import type { LogbookDetail, LogbookSummary } from "./daily-logbooks";
 import { parseProjectActivities } from "./project-activities";
 import type { ProjectActivities } from "./project-activities";
 import type { ProjectDetail } from "./project-detail";
@@ -60,6 +62,34 @@ export async function loadProjectActivities(projectId: string): Promise<ProjectA
   if (!response.ok) return failed;
   try {
     return parseProjectActivities(await response.json()) ?? failed;
+  } catch {
+    return failed;
+  }
+}
+
+/** The project's Daily Logbooks, newest date first (GET /api/v1/projects/{id}/logbooks). */
+export async function loadProjectLogbooks(projectId: string): Promise<{ ok: true; logbooks: LogbookSummary[] } | { ok: false; message: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/logbooks`);
+  if (response.status === 401) redirect("/");
+  const failed = { ok: false as const, message: "The daily logbooks could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    const logbooks = parseLogbookList(await response.json());
+    return logbooks ? { ok: true, logbooks } : failed;
+  } catch {
+    return failed;
+  }
+}
+
+/** One Daily Logbook with its values (GET /api/v1/projects/{id}/logbooks/{logbookId}). */
+export async function loadLogbook(projectId: string, logbookId: string): Promise<LogbookDetail | "not-found" | { error: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/logbooks/${logbookId}`);
+  if (response.status === 401) redirect("/");
+  if (response.status === 404 || response.status === 403 || response.status === 422) return "not-found";
+  const failed = { error: "The logbook could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    return parseLogbookDetail(await response.json()) ?? failed;
   } catch {
     return failed;
   }

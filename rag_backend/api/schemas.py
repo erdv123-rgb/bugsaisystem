@@ -610,3 +610,56 @@ class ProjectRecommendationsResponse(BaseModel):
         "Decision support only. Recommendations are generated from the data listed here; a forecast is not "
         "a guarantee, and no schedule, cost, progress record or decision is changed automatically."
     )
+
+
+LogbookStatus = Literal["needs_review", "verified"]
+
+
+class LogbookFileResponse(BaseModel):
+    """The stored original scan of a Daily Logbook (unchanged)."""
+
+    file_id: str
+    filename: str
+    content_type: str
+    size_bytes: int
+
+
+class DailyLogbookSummaryResponse(BaseModel):
+    id: str
+    project_id: str
+    log_date: date
+    cl_no: str | None
+    status: LogbookStatus
+    # Values still below the review threshold (0 once verified).
+    values_to_review: int
+    uploaded_by: str
+    uploaded_at: datetime
+    verified_by: str | None
+    verified_at: datetime | None
+    file: LogbookFileResponse
+
+
+class DailyLogbookResponse(DailyLogbookSummaryResponse):
+    """One logbook. data is the current values (the reviewed ones once saved, otherwise the
+    extraction); extracted is the machine reading as it was produced and is never changed."""
+
+    data: dict
+    extracted: dict
+    ocr_text: str
+    extraction_issues: list[str]
+    extraction_model: str
+    reviewed_by: str | None
+    updated_at: datetime
+    review_threshold: float
+
+
+class SaveLogbookReviewRequest(BaseModel):
+    """The site engineer's reviewed values (LogbookData shape; checked strictly by the backend)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    data: dict
+
+
+class DeletedLogbookResponse(BaseModel):
+    deleted: str

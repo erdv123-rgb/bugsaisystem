@@ -23,6 +23,7 @@ export type FormProject = {
 
 export type EquipmentStatusKey = "operational" | "idle" | "breakdown" | "not_applicable";
 export type ExtractedEquipment = { status: Extracted & { value: EquipmentStatusKey }; units: Extracted };
+export type ExtractedEquipmentOther = ExtractedEquipment & { name: Extracted };
 export type ExtractedVisitor = { name: Extracted; position: Extracted; company: Extracted; gender: Extracted };
 
 export type LogbookData = {
@@ -31,9 +32,13 @@ export type LogbookData = {
   /** Hour slots: "am-7" is 7:00-8:00 A.M. (outer circle), "pm-1" is 1:00-2:00 P.M. (inner circle). */
   weather: Record<string, WeatherKey>;
   weatherConfidence: Record<string, number>;
+  /** True when the clock could not be read automatically: the weather must be checked against the scan. */
+  weatherUnread?: boolean;
   manpower: Record<string, Extracted>;
   manpowerOthers: { name: Extracted; count: Extracted }[];
   equipment: Record<string, ExtractedEquipment>;
+  /** Equipment written under "Others (Specify):" and the blank rows below it. */
+  equipmentOthers?: ExtractedEquipmentOther[];
   activities: Record<string, Extracted[]>;
   visitors: ExtractedVisitor[];
   concerns: Record<string, Extracted>;
