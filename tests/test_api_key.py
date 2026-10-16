@@ -25,7 +25,7 @@ async def test_production_without_key_rejects_requests(monkeypatch: pytest.Monke
         await middleware.verify_api_key("anything")
     assert exc.value.status_code == 503
 
-
+    
 @pytest.mark.asyncio
 async def test_missing_key_is_401(monkeypatch: pytest.MonkeyPatch) -> None:
     use_settings(monkeypatch, api_key="secret", app_env="development")

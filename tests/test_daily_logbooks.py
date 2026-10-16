@@ -9,6 +9,7 @@ import math
 import re
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import func, select
@@ -180,7 +181,7 @@ def stored_files(storage: DocumentStorage) -> list[Path]:
 def confirmed(data: dict) -> dict:
     """The data with every value confirmed by the reviewer (confidence 1)."""
 
-    def walk(node):
+    def walk(node: Any) -> Any:
         if isinstance(node, dict):
             if set(node) == {"value", "confidence"}:
                 return {"value": node["value"], "confidence": 1}
@@ -576,18 +577,22 @@ def test_rows_beyond_the_printed_form_are_dropped() -> None:
 def test_field_lists_match_the_official_form_definitions() -> None:
     source = (ROOT / "src/lib/forms/definitions.ts").read_text(encoding="utf-8")
 
+    def group(pattern: str, text: str = source) -> str:
+        match = re.search(pattern, text, re.S)
+        assert match, f"pattern not found: {pattern}"
+        return match.group(1)
+
     def ts_list(name: str) -> list[str]:
-        body = re.search(rf"export const {name}[^=]*= \[(.*?)\];", source, re.S).group(1)
-        return re.findall(r'"([^"]+)"', body)
+        return re.findall(r'"([^"]+)"', group(rf"export const {name}[^=]*= \[(.*?)\];"))
 
     assert list(MANPOWER_ROLES) == ts_list("MANPOWER_LEFT") + ts_list("MANPOWER_RIGHT")
     assert list(EQUIPMENT_TYPES) == ts_list("EQUIPMENT_LEFT") + ts_list("EQUIPMENT_RIGHT")
     assert list(VISITOR_GENDERS) == ts_list("VISITOR_GENDERS")
     assert list(ACTIVITY_CATEGORIES) == ts_list("ACTIVITY_CATEGORY_PAIRS")
     assert list(WEATHER_CONDITIONS) == re.findall(r'key: "([a-z_]+)", legend', source)
-    assert list(EQUIPMENT_STATUSES) == re.findall(r'(\w+): "[^"]*"', re.search(r"EQUIPMENT_STATUS_MARK = \{(.*?)\}", source).group(1))
-    assert list(CONCERN_LABELS) == re.findall(r'"([^"]+)"', re.search(r"logbook: \[(.*?)\]", source).group(1))
-    threshold = re.search(r"REVIEW_THRESHOLD = ([0-9.]+)", (ROOT / "src/lib/forms/extracted.ts").read_text(encoding="utf-8")).group(1)
+    assert list(EQUIPMENT_STATUSES) == re.findall(r'(\w+): "[^"]*"', group(r"EQUIPMENT_STATUS_MARK = \{(.*?)\}"))
+    assert list(CONCERN_LABELS) == re.findall(r'"([^"]+)"', group(r"logbook: \[(.*?)\]"))
+    threshold = group(r"REVIEW_THRESHOLD = ([0-9.]+)", (ROOT / "src/lib/forms/extracted.ts").read_text(encoding="utf-8"))
     assert REVIEW_THRESHOLD == float(threshold)
 
 
