@@ -31,6 +31,10 @@
 .project-card dd { font-size: .85rem; margin: 0; text-align: right; }
 .project-card-link { color: inherit; display: block; height: 100%; text-decoration: none; }
 .project-card-link:hover .project-card, .project-card-link:focus-visible .project-card { border-color: var(--accent); }
+.project-grid-item { display: grid; gap: 6px; grid-template-rows: 1fr auto; }
+/* Shortcut under a card (site engineers: upload the project's daily logbook). */
+.project-card-action { background: #fff; border: 1px solid var(--line); border-radius: 8px; font-size: .85rem; padding: 7px 12px; text-align: center; }
+.project-card-action:hover, .project-card-action:focus-visible { border-color: var(--accent); }
 .project-card-progress { border-top: 1px solid var(--line); color: var(--muted); font-size: .8rem; margin: 14px 0 0; padding-top: 10px; }
 
 .project-home-empty { border: 1px dashed var(--line); border-radius: 10px; padding: 28px; text-align: center; }

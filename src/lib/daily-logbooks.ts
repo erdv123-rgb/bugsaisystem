@@ -1,7 +1,7 @@
 // Daily Construction Logbook Sheet (SD-ECO-ECO-008): uploaded scans, their OCR extraction and
 // the site engineer's review (GET/POST /api/v1/projects/{id}/logbooks ...). The backend reads
-// the scan (LlamaParse OCR + Gemini), checks every value and decides who may do what; these
-// helpers give immediate feedback in the page. Type-only imports, so they are unit-tested.
+// the scan (Gemini), checks every value and decides who may do what; these helpers give
+// immediate feedback in the page. Type-only imports, so they are unit-tested.
 import type { Extracted } from "./forms/extracted";
 import type { FormProject, LogbookData } from "./forms/form-data";
 import type { ProjectDetail } from "./project-detail";
@@ -27,7 +27,8 @@ export type LogbookSummary = {
 export type LogbookDetail = LogbookSummary & {
   data: LogbookData;
   extracted: LogbookData;
-  ocr_text: string;
+  /** The LlamaParse transcription, only for logbooks read before the scan was sent to the model directly. */
+  ocr_text: string | null;
   extraction_issues: string[];
   extraction_model: string;
   reviewed_by: string | null;
@@ -102,7 +103,8 @@ export function buildLogbookUpload(logDate: string, file: Blob, filename: string
 // --- Reading the backend's answers ----------------------------------------------------------------
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-const isExtracted = (value: unknown): value is Extracted => isObject(value) && typeof value.value === "string" && typeof value.confidence === "number";
+const isExtracted = (value: unknown): value is Extracted =>
+  isObject(value) && typeof value.value === "string" && typeof value.confidence === "number" && (value.suggestion === undefined || typeof value.suggestion === "string");
 const blank = (): Extracted => ({ value: "", confidence: 0 });
 
 /** A logbook's values in the LogbookData shape (missing parts become empty), or null when malformed. */
@@ -151,7 +153,7 @@ export function parseLogbookDetail(raw: unknown): LogbookDetail | null {
     ...body,
     data,
     extracted,
-    ocr_text: typeof body.ocr_text === "string" ? body.ocr_text : "",
+    ocr_text: typeof body.ocr_text === "string" && body.ocr_text ? body.ocr_text : null,
     extraction_issues: Array.isArray(body.extraction_issues) ? body.extraction_issues.filter((item): item is string => typeof item === "string") : [],
     extraction_model: typeof body.extraction_model === "string" ? body.extraction_model : "",
     reviewed_by: typeof body.reviewed_by === "string" ? body.reviewed_by : null,
@@ -204,8 +206,38 @@ export const WEATHER_UNREAD_LABEL = "Weather (the clock could not be read automa
 /** A value typed or corrected by the site engineer: checked by a person, so fully trusted. */
 export const typed = (value: string): Extracted => ({ value, confidence: 1 });
 
-/** The value as read, confirmed by the site engineer against the scan. */
-export const confirmed = (field: Extracted): Extracted => ({ value: field.value, confidence: 1 });
+/** The value as read, confirmed by the site engineer against the scan (an undecided suggestion stays offered). */
+export const confirmed = (field: Extracted): Extracted =>
+  hasSuggestion(field) ? { value: field.value, confidence: 1, suggestion: field.suggestion } : { value: field.value, confidence: 1 };
+
+// --- Suggested corrections (free-text values only; the backend never puts them elsewhere) -------
+
+/** True when the field offers a correction that differs from what was written. */
+export const hasSuggestion = (field: Extracted | undefined): field is Extracted & { suggestion: string } =>
+  field !== undefined && typeof field.suggestion === "string" && field.suggestion.trim() !== "" && field.suggestion !== field.value;
+
+/** The site engineer's edit of a value; a suggestion still on offer is kept until it is decided. */
+export function edited(field: Extracted | undefined, value: string): Extracted {
+  return hasSuggestion(field) && field.suggestion !== value ? { value, confidence: 1, suggestion: field.suggestion } : typed(value);
+}
+
+/** The suggestion accepted by the site engineer: it becomes the value. */
+export const acceptSuggestion = (field: Extracted): Extracted => (hasSuggestion(field) ? typed(field.suggestion) : { value: field.value, confidence: field.confidence });
+
+/** The suggestion declined: the value stays as written (and as sure as it was). */
+export const declineSuggestion = (field: Extracted): Extracted => ({ value: field.value, confidence: field.confidence });
+
+/** Labels of the values with a suggestion not yet accepted or declined (dropped when the logbook is verified). */
+export function openSuggestions(data: LogbookData): string[] {
+  const open: string[] = [];
+  data.manpowerOthers.forEach((row, index) => { if (hasSuggestion(row.name)) open.push(`Manpower others row ${index + 1} (role)`); });
+  (data.equipmentOthers ?? []).forEach((row, index) => { if (hasSuggestion(row.name)) open.push(`Equipment others row ${index + 1} (name)`); });
+  for (const [category, lines] of Object.entries(data.activities)) {
+    lines.forEach((line, index) => { if (hasSuggestion(line)) open.push(`${category}, line ${index + 1}`); });
+  }
+  for (const [label, field] of Object.entries(data.concerns)) if (hasSuggestion(field)) open.push(label.replace(/:$/, ""));
+  return open;
+}
 
 /** Whole numbers only (or empty), as on the form's "No." and "No. of Units" columns. */
 export function countProblem(value: string): string | null {

@@ -71,7 +71,7 @@ export default function ProjectLogbooks({ projectId, logbooks, canUpload, today,
           <div>
             <button type="submit" className="pd-small-button" disabled={busy}>{busy ? "Reading the scan…" : "Upload and read the scan"}</button>
           </div>
-          {busy && <p className="pd-card-note" role="status">OCR and AI extraction can take a minute or two. Nothing is saved unless both succeed.</p>}
+          {busy && <p className="pd-card-note" role="status">Reading the scan with AI can take a minute or two. Nothing is saved unless it succeeds.</p>}
         </form>
       )}
       {problem && <p className="pd-location-error" role="alert">{problem}</p>}

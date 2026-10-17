@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
+  acceptSuggestion,
   buildLogbookUpload,
   canEditLogbooks,
   checkLogbookUpload,
   confirmed,
   countProblem,
+  declineSuggestion,
+  edited,
+  hasSuggestion,
   logbookFileUrl,
   logbookFormProject,
   logbookPagePath,
@@ -16,6 +20,7 @@ import {
   logbookUrl,
   logbookVerifyUrl,
   normalizeLogbookData,
+  openSuggestions,
   parseLogbookDetail,
   parseLogbookList,
   slotLabel,
@@ -127,6 +132,8 @@ describe("reading the backend's answers", () => {
     assert.equal(detail.data.clNo.value, "0045");
     assert.deepEqual(detail.extraction_issues, ["x"]);
     assert.equal(detail.review_threshold, 0.8);
+    assert.equal(detail.ocr_text, "CL No: 0045"); // a logbook read before the scan went to the model directly
+    assert.equal(parseLogbookDetail({ ...SUMMARY, data: DATA, extracted: DATA, ocr_text: null }).ocr_text, null);
     assert.equal(parseLogbookDetail({ ...SUMMARY, data: "x", extracted: DATA }), null);
     assert.equal(parseLogbookDetail(null), null);
   });
@@ -189,6 +196,23 @@ describe("pages and server routes", () => {
     assert.match(page, /No site logs yet\./);
   });
 
+  it("links to the upload from the site engineer dashboard and the blank form, never anywhere else", () => {
+    const home = source("src/components/ProjectHome.tsx");
+    assert.match(home, /\{logbookUpload && <Link href=\{logbooksPagePath\(project\.id\)\} className="project-card-action">Upload daily logbook<\/Link>\}/);
+    assert.ok(home.indexOf("</Link>\n    </Link>") === -1); // the shortcut is not nested in the card link
+    assert.match(source("src/app/dashboard/site-engineer/page.tsx"), /<ProjectHome access="projects"[^>]*logbookUpload \/>/);
+    for (const role of ["manager", "contractor"]) assert.doesNotMatch(source(`src/app/dashboard/${role}/page.tsx`), /logbookUpload/, role);
+
+    const preview = source("src/app/dashboard/forms/daily-logbook/page.tsx");
+    assert.match(preview, /canEditLogbooks\(role\) \? \{ canUpload: true as const, projects: await loadMyProjects\(\) \} : \{ canUpload: false as const \}/);
+    assert.ok(preview.indexOf("<LogbookUploadPanel") < preview.indexOf("<LogbookDocument />"));
+    const panel = source("src/components/forms/LogbookUploadPanel.tsx");
+    assert.match(panel, /<Link href=\{logbooksPagePath\(project\.id\)\}>\{project\.name\}<\/Link>/);
+    assert.match(panel, /You have not been assigned to a project yet\./);
+    assert.match(panel, /className="panel doc-upload no-print"/); // not printed with the form
+    assert.doesNotMatch(panel, /type="file"|requestJson|logbooksUrl/); // only links: the upload stays on the project page
+  });
+
   it("places 'Others' equipment on the official form's free rows", () => {
     const form = source("src/components/forms/LogbookDocument.tsx");
     assert.match(form, /\(data\.equipmentOthers \?\? \[\]\)\.slice\(0, EQUIPMENT_ROWS\.length - 1 - EQUIPMENT_RIGHT\.length\)/);
@@ -215,5 +239,59 @@ describe("weather clock that could not be read", () => {
     const review = source("src/components/LogbookReview.tsx");
     assert.match(review, /delete draft\.weatherUnread; \/\/ the site engineer is entering the weather from the scan/);
     assert.match(review, /Weather checked against the scan/);
+  });
+});
+
+describe("suggested corrections (spelling and construction abbreviations)", () => {
+  const line = { value: "Pourng of conc. ftg.", confidence: 0.9, suggestion: "Pouring of concrete footing" };
+
+  it("offers a suggestion only when it differs from what was written", () => {
+    assert.equal(hasSuggestion(line), true);
+    assert.equal(hasSuggestion({ value: "a", confidence: 1, suggestion: "a" }), false);
+    assert.equal(hasSuggestion({ value: "a", confidence: 1, suggestion: "  " }), false);
+    assert.equal(hasSuggestion(read("a")), false);
+    assert.equal(hasSuggestion(undefined), false);
+  });
+
+  it("makes an accepted suggestion the confirmed value, and keeps the value as written when declined", () => {
+    assert.deepEqual(acceptSuggestion(line), { value: "Pouring of concrete footing", confidence: 1 });
+    assert.deepEqual(declineSuggestion(line), { value: "Pourng of conc. ftg.", confidence: 0.9 });
+    assert.deepEqual(acceptSuggestion(read("x", 0.5)), { value: "x", confidence: 0.5 });
+  });
+
+  it("keeps an undecided suggestion while the value is edited or confirmed as read", () => {
+    assert.deepEqual(edited(line, "Pouring of conc. ftg."), { value: "Pouring of conc. ftg.", confidence: 1, suggestion: "Pouring of concrete footing" });
+    assert.deepEqual(edited(line, "Pouring of concrete footing"), { value: "Pouring of concrete footing", confidence: 1 }); // typed the suggestion
+    assert.deepEqual(edited(read("4"), "5"), { value: "5", confidence: 1 });
+    assert.deepEqual(confirmed(line), { value: "Pourng of conc. ftg.", confidence: 1, suggestion: "Pouring of concrete footing" });
+  });
+
+  it("does not count as a confirmation: confidence alone decides what needs review", () => {
+    const low = { ...DATA, activities: { "Electrical Works": [{ ...line, confidence: 0.5 }] } };
+    assert.ok(valuesNeedingReview(low, 0.8).includes("Electrical Works, line 1"));
+  });
+
+  it("lists the values with an open suggestion", () => {
+    const data = {
+      ...DATA,
+      manpowerOthers: [{ name: { value: "Steelman", confidence: 1, suggestion: "Steel Man" }, count: read("2") }],
+      equipmentOthers: [{ name: read("Grinder"), status: read("operational"), units: read("1") }],
+      activities: { "Civil/ Structural Works": [read("Rebar"), line] },
+      concerns: { "Issues/ Risk:": { value: "Lack of CHB", confidence: 1, suggestion: "Lack of Concrete Hollow Block" } },
+    };
+    assert.deepEqual(openSuggestions(data), ["Manpower others row 1 (role)", "Civil/ Structural Works, line 2", "Issues/ Risk"]);
+    assert.deepEqual(openSuggestions(DATA), []);
+  });
+
+  it("keeps suggestions from the backend and drops malformed ones", () => {
+    const data = normalizeLogbookData({ ...DATA, concerns: { "Issues/ Risk:": { value: "x", confidence: 1, suggestion: "y" }, "Comments:": { value: "x", confidence: 1, suggestion: 5 } } });
+    assert.deepEqual(data.concerns, { "Issues/ Risk:": { value: "x", confidence: 1, suggestion: "y" } });
+  });
+
+  it("shows the suggestion with Use and Keep buttons on the review page", () => {
+    const review = source("src/components/LogbookReview.tsx");
+    assert.match(review, /onChange\(edited\(field, event\.target\.value\)\)/);
+    assert.match(review, /onClick=\{\(\) => onChange\(acceptSuggestion\(field\)\)\}>Use suggestion</);
+    assert.match(review, /onClick=\{\(\) => onChange\(declineSuggestion\(field\)\)\}>Keep as written</);
   });
 });

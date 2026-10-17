@@ -5,7 +5,10 @@ import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import LogbookDocument from "@/components/forms/LogbookDocument";
 import { requestJson } from "@/lib/api-client";
-import { confirmed, countProblem, LOGBOOK_STATUS_LABELS, logbookFileUrl, logbooksPagePath, logbookUrl, logbookVerifyUrl, slotLabel, typed, valuesNeedingReview, WEATHER_SLOTS } from "@/lib/daily-logbooks";
+import {
+  acceptSuggestion, confirmed, countProblem, declineSuggestion, edited, hasSuggestion, LOGBOOK_STATUS_LABELS, logbookFileUrl, logbooksPagePath, logbookUrl,
+  logbookVerifyUrl, openSuggestions, slotLabel, typed, valuesNeedingReview, WEATHER_SLOTS,
+} from "@/lib/daily-logbooks";
 import type { LogbookDetail } from "@/lib/daily-logbooks";
 import { ACTIVITY_CATEGORY_PAIRS, CONCERNS, EQUIPMENT_LEFT, EQUIPMENT_RIGHT, MANPOWER_LEFT, MANPOWER_RIGHT, VISITOR_GENDERS, WEATHER_CONDITIONS } from "@/lib/forms/definitions";
 import type { WeatherKey } from "@/lib/forms/definitions";
@@ -52,6 +55,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
   const editable = canEdit && status === "needs_review";
   const threshold = logbook.review_threshold;
   const pending = valuesNeedingReview(data, threshold);
+  const suggestions = openSuggestions(data);
   const preview = pertCpmPreviewKind(logbook.file.content_type);
   const scanUrl = logbookFileUrl(projectId, logbook.id);
 
@@ -133,7 +137,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
           <strong className={`lb-badge lb-${status}`}>{LOGBOOK_STATUS_LABELS[status]}</strong>
         </div>
         <p className="pd-card-sub">
-          Uploaded by {logbook.uploaded_by} · read with OCR (LlamaParse) and {logbook.extraction_model || "the AI model"}
+          Uploaded by {logbook.uploaded_by} · {logbook.ocr_text ? "read with OCR (LlamaParse) and " : "read from the scan by "}{logbook.extraction_model || "the AI model"}
           {logbook.reviewed_by ? ` · last reviewed by ${logbook.reviewed_by}` : ""}
           {status === "verified" && logbook.verified_by ? ` · verified by ${logbook.verified_by}` : ""}
         </p>
@@ -144,16 +148,23 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
               : `${pending.length} ${pending.length === 1 ? "value is" : "values are"} below ${Math.round(threshold * 100)}% confidence and highlighted. Correct each one, or confirm it as read, after checking it against the scan.`}
           </p>
         )}
+        {status === "needs_review" && suggestions.length > 0 && (
+          <p className="pd-card-note">
+            {suggestions.length} suggested {suggestions.length === 1 ? "correction" : "corrections"} (spelling and construction abbreviations) {suggestions.length === 1 ? "is" : "are"} shown under the values as written. Use or decline each one; a suggestion not used is dropped when the logbook is verified.
+          </p>
+        )}
         {logbook.extraction_issues.length > 0 && (
           <details className="pd-ai-details">
             <summary>{logbook.extraction_issues.length} {logbook.extraction_issues.length === 1 ? "problem" : "problems"} found when the AI reading was checked</summary>
             <ul>{logbook.extraction_issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
           </details>
         )}
-        <details className="pd-ai-details">
-          <summary>OCR text (as transcribed from the scan)</summary>
-          <pre className="lb-ocr">{logbook.ocr_text}</pre>
-        </details>
+        {logbook.ocr_text && (
+          <details className="pd-ai-details">
+            <summary>OCR text (as transcribed from the scan)</summary>
+            <pre className="lb-ocr">{logbook.ocr_text}</pre>
+          </details>
+        )}
       </section>
 
       <div className="lb-review no-print">
@@ -347,12 +358,12 @@ type FieldProps = {
   maxLength?: number;
 };
 
-/** One value: highlighted below the threshold, with "Confirm as read" for the site engineer. */
+/** One value: highlighted below the threshold, with "Confirm as read" and any suggested correction for the site engineer. */
 function Field({ label, field, threshold, disabled, onChange, count = false, multiline = false, maxLength }: FieldProps) {
   const value = field?.value ?? "";
   const low = field !== undefined && field.confidence < threshold ? field : null;
   const issue = count ? countProblem(value) : null;
-  const props = { value, maxLength, onChange: (event: { target: { value: string } }) => onChange(typed(event.target.value)) };
+  const props = { value, maxLength, onChange: (event: { target: { value: string } }) => onChange(edited(field, event.target.value)) };
   return (
     <div className={`lb-field${low ? " lb-low" : ""}`}>
       <label>
@@ -363,6 +374,17 @@ function Field({ label, field, threshold, disabled, onChange, count = false, mul
         {multiline ? <textarea rows={2} {...props} /> : <input inputMode={count ? "numeric" : undefined} {...props} />}
       </label>
       {low && !disabled && <button type="button" className="lb-confirm" onClick={() => onChange(confirmed(low))}>Confirm as read</button>}
+      {hasSuggestion(field) && (
+        <div className="lb-suggestion">
+          <p><span>Suggested:</span> {field.suggestion}</p>
+          {!disabled && (
+            <div className="lb-suggestion-actions">
+              <button type="button" className="lb-confirm" onClick={() => onChange(acceptSuggestion(field))}>Use suggestion</button>
+              <button type="button" className="lb-confirm" onClick={() => onChange(declineSuggestion(field))}>Keep as written</button>
+            </div>
+          )}
+        </div>
+      )}
       {issue && <small className="lb-issue">{issue}</small>}
     </div>
   );

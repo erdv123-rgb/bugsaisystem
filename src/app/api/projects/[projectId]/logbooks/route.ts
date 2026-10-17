@@ -15,7 +15,7 @@ export async function GET(_: Request, { params }: Context) {
 }
 
 // Upload a scanned logbook sheet: the backend allows only the project's member site engineers,
-// runs OCR and the AI extraction, and saves nothing unless both succeed.
+// has the AI read the scan, and saves nothing unless the reading succeeds.
 export async function POST(request: Request, { params }: Context) {
   const { projectId } = await params;
   if (!isUuid(projectId)) return notFound();

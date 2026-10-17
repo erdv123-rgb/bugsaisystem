@@ -24,7 +24,7 @@ export default async function SiteEngineerDashboard() {
       <div className="md-stack">
         <GeneralWeather />
       </div>
-      <ProjectHome access="projects" projects={result.ok ? result.projects : []} loadError={result.ok ? undefined : result.message} />
+      <ProjectHome access="projects" projects={result.ok ? result.projects : []} loadError={result.ok ? undefined : result.message} logbookUpload />
     </DashboardShell>
   );
 }

@@ -40,6 +40,13 @@
 .doc-names-grid { display: grid; gap: 14px 20px; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); margin-top: 18px; }
 .doc-names-grid span { color: var(--ink); }
 
+/* Daily logbook preview: links to the projects' upload pages (filled logbooks live there). */
+.doc-upload { font-family: ui-sans-serif, system-ui, sans-serif; margin: 20px 0; max-width: 1120px; }
+.doc-upload h2 { margin: 0 0 8px; }
+.doc-upload p { margin: 0; }
+.doc-upload-projects { display: flex; flex-wrap: wrap; gap: 8px 20px; list-style: none; margin: 12px 0 0; padding: 0; }
+.doc-upload-projects span { color: var(--muted); font-size: .85rem; }
+
 .doc-review { background: #fff6dc; border: 1px solid #e7c25b; color: #4a3a05; font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; margin-bottom: 20px; max-width: 1120px; padding: 14px 18px; }
 .doc-review p { margin: 0; }
 .doc-review ul { margin: 8px 0 0; padding-left: 20px; }

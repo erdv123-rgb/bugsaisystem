@@ -45,6 +45,12 @@
 .lb-low em { font-style: normal; font-weight: 600; }
 .lb-confirm { background: none; border: 1px solid #c58a2b; border-radius: 6px; color: #7a5310; cursor: pointer; font-size: .72rem; justify-self: start; padding: 2px 8px; }
 .lb-issue { color: #a23b1d; font-size: .72rem; }
+/* A suggested correction (spelling, abbreviations) under the value as written. */
+.lb-suggestion { background: #eef4f8; border: 1px solid #9db8cc; border-radius: 6px; display: grid; gap: 4px; padding: 4px 8px; }
+.lb-suggestion p { font-size: .78rem; margin: 0; overflow-wrap: anywhere; }
+.lb-suggestion span { color: #2f5470; font-weight: 600; }
+.lb-suggestion-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.lb-suggestion .lb-confirm { border-color: #6f93ad; color: #2f5470; }
 .lb-add, .lb-remove { font-size: .78rem; margin-top: 6px; }
 .lb-none { color: var(--muted); font-size: .8rem; margin: 0; }
 

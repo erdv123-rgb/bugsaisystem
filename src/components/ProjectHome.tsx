@@ -2,13 +2,20 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { logbooksPagePath } from "@/lib/daily-logbooks";
 import { filterProjects, formatProjectDate, projectStatusLabel } from "@/lib/project-home";
 import type { ProjectSummary } from "@/lib/types";
 import "@/styles/dashboards/home.css";
 
 type Props =
   /** The signed-in user's projects (GET /projects/me), or the reason they could not be loaded. */
-  | { access: "projects"; projects: ProjectSummary[]; loadError?: string }
+  | {
+      access: "projects";
+      projects: ProjectSummary[];
+      loadError?: string;
+      /** Site engineers: a shortcut under each card to the project's Daily logbooks upload. */
+      logbookUpload?: boolean;
+    }
   /** Pending users have no project access, so nothing is loaded for them. */
   | { access: "none" };
 
@@ -19,6 +26,7 @@ export default function ProjectHome(props: Props) {
   const [query, setQuery] = useState("");
   const projects = props.access === "projects" ? props.projects : [];
   const loadError = props.access === "projects" ? props.loadError : undefined;
+  const logbookUpload = props.access === "projects" && props.logbookUpload === true;
   const visible = filterProjects(projects, query);
   const canSearch = props.access === "projects" && !loadError && projects.length > 0;
 
@@ -51,7 +59,13 @@ export default function ProjectHome(props: Props) {
             <EmptyState title="No matching projects." text={`No project name contains “${query.trim()}”.`} />
           ) : (
             <ul className="project-grid">
-              {visible.map((project) => <li key={project.id}><ProjectCard project={project} /></li>)}
+              {visible.map((project) => (
+                <li key={project.id} className="project-grid-item">
+                  <ProjectCard project={project} />
+                  {/* Beside the card, not inside it: the card is already a link. */}
+                  {logbookUpload && <Link href={logbooksPagePath(project.id)} className="project-card-action">Upload daily logbook</Link>}
+                </li>
+              ))}
             </ul>
           )}
         </div>
