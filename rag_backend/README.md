@@ -378,6 +378,85 @@ deleted immediately afterwards.
 | `DELETE /admin/documents/{file_id}` | admin | Delete any document (vectors + metadata) |
 | `GET /health` (no prefix) | none | Status of PostgreSQL and Qdrant (503 if either is down) |
 
+## Daily Construction Logbook (OCR)
+
+The project's Site Engineer uploads a photo or scan of the handwritten Daily Construction
+Logbook Sheet (SD-ECO-ECO-008, Rev. 00) for one date. The system reads it into the form's
+fields, the Site Engineer reviews and corrects them, and the verified logbook becomes the
+project's monitoring data for that date. Logbooks are **not used by the recommendations yet**.
+
+### Flow
+
+1. **Upload** (Site Engineer who is a member of the project). JPG, PNG or PDF, checked like
+   every upload (extension, matching content, size limit, sanitized name), and at most 18 MB
+   because the scan is sent to Gemini inline. One logbook per project and date: a date with a
+   verified logbook is refused; a date with an unverified draft is refused unless the upload
+   explicitly replaces the draft.
+2. **Reading.** Gemini (`GEMINI_CHAT_MODEL`) receives the scan itself in **one** LangChain
+   structured-output call (a PDF is sent as a PDF) and returns the official fields: CL No.,
+   date, the weather clock (hour slots `am-0`..`am-11`, `pm-0`..`pm-11`), manpower, equipment
+   status and units, "Others" rows, activities, visitors and concerns. The call times out
+   after 180 s; if Gemini is unreachable, over quota, too slow or returns an unusable answer,
+   the upload fails with a readable 503 and **nothing is saved**.
+3. **Checks.** The backend keeps only the form's own rows, slots, statuses and genders, keeps
+   every value exactly as written, never fills in a blank or unreadable field, and lowers the
+   confidence (or drops the value, with a note in `extraction_issues`) when a value fails a
+   check. Each value has a confidence from 0 to 1. This is the **model's self-rated
+   confidence, not a measured accuracy**.
+4. **Suggestions.** Free-text values (activity lines, concerns and the "Others" names) may
+   carry a `suggestion`: the text with its spelling corrected and construction abbreviations
+   written out, guided by `rag_backend/resources/construction_glossary.csv` (a **draft** list
+   to be checked by the site engineers). The value as written is never replaced. Counts,
+   dates, CL No., statuses and visitor details never get suggestions.
+5. **Draft.** The original scan is stored (document type `daily_logbook`) and the logbook is
+   saved as a draft (`needs_review`).
+6. **Review.** The review page shows the scan beside the values. Values below the review
+   threshold (0.8) are highlighted and must be corrected or confirmed. Each suggestion can be
+   used or declined.
+7. **Verify.** Allowed only when no value is below the threshold. It records who verified it
+   and when, and locks the logbook: a verified logbook is never edited, replaced or deleted.
+   Suggestions that were not used are dropped from the verified values.
+
+The machine reading (`extracted_data`, suggestions included) is never changed. The reviewed
+values are stored separately (`reviewed_data`). Comparing the two measures the OCR accuracy
+and how many suggestions were accepted.
+
+### Endpoints (under `/api/v1`)
+
+| Method and path | Who | Purpose |
+|-----------------|-----|---------|
+| `GET /projects/{id}/logbooks` | anyone who can open the project | The project's logbooks by date, with status and the number of values still to review |
+| `POST /projects/{id}/logbooks` | member Site Engineer | Multipart `file`, `log_date` (YYYY-MM-DD), optional `replace_draft=true`; reads the scan and saves a draft |
+| `GET /projects/{id}/logbooks/{logbook_id}` | anyone who can open the project | Current values (`data`), machine reading (`extracted`), issues, model, review threshold |
+| `GET /projects/{id}/logbooks/{logbook_id}/file` | anyone who can open the project | The original scan, unchanged |
+| `PUT /projects/{id}/logbooks/{logbook_id}` | member Site Engineer | `{ "data": ... }` saves corrections; stays a draft |
+| `POST /projects/{id}/logbooks/{logbook_id}/verify` | member Site Engineer | `{ "data": ... }` saves the final values and verifies (409 while values need review) |
+| `DELETE /projects/{id}/logbooks/{logbook_id}` | member Site Engineer | Deletes an unverified draft and its scan |
+
+Users who cannot open the project get the same 404 as the other project routes. The
+uploader and editor roles are `LOGBOOK_UPLOADER_ROLES` and `LOGBOOK_EDITOR_ROLES` in
+`rag_backend/services/roles.py`.
+
+### Database
+
+`daily_logbooks` (migration `0008`, with `0009` making `ocr_text` optional): one row per
+project and date (unique), linked to the project and to the stored scan
+(`document_metadata`), with `extracted_data` and `reviewed_data` as JSON in the `LogbookData`
+shape of `src/lib/forms/form-data.ts`, `status` (`needs_review` or `verified`, check
+constraint), `uploaded_by`, `reviewed_by`, `verified_by` and `verified_at`. `ocr_text` holds
+the LlamaParse transcription of logbooks read before migration `0009`; it is empty since then.
+
+### Testing the logbook
+
+- **Automated:** `python -m pytest tests/test_daily_logbooks.py` (Gemini is a fake; covers
+  upload permissions per role, wrong file types, project isolation, unreadable fields, model
+  failure and timeout, draft versus verified, duplicate dates, suggestions and the original
+  value being kept) and `npm test` (`tests/frontend/daily-logbooks.test.mjs`).
+- **By hand** (uses the real Gemini API: one request per upload, and the free tier allows
+  about 20 requests a day per model): sign in as a Site Engineer who is a member of a
+  project, open the project's **Daily logbooks**, upload a scan with its date, then review,
+  correct and verify it, and open it in the official form view.
+
 ## Running the tests
 
 ```bash

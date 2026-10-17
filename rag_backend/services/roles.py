@@ -63,10 +63,12 @@ PERT_CPM = "pert_cpm"
 PROJECT_DOCUMENT_UPLOADERS: dict[str, tuple[str, ...]] = {PERT_CPM: (CONTRACTOR,)}
 
 # Daily Construction Logbook Sheet (SD-ECO-ECO-008). The project's site engineer uploads the
-# scanned sheet (OCR + LLM extraction) and reviews and verifies the extracted values, only on
+# scanned sheet (read by the LLM) and reviews and verifies the extracted values, only on
 # projects they are a member of. Everyone who can open the project may view the logbooks.
 # The scan is stored through its own endpoint, never the generic project document upload.
 DAILY_LOGBOOK = "daily_logbook"
+LOGBOOK_UPLOADER_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
+# Review, verify and delete an unverified draft.
 LOGBOOK_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 LOGBOOK_STATUSES: tuple[str, ...] = ("needs_review", "verified")
 # Every document type stored with its original file (document_metadata.document_type).

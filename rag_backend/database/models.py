@@ -360,11 +360,11 @@ class ContractorNotification(Base):
 class DailyLogbook(Base):
     """One Daily Construction Logbook Sheet (SD-ECO-ECO-008) of a project, for one date.
 
-    The site engineer uploads the handwritten scan; OCR (LlamaParse) reads it and the LLM
-    (Gemini) maps the text to the form's fields, each value with a confidence. The original
-    scan is kept unchanged (document_metadata row of type daily_logbook). extracted_data is
-    the machine reading and is never changed; reviewed_data holds the site engineer's
-    corrections. A logbook is monitoring data only once its status is "verified", and a
+    The site engineer uploads the handwritten scan; the LLM (Gemini) reads it into the form's
+    fields, each value with a confidence (logbooks uploaded before migration 0009 were first
+    transcribed by LlamaParse, kept in ocr_text). The original scan is kept unchanged
+    (document_metadata row of type daily_logbook). extracted_data is the machine reading and
+    is never changed; reviewed_data holds the site engineer's corrections. A logbook is monitoring data only once its status is "verified", and a
     verified logbook is never replaced or edited.
     """
 
@@ -386,7 +386,8 @@ class DailyLogbook(Base):
     document_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("document_metadata.file_id", ondelete="RESTRICT"), nullable=False
     )
-    ocr_text: Mapped[str] = mapped_column(Text, nullable=False)
+    # The LlamaParse transcription of logbooks read before migration 0009; None since then.
+    ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # LogbookData shape (src/lib/forms/form-data.ts): every value is {value, confidence}.
     extracted_data: Mapped[dict] = mapped_column(JSON, nullable=False)
     reviewed_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)

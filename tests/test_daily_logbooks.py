@@ -1,12 +1,13 @@
-"""Daily Construction Logbook OCR: upload, extraction checks, review, verification and access.
+"""Daily Construction Logbook OCR: upload, extraction checks, suggestions, review, verification and access.
 
-LlamaParse and Gemini are replaced by fakes, so no test calls a real API. Accounts (from
+Gemini (reading the scan) is replaced by a fake, so no test calls a real API. Accounts (from
 test_project_members): maria admin, ana manager, juan/rosa site engineers, pedro contractor,
 nobody pending.
 """
 
 import math
 import re
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -18,17 +19,19 @@ from rag_backend.api import routes
 from rag_backend.database.models import DailyLogbook, DocumentMetadata
 from rag_backend.main import app
 from rag_backend.services.document_storage import DocumentStorage
-from rag_backend.services.errors import EmptyDocumentError
 from rag_backend.services.logbook_extraction import (
     ACTIVITY_CATEGORIES,
     CONCERN_LABELS,
     EQUIPMENT_STATUSES,
     EQUIPMENT_TYPES,
     MANPOWER_ROLES,
+    MAX_SCAN_BYTES,
     REVIEW_THRESHOLD,
+    SCAN_INSTRUCTION,
     SYSTEM_PROMPT,
     VISITOR_GENDERS,
     WEATHER_CONDITIONS,
+    WEATHER_UNREAD_LABEL,
     LlmActivity,
     LlmConcern,
     LlmEquipment,
@@ -36,67 +39,62 @@ from rag_backend.services.logbook_extraction import (
     LlmLogbook,
     LlmManpower,
     LlmManpowerOther,
+    LlmText,
     LlmValue,
     LlmVisitor,
-    LlmWeatherReading,
     LlmWeatherSlot,
-    LogbookInterpreter,
-    WEATHER_PROMPT,
-    WeatherClockReader,
+    LogbookExtractionUnavailableError,
+    LogbookReader,
+    build_system_prompt,
+    load_glossary,
     validate_extraction,
     values_needing_review,
+    without_suggestions,
 )
 from rag_backend.services.project_context import MISSING_DATA
+from rag_backend.services.roles import LOGBOOK_UPLOADER_ROLES, SITE_ENGINEER
 
 from test_project_documents import assign
 from test_project_members import create_project, people  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 PNG = b"\x89PNG\r\n\x1a\n" + b"scanned logbook sheet" * 20
+PDF = b"%PDF-1.4\n% scanned logbook\n%%EOF\n"
 LOG_DATE = "2026-04-15"
-OCR_TEXT = "CL No: 0045\nDate: April 15, 2026\nMANPOWER ON SITE\nLaborer 18\nMason 4\n..."
 
 
 def v(value: str, confidence: float = 0.95) -> LlmValue:
     return LlmValue(value=value, confidence=confidence)
 
 
+def t(value: str, confidence: float = 0.95, suggestion: str = "") -> LlmText:
+    return LlmText(value=value, confidence=confidence, suggestion=suggestion)
+
+
 def sample_answer(**changes) -> LlmLogbook:
     answer = LlmLogbook(
         cl_no=v("0045"),
         date=v("April 15, 2026"),
+        clock_found=True,
         weather=[
             LlmWeatherSlot(slot="am-7", condition="fair", confidence=0.9),
             LlmWeatherSlot(slot="pm-1", condition="Rainy Shower", confidence=0.6),
         ],
         manpower=[LlmManpower(role="Laborer", count=v("18")), LlmManpower(role="Mason", count=v("4", 0.55))],
-        manpower_others=[LlmManpowerOther(name=v("Steel Man"), count=v("5"))],
+        manpower_others=[LlmManpowerOther(name=t("Steel Man"), count=v("5"))],
         equipment=[LlmEquipment(equipment="Dump Truck", status=v("✓"), units=v("2"))],
-        activities=[LlmActivity(category="Civil/ Structural Works", text=v("Pouring of footing F-1 to F-4"))],
+        activities=[LlmActivity(category="Civil/ Structural Works", text=t("Pouring of footing F-1 to F-4"))],
         visitors=[LlmVisitor(name=v("Visitor One"), position=v("Inspector"), company=v("ECO"), gender=v("Male"))],
-        concerns=[LlmConcern(label="Issues/ Risk:", text=v("Afternoon rain."))],
+        concerns=[LlmConcern(label="Issues/ Risk:", text=t("Afternoon rain."))],
     )
     return answer.model_copy(update=changes)
 
 
-class FakeOcr:
-    """Stands in for LlamaParse."""
-
-    def __init__(self, text: str = OCR_TEXT, error: Exception | None = None) -> None:
-        self.text, self.error, self.calls = text, error, []
-
-    def parse_bytes(self, content: bytes, filename: str) -> str:
-        self.calls.append(filename)
-        if self.error is not None:
-            raise self.error
-        return self.text
-
-
 class FakeModel:
-    """Stands in for ChatGoogleGenerativeAI (structured output)."""
+    """Stands in for ChatGoogleGenerativeAI (structured output on the scan)."""
 
-    def __init__(self, answer) -> None:
-        self.answer, self.calls, self.schemas = answer, [], []
+    def __init__(self, answer, delay: float = 0.0) -> None:
+        self.answer, self.delay, self.calls, self.schemas = answer, delay, [], []
 
     def with_structured_output(self, schema):
         self.schemas.append(schema)
@@ -105,6 +103,8 @@ class FakeModel:
         class Runnable:
             def invoke(self, messages):
                 model.calls.append(messages)
+                if model.delay:
+                    time.sleep(model.delay)
                 if isinstance(model.answer, Exception):
                     raise model.answer
                 return model.answer
@@ -120,35 +120,15 @@ def storage(client, tmp_path):
 
 
 @pytest.fixture
-def ocr(client):
-    fake = FakeOcr()
-    app.dependency_overrides[routes.get_parser_service] = lambda: fake
-    return fake
-
-
-@pytest.fixture
 def model(client):
     fake = FakeModel(sample_answer())
-    interpreter = LogbookInterpreter(fake, model_name="fake-gemini")
-    app.dependency_overrides[routes.get_logbook_interpreter] = lambda: interpreter
-    return fake
-
-
-def clock(*segments: tuple[str, str, float], found: bool = True) -> LlmWeatherReading:
-    return LlmWeatherReading(clock_found=found, segments=[LlmWeatherSlot(slot=s, condition=c, confidence=k) for s, c, k in segments])
-
-
-@pytest.fixture
-def vision(client):
-    """Stands in for Gemini vision reading the weather clock from the scan."""
-    fake = FakeModel(clock(("am-7", "fair", 0.9), ("pm-1", "Rainy Shower", 0.6)))
-    reader = WeatherClockReader(fake)
-    app.dependency_overrides[routes.get_weather_clock_reader] = lambda: reader
+    reader = LogbookReader(fake, model_name="fake-gemini")
+    app.dependency_overrides[routes.get_logbook_reader] = lambda: reader
     return fake
 
 
 @pytest.fixture
-async def project_id(client, people, storage, ocr, model, vision):  # noqa: F811
+async def project_id(client, people, storage, model):  # noqa: F811
     """A project with juan (site engineer) and pedro (contractor) as members; rosa is not a member."""
     project = await create_project(client, people["headers"]["maria"], "PRJ-LOG")
     await assign(client, people, project, "juan")
@@ -179,11 +159,11 @@ def stored_files(storage: DocumentStorage) -> list[Path]:
 
 
 def confirmed(data: dict) -> dict:
-    """The data with every value confirmed by the reviewer (confidence 1)."""
+    """The data with every value confirmed as read by the reviewer (confidence 1, suggestions declined)."""
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
-            if set(node) == {"value", "confidence"}:
+            if {"value", "confidence"} <= set(node) <= {"value", "confidence", "suggestion"}:
                 return {"value": node["value"], "confidence": 1}
             return {key: walk(value) for key, value in node.items()}
         if isinstance(node, list):
@@ -198,7 +178,7 @@ def confirmed(data: dict) -> dict:
 # --- Upload -------------------------------------------------------------------------------------
 
 
-async def test_site_engineer_member_uploads_and_values_are_extracted(client, people, project_id, storage, ocr, model, session_factory) -> None:  # noqa: F811
+async def test_site_engineer_member_uploads_and_values_are_extracted(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811
     response = await upload(client, people["headers"]["juan"], project_id)
 
     assert response.status_code == 201, response.text
@@ -208,7 +188,7 @@ async def test_site_engineer_member_uploads_and_values_are_extracted(client, peo
     assert body["cl_no"] == "0045"
     assert body["uploaded_by"] == "juan"
     assert body["extraction_model"] == "fake-gemini"
-    assert body["ocr_text"] == OCR_TEXT
+    assert body["ocr_text"] is None  # no separate OCR transcription any more
     assert body["review_threshold"] == REVIEW_THRESHOLD
     data = body["data"]
     assert data == body["extracted"]
@@ -223,11 +203,10 @@ async def test_site_engineer_member_uploads_and_values_are_extracted(client, peo
     assert data["concerns"] == {"Issues/ Risk:": {"value": "Afternoon rain.", "confidence": 0.95}}
     assert body["values_to_review"] == 2  # weather pm-1 and Mason
 
-    # OCR read the uploaded scan; the model received only the OCR text with the form rules.
-    assert ocr.calls == ["logbook.png"]
+    # One model call, which received the scan itself with the form rules.
     (messages,) = model.calls
     assert messages[0].content == SYSTEM_PROMPT
-    assert OCR_TEXT in messages[1].content
+    assert messages[1].content == [{"type": "text", "text": SCAN_INSTRUCTION}, {"type": "media", "mime_type": "image/png", "data": PNG}]
     assert model.schemas == [LlmLogbook]
 
     # The original scan is stored unchanged with its document row (type daily_logbook).
@@ -240,20 +219,24 @@ async def test_site_engineer_member_uploads_and_values_are_extracted(client, peo
     assert body["file"] == {"file_id": str(document.file_id), "filename": "logbook.png", "content_type": "image/png", "size_bytes": len(PNG)}
 
 
+def test_only_site_engineers_are_logbook_uploaders() -> None:
+    assert LOGBOOK_UPLOADER_ROLES == (SITE_ENGINEER,)
+
+
 @pytest.mark.parametrize("username", ["maria", "ana", "pedro", "nobody"])
-async def test_only_site_engineers_may_upload(client, people, project_id, storage, ocr, session_factory, username) -> None:  # noqa: F811
+async def test_only_site_engineers_may_upload(client, people, project_id, storage, model, session_factory, username) -> None:  # noqa: F811
     response = await upload(client, people["headers"][username], project_id)
     assert response.status_code == 403
-    assert ocr.calls == []
+    assert model.calls == []
     assert await counts(session_factory) == (0, 0)
     assert stored_files(storage) == []
 
 
-async def test_site_engineer_who_is_not_a_member_cannot_upload(client, people, project_id, storage, ocr, session_factory) -> None:  # noqa: F811
+async def test_site_engineer_who_is_not_a_member_cannot_upload(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811
     response = await upload(client, people["headers"]["rosa"], project_id)
     assert response.status_code == 404
     assert response.json()["detail"] == "Project not found."
-    assert ocr.calls == []
+    assert model.calls == []
     assert await counts(session_factory) == (0, 0)
 
 
@@ -263,15 +246,39 @@ async def test_upload_requires_sign_in(client, project_id) -> None:
 
 @pytest.mark.parametrize(
     ("changes", "status"),
-    [({"log_date": "15/04/2026"}, 422), ({"log_date": ""}, 422), ({"filename": "logbook.docx"}, 400), ({"content": b"not a png"}, 400)],
-    ids=["bad-date", "no-date", "word-file", "content-mismatch"],
+    [
+        ({"log_date": "15/04/2026"}, 422),
+        ({"log_date": ""}, 422),
+        ({"filename": "logbook.docx"}, 400),
+        ({"filename": "logbook.txt", "content": b"plain text"}, 400),
+        ({"content": b"not a png"}, 400),
+        ({"content": PNG + b"x" * MAX_SCAN_BYTES}, 413),
+    ],
+    ids=["bad-date", "no-date", "word-file", "text-file", "content-mismatch", "too-large-for-the-model"],
 )
-async def test_upload_input_is_checked_before_ocr(client, people, project_id, storage, ocr, session_factory, changes, status) -> None:  # noqa: F811
+async def test_upload_input_is_checked_before_the_model(client, people, project_id, storage, model, session_factory, changes, status) -> None:  # noqa: F811
     response = await upload(client, people["headers"]["juan"], project_id, **changes)
     assert response.status_code == status, response.text
-    assert ocr.calls == []
+    assert model.calls == []
     assert await counts(session_factory) == (0, 0)
     assert stored_files(storage) == []
+
+
+async def test_a_pdf_scan_is_sent_as_a_pdf(client, people, project_id, storage, model) -> None:  # noqa: F811
+    response = await upload(client, people["headers"]["juan"], project_id, filename="logbook.pdf", content=PDF)
+    assert response.status_code == 201, response.text
+    assert model.calls[0][1].content[1] == {"type": "media", "mime_type": "application/pdf", "data": PDF}
+    assert response.json()["file"]["content_type"] == "application/pdf"
+
+
+async def test_an_unreadable_field_stays_empty_and_is_flagged(client, people, project_id, storage, model) -> None:  # noqa: F811
+    model.answer = sample_answer(cl_no=v("", 0.1), manpower=[LlmManpower(role="Laborer", count=v("", 0.2)), LlmManpower(role="Mason", count=v("4"))])
+    body = (await upload(client, people["headers"]["juan"], project_id)).json()
+    assert body["data"]["clNo"] == {"value": "", "confidence": 0.1}  # not guessed
+    assert body["data"]["manpower"] == {"Mason": {"value": "4", "confidence": 0.95}}  # the unread count is left out
+    assert body["cl_no"] is None
+    detail = await client.post(url(project_id, body["id"], "verify"), headers=people["headers"]["juan"], json={"data": body["data"]})
+    assert detail.status_code == 409 and "CL No." in detail.json()["detail"]
 
 
 # --- Viewing ----------------------------------------------------------------------------------
@@ -314,12 +321,12 @@ async def test_logbook_scans_stay_out_of_the_document_workspace(client, people, 
 # --- Duplicate dates ---------------------------------------------------------------------------
 
 
-async def test_a_second_upload_for_the_same_date_is_refused_without_ocr(client, people, project_id, storage, ocr, session_factory) -> None:  # noqa: F811
+async def test_a_second_upload_for_the_same_date_is_refused_without_the_model(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811
     await upload(client, people["headers"]["juan"], project_id)
     response = await upload(client, people["headers"]["juan"], project_id)
     assert response.status_code == 409
     assert "unverified logbook already exists" in response.json()["detail"]
-    assert len(ocr.calls) == 1
+    assert len(model.calls) == 1
     assert await counts(session_factory) == (1, 1)
     # Another date is a separate logbook.
     other = await upload(client, people["headers"]["juan"], project_id, log_date="2026-04-16")
@@ -339,7 +346,7 @@ async def test_an_unverified_draft_is_replaced_only_on_request(client, people, p
     assert (await client.get(url(project_id, first["id"]), headers=people["headers"]["juan"])).status_code == 404
 
 
-async def test_a_verified_logbook_is_never_replaced(client, people, project_id, storage, ocr, session_factory) -> None:  # noqa: F811
+async def test_a_verified_logbook_is_never_replaced(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811
     logbook = (await upload(client, people["headers"]["juan"], project_id)).json()
     verified = await client.post(url(project_id, logbook["id"], "verify"), headers=people["headers"]["juan"], json={"data": confirmed(logbook["data"])})
     assert verified.status_code == 200, verified.text
@@ -347,7 +354,7 @@ async def test_a_verified_logbook_is_never_replaced(client, people, project_id, 
     response = await upload(client, people["headers"]["juan"], project_id, replace=True)
     assert response.status_code == 409
     assert "verified logbook already exists" in response.json()["detail"]
-    assert len(ocr.calls) == 1
+    assert len(model.calls) == 1
     assert await counts(session_factory) == (1, 1)
     assert (await client.get(url(project_id, logbook["id"]), headers=people["headers"]["juan"])).json()["status"] == "verified"
 
@@ -386,6 +393,7 @@ async def test_review_and_verify_flow(client, people, project_id, storage) -> No
     assert body["verified_by"] == "juan" and body["verified_at"]
     assert body["values_to_review"] == 0
     assert body["cl_no"] == "0045-A"
+    assert body["extracted"]["clNo"] == {"value": "0045", "confidence": 0.95}  # the original reading is still there
 
     # A verified logbook is locked.
     assert (await client.put(url(project_id, logbook["id"]), headers=juan, json={"data": final})).status_code == 409
@@ -424,8 +432,12 @@ async def test_site_engineer_who_is_not_a_member_cannot_verify(client, people, p
         (lambda d: d.update({"signature": {"value": "x", "confidence": 1}}), "Unknown logbook fields"),
         (lambda d: d.update({"date": {"value": "April 20, 2026", "confidence": 1}}), "not the log date"),
         (lambda d: d["concerns"].update({"Issues/ Risk:": {"value": "x", "confidence": 2}}), "confidence must be a number from 0 to 1"),
+        (lambda d: d["manpower"].update({"Laborer": {"value": "18", "confidence": 1, "suggestion": "20"}}), "expected a value and a confidence"),
+        (lambda d: d["visitors"][0].update({"name": {"value": "Visitor One", "confidence": 1, "suggestion": "V. One"}}), "expected a value and a confidence"),
+        (lambda d: d["concerns"].update({"Issues/ Risk:": {"value": "x", "confidence": 1, "suggestion": 5}}), "suggestion must be text"),
     ],
-    ids=["unknown-role", "bad-count", "unknown-equipment", "bad-status", "bad-slot", "bad-condition", "unknown-category", "bad-gender", "unknown-field", "other-date", "bad-confidence"],
+    ids=["unknown-role", "bad-count", "unknown-equipment", "bad-status", "bad-slot", "bad-condition", "unknown-category", "bad-gender",
+         "unknown-field", "other-date", "bad-confidence", "suggestion-on-a-count", "suggestion-on-a-name", "suggestion-not-text"],
 )
 async def test_reviewed_values_are_checked_strictly(client, people, project_id, storage, change, message) -> None:  # noqa: F811
     juan = people["headers"]["juan"]
@@ -451,25 +463,29 @@ async def test_site_engineer_deletes_an_unverified_draft(client, people, project
 
 
 @pytest.mark.parametrize(
-    ("ocr_error", "model_answer", "status", "message"),
-    [
-        (RuntimeError("LlamaParse quota exceeded"), None, 503, "OCR service is unavailable"),
-        (EmptyDocumentError("no text"), None, 422, "No text could be read"),
-        (None, RuntimeError("Gemini 429"), 503, "AI extraction service is unavailable"),
-        (None, "not a logbook", 503, "AI extraction service is unavailable"),
-    ],
-    ids=["ocr-down", "ocr-empty", "llm-down", "llm-bad-answer"],
+    "model_answer",
+    [RuntimeError("Gemini 429 quota exceeded"), ConnectionError("Gemini unreachable"), "not a logbook", {"weather": "sunny"}],
+    ids=["llm-quota", "llm-unreachable", "llm-bad-answer", "llm-answer-not-the-schema"],
 )
-async def test_nothing_is_saved_when_ocr_or_the_model_fails(client, people, project_id, storage, ocr, model, session_factory, ocr_error, model_answer, status, message) -> None:  # noqa: F811
-    ocr.error = ocr_error
-    if model_answer is not None:
-        model.answer = model_answer
+async def test_nothing_is_saved_when_the_model_fails(client, people, project_id, storage, model, session_factory, model_answer) -> None:  # noqa: F811
+    model.answer = model_answer
     response = await upload(client, people["headers"]["juan"], project_id)
-    assert response.status_code == status, response.text
-    assert message in response.json()["detail"]
-    assert "Gemini" not in response.text and "LlamaParse" not in response.text  # no internal error text
+    assert response.status_code == 503, response.text
+    assert "AI extraction service is unavailable" in response.json()["detail"]
+    assert "Gemini" not in response.text  # no internal error text
     assert await counts(session_factory) == (0, 0)
     assert stored_files(storage) == []
+
+
+async def test_a_model_that_does_not_answer_in_time_is_cut_off(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+    slow = FakeModel(sample_answer(), delay=0.5)
+    reader = LogbookReader(slow, model_name="fake-gemini", timeout_seconds=0.05)
+    app.dependency_overrides[routes.get_logbook_reader] = lambda: reader
+    response = await upload(client, people["headers"]["juan"], project_id)
+    # The slow model would have returned a valid answer: the 503 comes from the timeout.
+    assert response.status_code == 503
+    assert "AI extraction service is unavailable" in response.json()["detail"]
+    assert await counts(session_factory) == (0, 0)
 
 
 async def test_a_failed_replacement_keeps_the_existing_draft(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811
@@ -480,6 +496,15 @@ async def test_a_failed_replacement_keeps_the_existing_draft(client, people, pro
     assert await counts(session_factory) == (1, 1)
     assert (await client.get(url(project_id, first["id"]), headers=people["headers"]["juan"])).status_code == 200
     assert len(stored_files(storage)) == 1
+
+
+async def test_the_reader_refuses_other_files_and_oversized_scans() -> None:
+    reader = LogbookReader(FakeModel(sample_answer()), model_name="fake-gemini")
+    with pytest.raises(LogbookExtractionUnavailableError):
+        await reader.read(b"x", "docx")
+    with pytest.raises(LogbookExtractionUnavailableError):
+        await reader.read(b"x" * (MAX_SCAN_BYTES + 1), "png")
+    assert (await reader.read(PNG, "PNG")).clock_found is True
 
 
 # --- Extraction checks (no API) ---------------------------------------------------------------------
@@ -495,8 +520,8 @@ def test_unknown_fields_are_dropped_with_a_note() -> None:
         ],
         manpower=[LlmManpower(role="Welder", count=v("2")), LlmManpower(role="laborer", count=v("12"))],
         equipment=[LlmEquipment(equipment="Crane Truck", status=v("✓"), units=v("1"))],
-        activities=[LlmActivity(category="Landscaping", text=v("Planting")), LlmActivity(category="electrical works", text=v("Conduits"))],
-        concerns=[LlmConcern(label="Safety:", text=v("Helmets"))],
+        activities=[LlmActivity(category="Landscaping", text=t("Planting")), LlmActivity(category="electrical works", text=t("Conduits"))],
+        concerns=[LlmConcern(label="Safety:", text=t("Helmets"))],
     )
     data, issues = validate_extraction(answer, log_date=date(2026, 4, 15))
     assert data["weather"] == {"am-9": "heavy_rain"}
@@ -513,7 +538,7 @@ def test_bad_numbers_are_kept_as_read_but_flagged() -> None:
     answer = sample_answer(
         manpower=[LlmManpower(role="Laborer", count=v("18 pax")), LlmManpower(role="Mason", count=v("five")), LlmManpower(role="Carpenter", count=v("-2"))],
         equipment=[LlmEquipment(equipment="Backhoe", status=v(""), units=v("1.5")), LlmEquipment(equipment="Dump Truck", status=v("broken"), units=v("2"))],
-        manpower_others=[LlmManpowerOther(name=v(""), count=v("3"))],
+        manpower_others=[LlmManpowerOther(name=t(""), count=v("3"))],
     )
     data, issues = validate_extraction(answer, log_date=date(2026, 4, 15))
     assert data["manpower"]["Laborer"] == {"value": "18 pax", "confidence": 0.3}
@@ -532,11 +557,12 @@ def test_missing_values_stay_empty() -> None:
     assert data == {
         "clNo": {"value": "", "confidence": 0.0}, "date": {"value": "", "confidence": 0.0}, "weather": {}, "weatherConfidence": {},
         "manpower": {}, "manpowerOthers": [], "equipment": {}, "equipmentOthers": [], "activities": {}, "visitors": [], "concerns": {},
+        "weatherUnread": True,  # the model did not say it saw the clock
     }
-    assert issues == []
-    assert values_needing_review(data) == ["CL No.", "Date"]  # the reviewer confirms even blank header fields
+    assert issues == ["Weather: the clock was not found on the scan; left empty for review."]
+    assert values_needing_review(data) == ["CL No.", "Date", WEATHER_UNREAD_LABEL]  # the reviewer confirms even blank header fields
     # Blank values the model returned are dropped too, never filled in.
-    answer = sample_answer(manpower=[LlmManpower(role="Laborer", count=v(""))], activities=[LlmActivity(category="Electrical Works", text=v("  "))],
+    answer = sample_answer(manpower=[LlmManpower(role="Laborer", count=v(""))], activities=[LlmActivity(category="Electrical Works", text=t("  "))],
                            equipment=[LlmEquipment(equipment="Backhoe", status=v(""), units=v(""))], visitors=[LlmVisitor(name=v(""), position=v(""), company=v(""), gender=v(""))])
     data, _ = validate_extraction(answer, log_date=date(2026, 4, 15))
     assert data["manpower"] == {} and data["activities"] == {} and data["equipment"] == {} and data["visitors"] == []
@@ -562,9 +588,9 @@ def test_dates_and_confidences_are_checked() -> None:
 
 def test_rows_beyond_the_printed_form_are_dropped() -> None:
     answer = sample_answer(
-        activities=[LlmActivity(category="Accessibility Features", text=v(f"Ramp {n}")) for n in range(7)],
-        manpower_others=[LlmManpowerOther(name=v(f"Role {n}"), count=v("1")) for n in range(3)],
-        equipment_others=[LlmEquipmentOther(name=v(f"Tool {n}"), status=v("x"), units=v("1")) for n in range(5)],
+        activities=[LlmActivity(category="Accessibility Features", text=t(f"Ramp {n}")) for n in range(7)],
+        manpower_others=[LlmManpowerOther(name=t(f"Role {n}"), count=v("1")) for n in range(3)],
+        equipment_others=[LlmEquipmentOther(name=t(f"Tool {n}"), status=v("x"), units=v("1")) for n in range(5)],
     )
     data, issues = validate_extraction(answer, log_date=date(2026, 4, 15))
     assert len(data["activities"]["Accessibility Features"]) == 5
@@ -602,60 +628,43 @@ def test_missing_data_says_logbooks_are_stored_but_not_used_by_recommendations()
     assert "not used by the recommendations yet" in item.reason
 
 
-# --- Weather clock (vision) ---------------------------------------------------------------------------
-
-PDF = b"%PDF-1.4\n% scanned logbook\n%%EOF\n"
+# --- Weather clock (read in the same call) -------------------------------------------------------------
 
 
-async def test_the_weather_clock_is_read_from_the_scan_image(client, people, project_id, storage, vision, model) -> None:  # noqa: F811
-    model.answer = sample_answer(weather=[LlmWeatherSlot(slot="am-1", condition="heavy_rain", confidence=0.99)])  # text guesses are ignored
-    vision.answer = clock(("am-8", "fair", 0.95), ("pm-0", "green", 0.9), ("pm-3", "blue", 0.85))
+async def test_the_weather_clock_is_read_from_the_scan(client, people, project_id, storage, model) -> None:  # noqa: F811
+    model.answer = sample_answer(weather=[LlmWeatherSlot(slot="am-8", condition="fair", confidence=0.95), LlmWeatherSlot(slot="pm-0", condition="green", confidence=0.9),
+                                          LlmWeatherSlot(slot="pm-3", condition="blue", confidence=0.85)])
     body = (await upload(client, people["headers"]["juan"], project_id)).json()
     assert body["data"]["weather"] == {"am-8": "fair", "pm-0": "cloudy", "pm-3": "rainy_shower"}
     assert body["data"]["weatherConfidence"] == {"am-8": 0.95, "pm-0": 0.9, "pm-3": 0.85}
     assert "weatherUnread" not in body["data"]
 
-    # The model saw the scan itself, with the clock-only question.
-    (messages,) = vision.calls
-    text, media = messages[0].content
-    assert text == {"type": "text", "text": WEATHER_PROMPT}
-    assert media == {"type": "media", "mime_type": "image/png", "data": PNG}
-    assert vision.schemas == [LlmWeatherReading]
 
-
-async def test_a_pdf_scan_is_sent_as_a_pdf(client, people, project_id, storage, vision) -> None:  # noqa: F811
-    response = await upload(client, people["headers"]["juan"], project_id, filename="logbook.pdf", content=PDF)
-    assert response.status_code == 201, response.text
-    assert vision.calls[0][0].content[1] == {"type": "media", "mime_type": "application/pdf", "data": PDF}
-
-
-async def test_unknown_slots_and_colours_from_the_clock_are_dropped(client, people, project_id, storage, vision) -> None:  # noqa: F811
-    vision.answer = clock(("am-12", "fair", 0.9), ("pm-2", "purple", 0.9), ("noon", "red", 0.9), ("am-3", "red", 0.88))
+async def test_unknown_slots_and_colours_from_the_clock_are_dropped(client, people, project_id, storage, model) -> None:  # noqa: F811
+    model.answer = sample_answer(weather=[LlmWeatherSlot(slot=s, condition=c, confidence=k) for s, c, k in
+                                          (("am-12", "fair", 0.9), ("pm-2", "purple", 0.9), ("noon", "red", 0.9), ("am-3", "red", 0.88))])
     body = (await upload(client, people["headers"]["juan"], project_id)).json()
     assert body["data"]["weather"] == {"am-3": "heavy_rain"}
     issues = " ".join(body["extraction_issues"])
     assert "'am-12' is not an hour slot" in issues and "'purple' is not a legend condition" in issues and "'noon' is not an hour slot" in issues
 
 
-async def test_uncoloured_clock_stays_empty_without_a_flag(client, people, project_id, storage, vision) -> None:  # noqa: F811
-    vision.answer = clock()
+async def test_uncoloured_clock_stays_empty_without_a_flag(client, people, project_id, storage, model) -> None:  # noqa: F811
+    model.answer = sample_answer(weather=[])
     body = (await upload(client, people["headers"]["juan"], project_id)).json()
     assert body["data"]["weather"] == {} and body["data"]["weatherConfidence"] == {}
     assert "weatherUnread" not in body["data"]
 
 
-@pytest.mark.parametrize(
-    "failure", [RuntimeError("Gemini vision 500"), "not a reading", clock(("am-1", "fair", 0.9), found=False)], ids=["error", "bad-answer", "clock-not-found"]
-)
-async def test_a_failed_clock_reading_keeps_the_logbook_with_weather_flagged(client, people, project_id, storage, vision, session_factory, failure) -> None:  # noqa: F811
+async def test_a_clock_not_found_keeps_the_logbook_with_weather_flagged(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811
     juan = people["headers"]["juan"]
-    vision.answer = failure
+    model.answer = sample_answer(clock_found=False, weather=[LlmWeatherSlot(slot="am-1", condition="fair", confidence=0.9)])
     response = await upload(client, juan, project_id)
 
     assert response.status_code == 201, response.text
     body = response.json()
-    assert body["data"]["weather"] == {} and body["data"]["weatherUnread"] is True
-    assert any(issue.startswith("Weather: the clock") for issue in body["extraction_issues"])
+    assert body["data"]["weather"] == {} and body["data"]["weatherUnread"] is True  # segments of an unseen clock are ignored
+    assert "Weather: the clock was not found on the scan; left empty for review." in body["extraction_issues"]
     assert body["data"]["manpower"]["Laborer"] == {"value": "18", "confidence": 0.95}  # the rest is saved
     assert await counts(session_factory) == (1, 1)
 
@@ -663,7 +672,7 @@ async def test_a_failed_clock_reading_keeps_the_logbook_with_weather_flagged(cli
     data = confirmed(body["data"])
     refused = await client.post(url(project_id, body["id"], "verify"), headers=juan, json={"data": data})
     assert refused.status_code == 409
-    assert "Weather (the clock could not be read automatically)" in refused.json()["detail"]
+    assert WEATHER_UNREAD_LABEL in refused.json()["detail"]
     data["weatherUnread"] = False
     data["weather"], data["weatherConfidence"] = {"am-7": "cloudy"}, {"am-7": 1}
     verified = await client.post(url(project_id, body["id"], "verify"), headers=juan, json={"data": data})
@@ -679,12 +688,93 @@ async def test_weather_unread_must_be_a_boolean(client, people, project_id, stor
     assert response.status_code == 422
 
 
-async def test_the_clock_reader_refuses_other_files_and_oversized_scans() -> None:
-    from rag_backend.services.logbook_extraction import LogbookExtractionUnavailableError, MAX_VISION_BYTES
+# --- Suggested corrections (spelling and construction abbreviations) ---------------------------------
 
-    reader = WeatherClockReader(FakeModel(clock()))
-    with pytest.raises(LogbookExtractionUnavailableError):
-        await reader.read(b"x", "docx")
-    with pytest.raises(LogbookExtractionUnavailableError):
-        await reader.read(b"x" * (MAX_VISION_BYTES + 1), "png")
-    assert (await reader.read(PNG, "PNG")).clock_found is True
+
+def test_suggestions_are_kept_beside_the_value_only_on_free_text() -> None:
+    answer = sample_answer(
+        manpower_others=[LlmManpowerOther(name=t("Steelman", suggestion="Steel Man"), count=v("5"))],
+        equipment_others=[LlmEquipmentOther(name=t("Grss Cutter", 0.7, suggestion="Grass Cutter"), status=v("✓"), units=v("1"))],
+        activities=[
+            LlmActivity(category="Civil/ Structural Works", text=t("Pourng of conc. ftg.", 0.9, suggestion="Pouring of concrete footing")),
+            LlmActivity(category="Civil/ Structural Works", text=t("Installation of RSB", suggestion="Installation of RSB")),  # same: no suggestion
+            LlmActivity(category="Electrical Works", text=t("", 0.2, suggestion="Conduit installation")),  # nothing read: no suggestion
+        ],
+        concerns=[LlmConcern(label="Issues/ Risk:", text=t("Afternoon rain", suggestion="  "))],
+    )
+    data, _ = validate_extraction(answer, log_date=date(2026, 4, 15))
+    assert data["manpowerOthers"][0]["name"] == {"value": "Steelman", "confidence": 0.95, "suggestion": "Steel Man"}
+    assert data["equipmentOthers"][0]["name"] == {"value": "Grss Cutter", "confidence": 0.7, "suggestion": "Grass Cutter"}
+    assert data["activities"] == {"Civil/ Structural Works": [
+        {"value": "Pourng of conc. ftg.", "confidence": 0.9, "suggestion": "Pouring of concrete footing"},  # value kept exactly as written
+        {"value": "Installation of RSB", "confidence": 0.95},
+    ]}
+    assert data["concerns"] == {"Issues/ Risk:": {"value": "Afternoon rain", "confidence": 0.95}}
+    # A suggestion never counts as a confirmation: confidence still decides what must be reviewed.
+    assert "Equipment others row 1 (name)" in values_needing_review(data)
+    # Counts, dates, CL No., statuses and visitors cannot carry a suggestion at all.
+    for schema in (LlmValue, LlmWeatherSlot, LlmManpower, LlmEquipment, LlmVisitor):
+        assert "suggestion" not in schema.model_fields
+        assert all(field.annotation is not LlmText for field in schema.model_fields.values())
+
+
+def test_concerns_read_in_parts_join_their_suggestions() -> None:
+    answer = sample_answer(concerns=[
+        LlmConcern(label="Issues/ Risk:", text=t("Lack of", suggestion="")),
+        LlmConcern(label="Issues/ Risk:", text=t("CHB supply", suggestion="Concrete Hollow Block supply")),
+    ])
+    data, _ = validate_extraction(answer, log_date=date(2026, 4, 15))
+    assert data["concerns"]["Issues/ Risk:"] == {"value": "Lack of CHB supply", "confidence": 0.3, "suggestion": "Lack of Concrete Hollow Block supply"}
+
+
+async def test_a_suggestion_is_accepted_or_dropped_by_the_site_engineer(client, people, project_id, storage, model) -> None:  # noqa: F811
+    juan = people["headers"]["juan"]
+    model.answer = sample_answer(activities=[
+        LlmActivity(category="Civil/ Structural Works", text=t("Pourng of conc. ftg.", suggestion="Pouring of concrete footing")),
+        LlmActivity(category="Civil/ Structural Works", text=t("Instl of CHB", suggestion="Installation of Concrete Hollow Block")),
+    ])
+    logbook = (await upload(client, juan, project_id)).json()
+    lines = logbook["data"]["activities"]["Civil/ Structural Works"]
+    assert lines[0]["suggestion"] == "Pouring of concrete footing"
+
+    # A saved draft keeps a suggestion that has not been decided yet.
+    saved = await client.put(url(project_id, logbook["id"]), headers=juan, json={"data": logbook["data"]})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["data"]["activities"]["Civil/ Structural Works"][1]["suggestion"] == "Installation of Concrete Hollow Block"
+
+    # The first suggestion is accepted; the second is left undecided and is dropped at verification.
+    data = confirmed(saved.json()["data"])
+    data["activities"]["Civil/ Structural Works"] = [
+        {"value": "Pouring of concrete footing", "confidence": 1},
+        {"value": "Instl of CHB", "confidence": 1, "suggestion": "Installation of Concrete Hollow Block"},
+    ]
+    verified = await client.post(url(project_id, logbook["id"], "verify"), headers=juan, json={"data": data})
+    assert verified.status_code == 200, verified.text
+    body = verified.json()
+    assert body["data"]["activities"]["Civil/ Structural Works"] == [
+        {"value": "Pouring of concrete footing", "confidence": 1.0},
+        {"value": "Instl of CHB", "confidence": 1.0},
+    ]
+    assert "suggestion" not in str(body["data"])
+    # The machine reading keeps the value as written with its suggestion (for measuring accuracy).
+    assert body["extracted"]["activities"]["Civil/ Structural Works"][0] == {"value": "Pourng of conc. ftg.", "confidence": 0.95, "suggestion": "Pouring of concrete footing"}
+
+
+def test_without_suggestions_removes_only_suggestions() -> None:
+    data = {"activities": {"Electrical Works": [{"value": "a", "confidence": 1, "suggestion": "b"}]}, "weather": {"am-7": "fair"}, "manpowerOthers": []}
+    assert without_suggestions(data) == {"activities": {"Electrical Works": [{"value": "a", "confidence": 1}]}, "weather": {"am-7": "fair"}, "manpowerOthers": []}
+
+
+def test_the_glossary_is_loaded_into_the_prompt(tmp_path) -> None:
+    glossary = load_glossary()
+    assert ("RSB", "Reinforcing Steel Bar") in glossary and ("CHB", "Concrete Hollow Block") in glossary
+    assert ("MEPF", "Mechanical, Electrical, Plumbing and Fire Protection") in glossary  # quoted commas
+    assert all(term.lower() != "term" for term, _ in glossary)  # the header row is not an entry
+    assert "- RSB: Reinforcing Steel Bar" in SYSTEM_PROMPT
+    assert "The value always stays exactly as written" in SYSTEM_PROMPT
+
+    sample = tmp_path / "glossary.csv"
+    sample.write_text("# comment\nterm,meaning\nconc.,Concrete\n\nbad row\n,empty term\n", encoding="utf-8")
+    assert load_glossary(sample) == [("conc.", "Concrete")]
+    assert load_glossary(tmp_path / "missing.csv") == []
+    assert "(no glossary available)" in build_system_prompt([])

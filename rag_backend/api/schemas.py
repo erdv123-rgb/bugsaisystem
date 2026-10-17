@@ -645,7 +645,8 @@ class DailyLogbookResponse(DailyLogbookSummaryResponse):
 
     data: dict
     extracted: dict
-    ocr_text: str
+    # Only for logbooks read before the scan was sent to the model directly (migration 0009).
+    ocr_text: str | None
     extraction_issues: list[str]
     extraction_model: str
     reviewed_by: str | None

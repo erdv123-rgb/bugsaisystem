@@ -1,0 +1,55 @@
+# Construction terms and abbreviations used to SUGGEST corrections for handwritten logbook text.
+# DRAFT: to be checked by the site engineers before it is relied on. One entry per line:
+# term,meaning. Lines starting with # are ignored. Suggestions never replace what was written:
+# the value as read is always kept, and the site engineer accepts or edits each suggestion.
+term,meaning
+RSB,Reinforcing Steel Bar
+CHB,Concrete Hollow Block
+RC,Reinforced Concrete
+RCP,Reinforced Concrete Pipe
+RCCP,Reinforced Concrete Culvert Pipe
+PCCP,Portland Cement Concrete Pavement
+G.I.,Galvanized Iron
+PVC,Polyvinyl Chloride
+conc.,Concrete
+fdn.,Foundation
+ftg.,Footing
+col.,Column
+bm.,Beam
+reinf.,Reinforcement
+formwks.,Formworks
+scaff.,Scaffolding
+excav.,Excavation
+plast.,Plastering
+pntg.,Painting
+inst.,Installation
+const.,Construction
+struct.,Structural
+arch.,Architectural
+elec.,Electrical
+plumb.,Plumbing
+mech.,Mechanical
+bldg.,Building
+temp.,Temporary
+mat'l,Material
+equip.,Equipment
+qty.,Quantity
+pcs.,Pieces
+w/,with
+w/o,without
+cu.m.,Cubic meter
+sq.m.,Square meter
+l.m.,Linear meter
+kg.,Kilogram
+mm,Millimeter
+NGL,Natural Ground Line
+FGL,Finished Grade Line
+FFL,Finished Floor Line
+EL.,Elevation
+GF,Ground Floor
+2F,Second Floor
+CR,Comfort Room
+ACU,Air Conditioning Unit
+FDAS,Fire Detection and Alarm System
+MEPF,"Mechanical, Electrical, Plumbing and Fire Protection"
+DPWH,Department of Public Works and Highways

@@ -1,11 +1,18 @@
-"""Daily Construction Logbook Sheet (SD-ECO-ECO-008, Rev. 00): OCR text -> the form's fields.
+"""Daily Construction Logbook Sheet (SD-ECO-ECO-008, Rev. 00): scanned sheet -> the form's fields.
 
-LlamaParse transcribes the scanned sheet (parser_service.py, "transcribe exactly"). Gemini,
-through LangChain structured output, then places the transcribed values into the official
-fields only. The model's answer is never trusted as is: validate_extraction() keeps only the
-form's own roles, equipment, categories, hour slots and statuses, keeps every value exactly as
-read, and lowers the confidence (or drops the value, with a note) when a value fails a check.
-Nothing is guessed: a field that was not read stays empty.
+Gemini reads the scan itself (an image as it is, a PDF as a PDF) in one LangChain structured
+output call and places the handwritten values into the official fields only, the weather clock
+included. Reading the image keeps what a text transcription loses: the coloured clock, the
+✓/x/N/A equipment marks, the ticked gender column and the row a number is written on. The
+model's answer is never trusted as is: validate_extraction() keeps only the form's own roles,
+equipment, categories, hour slots and statuses, keeps every value exactly as read, and lowers
+the confidence (or drops the value, with a note) when a value fails a check. Nothing is
+guessed: a field that was not read stays empty.
+
+Free-text values (activity lines, concerns and the "Others" names) may also carry a suggestion:
+the same text with the spelling corrected and construction abbreviations written out, using
+resources/construction_glossary.csv. The value as read is never replaced by it; the site
+engineer accepts or edits each suggestion on the review page.
 
 The field lists below must match src/lib/forms/definitions.ts (checked by a test), and the
 result has the LogbookData shape of src/lib/forms/form-data.ts so the official form view
@@ -13,13 +20,18 @@ result has the LogbookData shape of src/lib/forms/form-data.ts so the official f
 """
 
 import asyncio
+import csv
+import logging
 import math
 import re
 from datetime import date, datetime
+from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 # --- The official form (same order as the printed sheet) -------------------------------------
 
@@ -62,10 +74,12 @@ MAX_EQUIPMENT_OTHERS = 4  # "Others (Specify):" and the three blank rows below i
 MAX_VISITORS = 15
 
 # Same as REVIEW_THRESHOLD in src/lib/forms/extracted.ts: below it a value must be reviewed.
+# The confidences it is compared with are the model's self-rated confidence, NOT a measured
+# accuracy. The real accuracy is measured separately, by comparing the extracted values with
+# the values the site engineer verified against the scan.
 REVIEW_THRESHOLD = 0.8
 # Confidence given to a value that failed a check (kept as read, but must be reviewed).
 FLAGGED_CONFIDENCE = 0.3
-MAX_OCR_CHARACTERS = 60_000
 MAX_TEXT = 500
 MAX_LONG_TEXT = 2000
 MAX_COUNT = 9999
@@ -74,8 +88,19 @@ MAX_COUNT = 9999
 
 
 class LlmValue(BaseModel):
-    value: str = Field(description="The text exactly as transcribed; empty when blank or unreadable.")
+    value: str = Field(description="The handwritten text exactly as written; empty when blank or unreadable.")
+    # The model's self-rated confidence, not a measured accuracy (see REVIEW_THRESHOLD).
     confidence: float = Field(description="0 to 1: how sure you are that this value was read correctly.")
+
+
+class LlmText(LlmValue):
+    """A free-text value, which may also carry a suggested correction (never replacing the value)."""
+
+    suggestion: str = Field(
+        default="",
+        description="Only when the written text has a spelling mistake or a construction abbreviation: the same text "
+        "corrected and written out. Empty when nothing needs correcting, the text is unreadable or the meaning is unsure.",
+    )
 
 
 class LlmWeatherSlot(BaseModel):
@@ -90,7 +115,7 @@ class LlmManpower(BaseModel):
 
 
 class LlmManpowerOther(BaseModel):
-    name: LlmValue = Field(description="The role written under 'Others (Specify)'.")
+    name: LlmText = Field(description="The role written under 'Others (Specify)'.")
     count: LlmValue
 
 
@@ -101,14 +126,14 @@ class LlmEquipment(BaseModel):
 
 
 class LlmEquipmentOther(BaseModel):
-    name: LlmValue = Field(description="The equipment written under 'Others (Specify)'.")
+    name: LlmText = Field(description="The equipment written under 'Others (Specify)'.")
     status: LlmValue
     units: LlmValue
 
 
 class LlmActivity(BaseModel):
     category: str = Field(description="An official Construction Activities block name, exactly as printed.")
-    text: LlmValue = Field(description="One handwritten line of that block.")
+    text: LlmText = Field(description="One handwritten line of that block.")
 
 
 class LlmVisitor(BaseModel):
@@ -120,13 +145,15 @@ class LlmVisitor(BaseModel):
 
 class LlmConcern(BaseModel):
     label: str = Field(description="One of the four Project Concerns labels, exactly as printed.")
-    text: LlmValue
+    text: LlmText
 
 
 class LlmLogbook(BaseModel):
     cl_no: LlmValue | None = None
     date: LlmValue | None = None
-    weather: list[LlmWeatherSlot] = Field(default_factory=list)
+    # False unless the model says it saw the clock: an unseen clock is flagged for review.
+    clock_found: bool = Field(default=False, description="True only if the weather clock (top right of page 1) is visible on the scan.")
+    weather: list[LlmWeatherSlot] = Field(default_factory=list, description="Only the clock's hour segments that are coloured in.")
     manpower: list[LlmManpower] = Field(default_factory=list)
     manpower_others: list[LlmManpowerOther] = Field(default_factory=list)
     equipment: list[LlmEquipment] = Field(default_factory=list)
@@ -140,52 +167,113 @@ def _bullets(values) -> str:
     return "\n".join(f"- {value}" for value in values)
 
 
-SYSTEM_PROMPT = (
-    "You read the OCR transcription of ONE handwritten Daily Construction Logbook Sheet "
-    "(form SD-ECO-ECO-008, Rev. 00) and place what was written into the form's fields. "
-    "You never invent, infer, correct, complete or normalize values. Copy every handwritten value exactly "
-    "as it appears in the transcription (spelling, numbers, abbreviations). Printed form labels, legends, "
-    "headings and instructions are NOT values. If a field is blank, unreadable or not present in the "
-    "transcription, leave it out (or use an empty value). Never fill a field from another field, from the "
-    "project, from general knowledge or from what is typical on a construction site.\n"
-    "Give each value a confidence from 0 to 1: high only when the transcription clearly shows that value in "
-    "that field; low when the handwriting, the table position or the OCR text is uncertain.\n\n"
-    "Fields:\n"
-    "- cl_no: the number written after 'CL No:'. date: the handwritten date after 'Date:'.\n"
-    "- weather: always leave empty. The weather clock is coloured by hand, which a text transcription cannot "
-    "show, so it is read separately from the scanned image.\n"
-    "- manpower: the number written in the 'No.' column of an official row. Official rows:\n"
-    f"{_bullets(MANPOWER_ROLES)}\n"
-    "- manpower_others: roles written under 'Others (Specify):' with their number.\n"
-    "- equipment: official rows that have a status mark or a number of units. Status: operational (✓), "
-    "breakdown (x), not_applicable (N/A), idle (status box blank but units written). Official rows:\n"
-    f"{_bullets(EQUIPMENT_TYPES)}\n"
-    "- equipment_others: equipment written under 'Others (Specify):' with status and units.\n"
-    "- activities: each handwritten line of the Construction Activities blocks, one item per line, with its block:\n"
-    f"{_bullets(ACTIVITY_CATEGORIES)}\n"
-    "- visitors: each filled row of Visitors On-Site (name, position/designation, company, ticked gender "
-    f"column: {', '.join(VISITOR_GENDERS)}). Never fill in a signature.\n"
-    f"- concerns: the text written beside each Project Concerns label: {', '.join(CONCERN_LABELS)}"
-)
+# --- Construction glossary (for suggestions only) ----------------------------------------------
+
+GLOSSARY_PATH = Path(__file__).resolve().parents[1] / "resources" / "construction_glossary.csv"
+
+
+def load_glossary(path: Path = GLOSSARY_PATH) -> list[tuple[str, str]]:
+    """(term, meaning) pairs. Without the file there is no glossary and suggestions rely on the model alone."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        logger.warning("Construction glossary not loaded (%s); suggestions use no glossary.", error)
+        return []
+    lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    entries = []
+    for row in csv.reader(lines):
+        if len(row) != 2 or [cell.strip().lower() for cell in row] == ["term", "meaning"]:
+            continue
+        term, meaning = row[0].strip(), row[1].strip()
+        if term and meaning:
+            entries.append((term, meaning))
+    return entries
+
+
+# --- The model's instructions ----------------------------------------------------------------------
+
+
+def _bullets(values) -> str:
+    return "\n".join(f"- {value}" for value in values)
+
+
+def build_system_prompt(glossary: list[tuple[str, str]]) -> str:
+    terms = _bullets(f"{term}: {meaning}" for term, meaning in glossary) if glossary else "(no glossary available)"
+    return (
+        "You read ONE scanned, handwritten Daily Construction Logbook Sheet (form SD-ECO-ECO-008, Rev. 00) and "
+        "place what was written into the form's fields. You never invent, infer, correct, complete or normalize "
+        "the value of a field. Copy every handwritten value exactly as written (spelling, numbers, abbreviations). "
+        "Printed form labels, legends, headings and instructions are NOT values. If a field is blank, unreadable or "
+        "not on the scan, leave it out (or give an empty value with a low confidence). Never fill a field from "
+        "another field, from the project, from general knowledge or from what is typical on a construction site.\n"
+        "Give each value a confidence from 0 to 1: high only when the handwriting clearly shows that value in that "
+        "field; low when the handwriting, the table row or column, or the mark is uncertain.\n\n"
+        "Fields:\n"
+        "- cl_no: the number written after 'CL No:'. date: the handwritten date after 'Date:'.\n"
+        "- weather: the weather clock at the top right of page 1, a clock face numbered 1 to 12 with a small centre "
+        "circle and two rings. The OUTER ring is A.M. and the INNER ring (between the centre circle and the middle "
+        "circle) is P.M.; the centre circle is not a segment. The segment from hour h to hour h+1 is slot 'am-h' "
+        "(outer ring) or 'pm-h' (inner ring); from 12 to 1 is 'am-0' or 'pm-0', from 11 to 12 is 'am-11' or 'pm-11'. "
+        "Report only segments someone coloured or shaded in, with the condition of the colour: yellow = fair, "
+        "green = cloudy, blue = rainy_shower, red = heavy_rain. Leave out every uncoloured segment; do not use the "
+        "printed legend colour boxes or the A.M./P.M. table. Set clock_found to true when the clock is visible; "
+        "when it is not, set clock_found to false and give no segments.\n"
+        "- manpower: the number written in the 'No.' column of an official row. Official rows:\n"
+        f"{_bullets(MANPOWER_ROLES)}\n"
+        "- manpower_others: roles written under 'Others (Specify):' with their number.\n"
+        "- equipment: official rows that have a status mark or a number of units. Status: operational (✓), "
+        "breakdown (x), not_applicable (N/A), idle (status box blank but units written). Official rows:\n"
+        f"{_bullets(EQUIPMENT_TYPES)}\n"
+        "- equipment_others: equipment written under 'Others (Specify):' with status and units.\n"
+        "- activities: each handwritten line of the Construction Activities blocks, one item per line, with its block:\n"
+        f"{_bullets(ACTIVITY_CATEGORIES)}\n"
+        "- visitors: each filled row of Visitors On-Site (name, position/designation, company, ticked gender "
+        f"column: {', '.join(VISITOR_GENDERS)}). Never fill in a signature.\n"
+        f"- concerns: the text written beside each Project Concerns label: {', '.join(CONCERN_LABELS)}\n\n"
+        "Suggestions (only for the activities text, the concerns text and the names under 'Others (Specify)'): when "
+        "the written text has a spelling mistake or a construction abbreviation, put the corrected text, with the "
+        "abbreviations written out, in suggestion. The value always stays exactly as written. Keep the meaning; "
+        "never change numbers, measurements, codes or names. Leave suggestion empty when nothing needs correcting, "
+        "when the text is unreadable, or when you are not sure what was meant. Construction abbreviations used on "
+        "these sites (term: meaning):\n"
+        f"{terms}"
+    )
+
+
+SYSTEM_PROMPT = build_system_prompt(load_glossary())
 
 
 class LogbookExtractionUnavailableError(RuntimeError):
     """The model could not be reached or returned an unusable answer."""
 
 
-class LogbookInterpreter:
-    """Maps OCR text to the form's fields with Gemini (LangChain structured output)."""
+# --- Reading the scan (Gemini, one structured output call) ----------------------------------------
 
-    def __init__(self, llm, *, model_name: str, timeout_seconds: float = 120.0) -> None:
+SCAN_MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "pdf": "application/pdf"}
+# Gemini's limit for inline file data is about 20 MB per request.
+MAX_SCAN_BYTES = 18 * 1024 * 1024
+SCAN_INSTRUCTION = "The scanned Daily Construction Logbook Sheet (the only source):"
+WEATHER_UNREAD_LABEL = "Weather (the clock could not be read automatically)"
+
+
+class LogbookReader:
+    """Reads the scanned sheet into the form's fields with Gemini (LangChain structured output)."""
+
+    def __init__(self, llm, *, model_name: str, timeout_seconds: float = 180.0) -> None:
         self.llm = llm
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
 
-    async def interpret(self, ocr_text: str) -> LlmLogbook:
-        text = ocr_text[:MAX_OCR_CHARACTERS]
+    async def read(self, content: bytes, extension: str) -> LlmLogbook:
+        mime_type = SCAN_MEDIA_TYPES.get(extension.lower())
+        if mime_type is None:
+            raise LogbookExtractionUnavailableError(f"Unsupported scan type .{extension}.")
+        if len(content) > MAX_SCAN_BYTES:
+            raise LogbookExtractionUnavailableError("The scan is too large to send to the model.")
+        # Images are sent as they are; a PDF as a PDF, which Gemini reads natively.
         messages = [
             SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(content=f"OCR transcription of the scanned logbook sheet (the only source):\n<ocr>\n{text}\n</ocr>"),
+            HumanMessage(content=[{"type": "text", "text": SCAN_INSTRUCTION}, {"type": "media", "mime_type": mime_type, "data": content}]),
         ]
         try:
             structured = self.llm.with_structured_output(LlmLogbook)
@@ -197,78 +285,6 @@ class LogbookInterpreter:
         if not isinstance(answer, LlmLogbook):
             raise LogbookExtractionUnavailableError("The model returned an unexpected answer.")
         return answer
-
-
-# --- Weather clock (Gemini vision on the scanned image) ------------------------------------------
-# The clock's hour segments are coloured by hand, so OCR text loses them. The scan itself is
-# sent to Gemini (images as they are; a PDF as a PDF, which Gemini reads natively) with a
-# question about the clock only. The answer goes through validate_extraction like the rest.
-
-SCAN_MEDIA_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "pdf": "application/pdf"}
-# Gemini's limit for inline file data is about 20 MB per request.
-MAX_VISION_BYTES = 18 * 1024 * 1024
-WEATHER_UNREAD_LABEL = "Weather (the clock could not be read automatically)"
-
-
-class LlmWeatherReading(BaseModel):
-    clock_found: bool = Field(description="True only if the weather clock of page 1 is visible in the image.")
-    segments: list[LlmWeatherSlot] = Field(default_factory=list, description="Only the hour segments that are coloured.")
-
-
-WEATHER_PROMPT = (
-    "This is a scanned Daily Construction Logbook Sheet (form SD-ECO-ECO-008). Look ONLY at the weather clock "
-    "on page 1, at the top right: a clock face numbered 1 to 12 with a small centre circle and two rings. "
-    "The OUTER ring is A.M. and the INNER ring (between the centre circle and the middle circle) is P.M.; the "
-    "centre circle is not a segment. Each ring has 12 hour segments. The segment from hour h to hour h+1 is "
-    "slot 'am-h' (outer ring) or 'pm-h' (inner ring); the segment from 12 to 1 is 'am-0' or 'pm-0', and the "
-    "segment from 11 to 12 is 'am-11' or 'pm-11'.\n"
-    "Report only segments that someone coloured or shaded in, with the condition of its colour: yellow = fair, "
-    "green = cloudy, blue = rainy_shower, red = heavy_rain. Leave out every uncoloured segment. Do not use the "
-    "printed legend colour boxes, the A.M./P.M. table or anything else on the form. Never guess or fill in "
-    "segments that are not coloured. Give each segment a confidence from 0 to 1: low when the colour, the ring or "
-    "the hour boundary is unclear. If the clock is not visible, set clock_found to false and return no segments."
-)
-
-
-class WeatherClockReader:
-    """Reads the coloured hour segments of the weather clock from the scan (Gemini vision)."""
-
-    def __init__(self, llm, *, timeout_seconds: float = 90.0) -> None:
-        self.llm = llm
-        self.timeout_seconds = timeout_seconds
-
-    async def read(self, content: bytes, extension: str) -> LlmWeatherReading:
-        mime_type = SCAN_MEDIA_TYPES.get(extension.lower())
-        if mime_type is None:
-            raise LogbookExtractionUnavailableError(f"Unsupported scan type .{extension}.")
-        if len(content) > MAX_VISION_BYTES:
-            raise LogbookExtractionUnavailableError("The scan is too large to send for the weather clock reading.")
-        messages = [
-            HumanMessage(content=[{"type": "text", "text": WEATHER_PROMPT}, {"type": "media", "mime_type": mime_type, "data": content}])
-        ]
-        try:
-            structured = self.llm.with_structured_output(LlmWeatherReading)
-            answer = await asyncio.wait_for(asyncio.to_thread(structured.invoke, messages), self.timeout_seconds)
-            if isinstance(answer, dict):
-                answer = LlmWeatherReading.model_validate(answer)
-        except Exception as error:  # network, quota, timeout or an answer that is not the schema
-            raise LogbookExtractionUnavailableError(str(error) or type(error).__name__) from error
-        if not isinstance(answer, LlmWeatherReading):
-            raise LogbookExtractionUnavailableError("The model returned an unexpected weather reading.")
-        return answer
-
-
-def with_weather(answer: LlmLogbook, reading: LlmWeatherReading | None) -> tuple[LlmLogbook, str | None]:
-    """The text answer with the weather taken from the clock reading only.
-
-    Returns the problem to report when the clock could not be read (the weather is then left
-    empty and must be reviewed); None when it was read (uncoloured segments stay empty).
-    """
-    if reading is None:
-        return answer.model_copy(update={"weather": []}), "Weather: the clock could not be read automatically; left empty for review."
-    if not reading.clock_found:
-        return answer.model_copy(update={"weather": []}), "Weather: the clock was not found on the scan; left empty for review."
-    return answer.model_copy(update={"weather": list(reading.segments)}), None
 
 
 # --- Checking the answer -------------------------------------------------------------------------
@@ -325,8 +341,22 @@ def _value(item: LlmValue | None, limit: int = MAX_TEXT) -> dict:
     return {"value": clean_text(item.value, limit), "confidence": clean_confidence(item.confidence)}
 
 
+def _with_suggestion(field: dict, suggestion: Any, limit: int) -> dict:
+    """The field with a suggestion, kept only when there is a value and the suggestion differs from it."""
+    suggested = clean_text(suggestion, limit)
+    if field["value"] and suggested and suggested != field["value"]:
+        return {**field, "suggestion": suggested}
+    return {"value": field["value"], "confidence": field["confidence"]}
+
+
+def _text(item: LlmText | None, limit: int = MAX_TEXT) -> dict:
+    """A free-text value as read, with the model's suggested correction (if any) beside it."""
+    field = _value(item, limit)
+    return _with_suggestion(field, item.suggestion if item is not None else "", limit)
+
+
 def _flag(field: dict, cap: float = FLAGGED_CONFIDENCE) -> dict:
-    return {"value": field["value"], "confidence": min(field["confidence"], cap)}
+    return {**field, "confidence": min(field["confidence"], cap)}
 
 
 def parse_written_date(text: str) -> date | None:
@@ -376,17 +406,19 @@ def empty_logbook_data() -> dict:
     }
 
 
-def validate_extraction(answer: LlmLogbook, *, log_date: date, weather_problem: str | None = None) -> tuple[dict, list[str]]:
+def validate_extraction(answer: LlmLogbook, *, log_date: date) -> tuple[dict, list[str]]:
     """The model's answer as LogbookData, plus a note for every value dropped or flagged.
 
-    weather_problem: why the weather clock could not be read; the weather is then left empty and
-    marked "weatherUnread", which must be cleared by the site engineer before verifying.
+    When the model did not see the weather clock, the weather is left empty and marked
+    "weatherUnread", which the site engineer must clear before verifying.
     """
     data = empty_logbook_data()
     issues: list[str] = []
-    if weather_problem is not None:
+    weather = answer.weather
+    if not answer.clock_found:
         data["weatherUnread"] = True
-        issues.append(weather_problem)
+        issues.append("Weather: the clock was not found on the scan; left empty for review.")
+        weather = []
 
     data["clNo"] = _value(answer.cl_no, 50)
     written = _value(answer.date, 100)
@@ -403,7 +435,7 @@ def validate_extraction(answer: LlmLogbook, *, log_date: date, weather_problem: 
             written = _flag(written)
     data["date"] = written
 
-    for item in answer.weather:
+    for item in weather:
         slot = clean_text(item.slot, 10).lower()
         match = _SLOT.fullmatch(slot)
         condition = _CONDITION_KEYS.get(_key(item.condition))
@@ -438,7 +470,7 @@ def validate_extraction(answer: LlmLogbook, *, log_date: date, weather_problem: 
         data["manpower"][role] = _count(count, f"Manpower {role}", issues)
 
     for item in answer.manpower_others:
-        name, count = _value(item.name, 100), _value(item.count, 20)
+        name, count = _text(item.name, 100), _value(item.count, 20)
         if not name["value"] and not count["value"]:
             continue
         if len(data["manpowerOthers"]) >= MAX_MANPOWER_OTHERS:
@@ -468,7 +500,7 @@ def validate_extraction(answer: LlmLogbook, *, log_date: date, weather_problem: 
         }
 
     for item in answer.equipment_others:
-        name, units = _value(item.name, 100), _value(item.units, 20)
+        name, units = _text(item.name, 100), _value(item.units, 20)
         if not name["value"] and not units["value"] and not clean_text(item.status.value):
             continue
         if len(data["equipmentOthers"]) >= MAX_EQUIPMENT_OTHERS:
@@ -484,7 +516,7 @@ def validate_extraction(answer: LlmLogbook, *, log_date: date, weather_problem: 
 
     for item in answer.activities:
         category = _CATEGORY_KEYS.get(_key(item.category))
-        line = _value(item.text)
+        line = _text(item.text)
         if category is None:
             issues.append(f"Activities: '{clean_text(item.category, 80)}' is not a Construction Activities block; '{line['value']}' dropped.")
             continue
@@ -516,16 +548,19 @@ def validate_extraction(answer: LlmLogbook, *, log_date: date, weather_problem: 
 
     for item in answer.concerns:
         label = _CONCERN_KEYS.get(_key(item.label))
-        text = _value(item.text, MAX_LONG_TEXT)
+        text = _text(item.text, MAX_LONG_TEXT)
         if label is None:
             issues.append(f"Project concerns: '{clean_text(item.label, 80)}' is not a form label; dropped.")
             continue
         if not text["value"]:
             continue
         if label in data["concerns"]:
-            data["concerns"][label] = _flag(
-                {"value": f"{data['concerns'][label]['value']} {text['value']}"[:MAX_LONG_TEXT], "confidence": data["concerns"][label]["confidence"]}
-            )
+            first = data["concerns"][label]
+            joined = {"value": f"{first['value']} {text['value']}"[:MAX_LONG_TEXT], "confidence": first["confidence"]}
+            if "suggestion" in first or "suggestion" in text:
+                suggested = f"{first.get('suggestion', first['value'])} {text.get('suggestion', text['value'])}"
+                joined = _with_suggestion(joined, suggested, MAX_LONG_TEXT)
+            data["concerns"][label] = _flag(joined)
             issues.append(f"Project concerns {label}: read in several parts; joined and flagged for review.")
             continue
         data["concerns"][label] = text
@@ -540,8 +575,10 @@ class LogbookDataError(ValueError):
     """Reviewed data that does not fit the official form."""
 
 
-def _typed_value(raw: Any, where: str, limit: int = MAX_TEXT) -> dict:
-    if not isinstance(raw, dict) or set(raw) - {"value", "confidence"}:
+def _typed_value(raw: Any, where: str, limit: int = MAX_TEXT, *, suggestion: bool = False) -> dict:
+    """suggestion: True for the free-text fields, which may keep a not yet accepted suggestion."""
+    allowed = {"value", "confidence", "suggestion"} if suggestion else {"value", "confidence"}
+    if not isinstance(raw, dict) or set(raw) - allowed:
         raise LogbookDataError(f"{where}: expected a value and a confidence.")
     value = raw.get("value", "")
     if not isinstance(value, str):
@@ -551,7 +588,11 @@ def _typed_value(raw: Any, where: str, limit: int = MAX_TEXT) -> dict:
     confidence = raw.get("confidence", 0)
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
         raise LogbookDataError(f"{where}: the confidence must be a number from 0 to 1.")
-    return {"value": clean_text(value, limit), "confidence": round(float(confidence), 3)}
+    field = {"value": clean_text(value, limit), "confidence": round(float(confidence), 3)}
+    suggested = raw.get("suggestion", "")
+    if not isinstance(suggested, str) or len(suggested.strip()) > limit:
+        raise LogbookDataError(f"{where}: the suggestion must be text of at most {limit} characters.")
+    return _with_suggestion(field, suggested, limit)
 
 
 def _typed_count(raw: Any, where: str) -> dict:
@@ -622,7 +663,7 @@ def validate_reviewed_data(raw: Any, *, log_date: date) -> dict:
             data["manpower"][role] = field
     for index, row in enumerate(_sequence(body.get("manpowerOthers", []), "Manpower others", MAX_MANPOWER_OTHERS), start=1):
         row = _mapping(row, f"Manpower others row {index}")
-        name = _typed_value(row.get("name"), f"Manpower others row {index} (role)", 100)
+        name = _typed_value(row.get("name"), f"Manpower others row {index} (role)", 100, suggestion=True)
         count = _typed_count(row.get("count"), f"Manpower others row {index} (number)")
         if name["value"] or count["value"]:
             data["manpowerOthers"].append({"name": name, "count": count})
@@ -638,7 +679,7 @@ def validate_reviewed_data(raw: Any, *, log_date: date) -> dict:
     for index, row in enumerate(_sequence(body.get("equipmentOthers", []), "Equipment others", MAX_EQUIPMENT_OTHERS), start=1):
         row = _mapping(row, f"Equipment others row {index}")
         item = {
-            "name": _typed_value(row.get("name"), f"Equipment others row {index} (name)", 100),
+            "name": _typed_value(row.get("name"), f"Equipment others row {index} (name)", 100, suggestion=True),
             "status": _typed_status(row.get("status"), f"Equipment others row {index} (status)"),
             "units": _typed_count(row.get("units"), f"Equipment others row {index} (units)"),
         }
@@ -651,7 +692,7 @@ def validate_reviewed_data(raw: Any, *, log_date: date) -> dict:
         kept = [
             field
             for index, line in enumerate(_sequence(lines, category, ACTIVITY_CATEGORIES[category]), start=1)
-            if (field := _typed_value(line, f"{category}, line {index}"))["value"]
+            if (field := _typed_value(line, f"{category}, line {index}", suggestion=True))["value"]
         ]
         if kept:
             data["activities"][category] = kept
@@ -669,9 +710,19 @@ def validate_reviewed_data(raw: Any, *, log_date: date) -> dict:
     for label, text in _mapping(body.get("concerns", {}), "Project concerns").items():
         if label not in CONCERN_LABELS:
             raise LogbookDataError(f"Project concerns: '{label}' is not a form label.")
-        field = _typed_value(text, label.rstrip(":"), MAX_LONG_TEXT)
+        field = _typed_value(text, label.rstrip(":"), MAX_LONG_TEXT, suggestion=True)
         if field["value"]:
             data["concerns"][label] = field
+    return data
+
+
+def without_suggestions(data: Any) -> Any:
+    """The data with every suggestion removed: verified values are only what the site engineer kept.
+    (The suggestions stay in the extracted data, so accepted and rejected ones can be counted.)"""
+    if isinstance(data, dict):
+        return {key: without_suggestions(value) for key, value in data.items() if key != "suggestion"}
+    if isinstance(data, list):
+        return [without_suggestions(item) for item in data]
     return data
 
 

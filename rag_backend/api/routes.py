@@ -142,6 +142,7 @@ from rag_backend.services.roles import (
     DASHBOARD_ROLES,
     LETTER_SENDER_ROLES,
     LOGBOOK_EDITOR_ROLES,
+    LOGBOOK_UPLOADER_ROLES,
     NOTIFICATION_ROLES,
     PLAN_REVIEWER_ROLES,
     REVISION_UPLOADER_ROLES,
@@ -159,15 +160,15 @@ from rag_backend.services.document_storage import INLINE_MEDIA_TYPES, DocumentSt
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
 from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient
 from rag_backend.services.logbook_extraction import (
+    MAX_SCAN_BYTES,
     REVIEW_THRESHOLD,
     LogbookDataError,
     LogbookExtractionUnavailableError,
-    LogbookInterpreter,
-    WeatherClockReader,
+    LogbookReader,
     validate_extraction,
-    with_weather,
     validate_reviewed_data,
     values_needing_review,
+    without_suggestions,
 )
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
 from rag_backend.services.project_context import build_project_context
@@ -230,16 +231,10 @@ def get_recommendation_engine() -> RecommendationEngine:
     return RecommendationEngine(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
 
 
-# Daily Logbook interpretation reuses the same Gemini chat model (LangChain structured output).
+# The Daily Logbook scan is read by the same Gemini chat model (vision, LangChain structured output).
 @lru_cache(maxsize=1)
-def get_logbook_interpreter() -> LogbookInterpreter:
-    return LogbookInterpreter(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
-
-
-# The weather clock is read from the scan image by the same Gemini model (vision).
-@lru_cache(maxsize=1)
-def get_weather_clock_reader() -> WeatherClockReader:
-    return WeatherClockReader(get_llm_service().llm)
+def get_logbook_reader() -> LogbookReader:
+    return LogbookReader(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
 
 
 @router.post("/auth/login", response_model=LoginResponse)
@@ -1702,16 +1697,17 @@ async def create_project_from_pert_cpm(
 
 # --- Daily Construction Logbook (OCR) -------------------------------------------------------
 # The project's site engineer uploads the scanned handwritten Daily Construction Logbook Sheet
-# for one date. LlamaParse transcribes it (OCR) and Gemini maps the text to the form's fields;
-# the backend checks the answer and keeps every value with a confidence. Nothing is saved
-# unless both steps succeed. Values below the review threshold must be corrected or confirmed
-# by the site engineer before the logbook can be verified; a verified logbook is never
-# replaced or edited. Everyone who can open the project may view its logbooks. Logbooks are
-# stored as monitoring data only: they are not used by the recommendations yet.
+# for one date. Gemini reads the scan itself into the form's fields (one call); the backend
+# checks the answer and keeps every value with a confidence, and free-text values with a
+# suggested correction beside them. Nothing is saved unless the reading succeeds. Values below
+# the review threshold must be corrected or confirmed by the site engineer before the logbook
+# can be verified; a verified logbook is never replaced or edited. Everyone who can open the
+# project may view its logbooks. Logbooks are stored as monitoring data only: they are not
+# used by the recommendations yet.
 
+require_logbook_uploader = require_roles(*LOGBOOK_UPLOADER_ROLES)
 require_logbook_editor = require_roles(*LOGBOOK_EDITOR_ROLES)
 LOGBOOK_SCAN_TYPES = ("pdf", "jpg", "jpeg", "png")
-OCR_TIMEOUT_SECONDS = 240.0
 
 
 def _logbook_data(logbook: DailyLogbook) -> dict:
@@ -1774,14 +1770,12 @@ async def upload_daily_logbook(
     file: UploadFile = File(...),
     log_date: str = Form(...),
     replace_draft: bool = Form(False),
-    current_user: CurrentUser = Depends(require_logbook_editor),
+    current_user: CurrentUser = Depends(require_logbook_uploader),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
-    parser_service: LlamaParseService = Depends(get_parser_service),
-    interpreter: LogbookInterpreter = Depends(get_logbook_interpreter),
-    weather_reader: WeatherClockReader = Depends(get_weather_clock_reader),
+    reader: LogbookReader = Depends(get_logbook_reader),
 ) -> DailyLogbookResponse:
-    """OCR and interpret a scanned logbook (a site engineer only on a project they are a member of)."""
+    """Read a scanned logbook into a draft (a site engineer only on a project they are a member of)."""
     project = await _accessible_project(project_id, current_user, db_session)
     try:
         day = date.fromisoformat(log_date.strip())
@@ -1803,38 +1797,21 @@ async def upload_daily_logbook(
     filename, file_ext, content = await _read_valid_upload(file)
     if file_ext not in LOGBOOK_SCAN_TYPES:
         raise HTTPException(status_code=400, detail="Upload the scanned logbook as a PDF, JPG or PNG file.")
+    if len(content) > MAX_SCAN_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"The scan is larger than {MAX_SCAN_BYTES // (1024 * 1024)} MB. Scan the sheet at a lower resolution and upload it again.",
+        )
 
-    # The weather clock (coloured by hand) is read from the scan image while OCR runs. A failed
-    # clock reading never fails the upload: the weather is then left empty and flagged.
-    weather_task = asyncio.create_task(weather_reader.read(content, file_ext))
-
-    # 1. OCR (LlamaParse). Nothing is stored yet.
+    # 1. Gemini reads the scan (nothing is stored yet), then the backend's own checks.
     try:
-        ocr_text = await asyncio.wait_for(asyncio.to_thread(parser_service.parse_bytes, content, filename), OCR_TIMEOUT_SECONDS)
-    except EmptyDocumentError:
-        weather_task.cancel()
-        raise HTTPException(status_code=422, detail="No text could be read from this scan. Check that the scan is clear and upload it again.") from None
-    except Exception as error:
-        weather_task.cancel()
-        logger.warning("Logbook OCR unavailable for project %s: %s", project.id, error)
-        raise HTTPException(status_code=503, detail="The OCR service is unavailable right now. Nothing was saved; please try again later.") from None
-
-    # 2. Interpretation (Gemini), then the backend's own checks.
-    try:
-        answer = await interpreter.interpret(ocr_text)
+        answer = await reader.read(content, file_ext)
     except LogbookExtractionUnavailableError as error:
-        weather_task.cancel()
-        logger.warning("Logbook interpretation unavailable for project %s: %s", project.id, error)
+        logger.warning("Logbook reading unavailable for project %s: %s", project.id, error)
         raise HTTPException(status_code=503, detail="The AI extraction service is unavailable right now. Nothing was saved; please try again later.") from None
-    try:
-        reading = await weather_task
-    except LogbookExtractionUnavailableError as error:
-        logger.warning("Weather clock reading unavailable for project %s: %s", project.id, error)
-        reading = None
-    answer, weather_problem = with_weather(answer, reading)
-    data, issues = validate_extraction(answer, log_date=day, weather_problem=weather_problem)
+    data, issues = validate_extraction(answer, log_date=day)
 
-    # 3. Store the original scan, then the logbook and its scan's row in one commit.
+    # 2. Store the original scan, then the logbook and its scan's row in one commit.
     file_id = uuid.uuid4()
     storage_key = f"{DAILY_LOGBOOK}/{file_id}.{file_ext}"
     await asyncio.to_thread(document_storage.save, storage_key, content)
@@ -1843,8 +1820,8 @@ async def upload_daily_logbook(
         document_type=DAILY_LOGBOOK, storage_key=storage_key, size_bytes=len(content),
     )
     logbook = DailyLogbook(
-        project_id=project.id, log_date=day, cl_no=_cl_no(data), document_id=file_id, ocr_text=ocr_text,
-        extracted_data=data, extraction_issues=issues, extraction_model=interpreter.model_name,
+        project_id=project.id, log_date=day, cl_no=_cl_no(data), document_id=file_id, ocr_text=None,
+        extracted_data=data, extraction_issues=issues, extraction_model=reader.model_name,
         status="needs_review", uploaded_by=current_user.username,
     )
     try:
@@ -1924,6 +1901,8 @@ async def _save_logbook_review(
                 status_code=409,
                 detail=f"{len(pending)} value(s) still need review before the logbook can be verified: {shown}.",
             )
+        # A suggestion not accepted by then is not part of the verified values.
+        data = without_suggestions(data)
     saved = await DailyLogbookRepository(db_session).save_review(
         logbook, data=data, cl_no=_cl_no(data), reviewer=current_user.username, verify=verify
     )
