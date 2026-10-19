@@ -38,7 +38,7 @@ Routes (Next.js App Router):
 | `/dashboard/admin` | `admin` | System overview, user and role management, document management, own workspace |
 | `/dashboard/site-engineer` | `site_engineer` | Construction progress and reports insights, upload, project documents, AI Q&A |
 | `/dashboard/manager` | `manager` | Project overview, progress summary and reports insights, project documents, AI insights |
-| `/dashboard/contractor` | `contractor` | Assigned project information and construction updates insights, upload, project documents, AI Q&A |
+| `/dashboard/contractor` | `contractor` | View only: their projects with status and progress, Notifications (letters, progress notices, confirmed plan changes) |
 | `/dashboard/pending` | `pending` | "Account pending approval" |
 
 - Each dashboard page is a server component that loads its data from the backend
@@ -144,17 +144,32 @@ backend **refuses to start** unless both are real secrets of at least 16 charact
 
 ### Roles
 
-| Role | Dashboard | Access |
-|------|-----------|--------|
-| `admin` | `/dashboard/admin` | Own workspace + admin API: users, roles, activate/deactivate, all documents' metadata, delete any document, system overview |
-| `site_engineer` | `/dashboard/site-engineer` | Own workspace: upload, list, delete, query own documents |
-| `manager` | `/dashboard/manager` | Own workspace: upload, list, delete, query own documents |
-| `contractor` | `/dashboard/contractor` | Own workspace: upload, list, delete, query own documents |
-| `pending` | `/dashboard/pending` | Signed in only: no workspace, no admin API |
+| Role | Dashboard | Projects | Document workspace |
+|------|-----------|----------|--------------------|
+| `admin` | `/dashboard/admin` | Opens every project; creates projects (without coordinates) and manages members. Admin API: users, roles, activate/deactivate, all documents' metadata, delete any document, system overview. **Cannot set the project location.** | Own: upload, list, delete, query |
+| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), enters and edits the PERT-CPM activities, is the **only role that sets the project location**, manages members, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
+| `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, links logbook lines to activities (records progress), reviews PERT-CPM revisions, manages members. | Own: upload, list, delete, query |
+| `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline, revisions and activities (read-only), progress (planned/actual %, slippage, S-curve, activity table), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
+| `pending` | `/dashboard/pending` | None | None |
 
 Each user can open only the dashboard of their own role. Document content stays
 private to its owner for every role; the admin sees other users' file names and owners
 (not content) in order to manage and delete documents.
+
+Every rule is enforced on the backend with the constants in `rag_backend/services/roles.py`
+(hiding a button is never relied on): `PROJECT_DOCUMENT_UPLOADERS[PERT_CPM]`,
+`REVISION_UPLOADER_ROLES`, `PROJECT_ACTIVITY_EDITOR_ROLES`, `PROJECT_LOCATION_EDITOR_ROLES` and
+`PROJECT_DELETER_ROLES` are `(MANAGER,)`; `PLAN_REVIEWER_ROLES = (MANAGER, SITE_ENGINEER)`;
+`LOGBOOK_VIEWER_ROLES` and `DOCUMENT_WORKSPACE_ROLES` are `(ADMIN, SITE_ENGINEER, MANAGER)`.
+A role that is not allowed gets **403** (contractors on every write endpoint, admins on
+`PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` and on coordinates sent with a new
+project); a project the user may not open gets **404**, the same answer as a project that does
+not exist. Admins and managers open every project; everyone else needs membership. Data
+contractors uploaded before this role design (baselines, revisions, activities) stays as it is.
+Tests: `python -m pytest tests/test_contractor_view_only.py` (a contractor member opens the
+project, schedule, revisions, progress, weather and notifications; every write endpoint returns
+403; no logbook, scan or link; a non-member contractor gets 404) and `npm test`
+(`tests/frontend/contractor-view.test.mjs`, `pert-cpm-upload.test.mjs`).
 
 - Roles are stored in `users.role` (a database check constraint allows only these values).
 - **Google never decides a role.** A first-time Google user is created as `pending`.
@@ -165,8 +180,10 @@ private to its owner for every role; the admin sees other users' file names and 
   `require_authenticated_user`, `require_workspace_user`, `require_admin`,
   `require_role("manager")` / `require_roles("admin", "manager")`. Hiding buttons in the
   page is never relied on.
-- Which roles may use the workspace is defined in one place: `WORKSPACE_ROLES` in
-  `rag_backend/services/roles.py`.
+- Which roles may open the workspace (their projects, schedule, progress, weather) is defined
+  in one place: `WORKSPACE_ROLES` in `rag_backend/services/roles.py` (every assigned role).
+  The document workspace (`/documents`, `/documents/ingest`, `/query`, `DELETE /documents/{id}`)
+  uses `DOCUMENT_WORKSPACE_ROLES`, which leaves out contractors.
 - An administrator cannot remove their own admin role or deactivate their own account.
 
 ### Sign in with Google
@@ -367,11 +384,18 @@ deleted immediately afterwards.
 | `POST /auth/password-setup/info` | setup token | Username and email of the account being set up |
 | `POST /auth/password-setup` | setup token | `{ "setup_token", "password", "password_confirmation" }` creates the first password, returns a session token |
 | `GET /auth/me` | any signed-in user | Username, role and name |
-| `GET /dashboards/{admin,site-engineer,manager,contractor,pending}` | that role only | Dashboard data (own documents; admin also gets the system overview) |
-| `GET /documents` | assigned role | The signed-in user's documents |
-| `DELETE /documents/{file_id}` | assigned role | Delete one of the user's own documents (vectors + metadata) |
-| `POST /documents/ingest` | assigned role | Multipart form with a `file` field |
-| `POST /query` | assigned role | `{ "query": "...", "file_id": "optional-uuid" }` |
+| `GET /dashboards/{admin,site-engineer,manager,contractor,pending}` | that role only | Dashboard data (own documents, none for contractors; admin also gets the system overview) |
+| `GET /documents` | admin, site engineer, manager | The signed-in user's documents |
+| `DELETE /documents/{file_id}` | admin, site engineer, manager | Delete one of the user's own documents (vectors + metadata) |
+| `POST /documents/ingest` | admin, site engineer, manager | Multipart form with a `file` field |
+| `POST /query` | admin, site engineer, manager | `{ "query": "...", "file_id": "optional-uuid" }` |
+| `POST /projects` | admin, manager | Create a project; `latitude`/`longitude` only from a manager (otherwise 403) |
+| `POST /projects/pert-cpm` | manager | Multipart project details + `file`: the project and its PERT-CPM baseline in one commit (no member is added) |
+| `POST /projects/{id}/documents` | manager | Multipart `document_type=pert_cpm` + `file`: the baseline of a project created without one (409 when it already has one) |
+| `POST /projects/{id}/pert-cpm/revisions` | manager | Multipart `file` + optional `change_summary`: a revision awaiting review |
+| `POST /projects/{id}/pert-cpm/revisions/{revision_id}/review` | manager, member site engineer | `{ "decision", "note" }`, once; "confirmed_significant" alerts the managers and notifies the contractors |
+| `PUT /projects/{id}/activities` | manager | Replace the PERT-CPM activity list (CPM dates computed on the backend) |
+| `PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` | manager | Set the map location / search an address for it |
 | `GET /admin/users` | admin | All accounts with role and status |
 | `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` |
 | `GET /admin/documents` | admin | Metadata (file name, owner, date) of all documents |
@@ -425,10 +449,10 @@ and how many suggestions were accepted.
 
 | Method and path | Who | Purpose |
 |-----------------|-----|---------|
-| `GET /projects/{id}/logbooks` | anyone who can open the project | The project's logbooks by date, with status and the number of values still to review |
+| `GET /projects/{id}/logbooks` | admin, manager, member site engineer (not contractors) | The project's logbooks by date, with status and the number of values still to review |
 | `POST /projects/{id}/logbooks` | member Site Engineer | Multipart `file`, `log_date` (YYYY-MM-DD), optional `replace_draft=true`; reads the scan and saves a draft |
-| `GET /projects/{id}/logbooks/{logbook_id}` | anyone who can open the project | Current values (`data`), machine reading (`extracted`), issues, model, review threshold |
-| `GET /projects/{id}/logbooks/{logbook_id}/file` | anyone who can open the project | The original scan, unchanged |
+| `GET /projects/{id}/logbooks/{logbook_id}` | admin, manager, member site engineer | Current values (`data`), machine reading (`extracted`), issues, model, review threshold |
+| `GET /projects/{id}/logbooks/{logbook_id}/file` | admin, manager, member site engineer | The original scan, unchanged |
 | `PUT /projects/{id}/logbooks/{logbook_id}` | member Site Engineer | `{ "data": ... }` saves corrections; stays a draft |
 | `POST /projects/{id}/logbooks/{logbook_id}/verify` | member Site Engineer | `{ "data": ... }` saves the final values and verifies (409 while values need review) |
 | `DELETE /projects/{id}/logbooks/{logbook_id}` | member Site Engineer | Deletes an unverified draft and its scan |
@@ -466,7 +490,7 @@ the line, or matching description words with glossary abbreviations written out)
 is chosen and saved by the Site Engineer. A line can also be marked "not a PERT-CPM activity"
 (for example housekeeping); lines not linked yet stay listed as "not linked". The verified
 logbook itself is never changed. Links reference the activity **code**, because the
-contractor's save replaces the activity rows; progress for a code that is later removed from
+manager's save replaces the activity rows; progress for a code that is later removed from
 the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
 
 ### Formulas (`rag_backend/services/progress.py`, computed on the backend only)
@@ -510,7 +534,7 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
 
 | Method and path | Who | Purpose |
 |-----------------|-----|---------|
-| `GET /projects/{id}/logbooks/{logbook_id}/links` | anyone who can open the project | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
+| `GET /projects/{id}/logbooks/{logbook_id}/links` | admin, manager, member site engineer | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "quantity" \| "percent" }`: link a line or correct its link (409 for a logbook still under review) |
 | `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Remove a link; the line becomes "not linked" |
 | `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, the activity table and the S-curve points (default date: today in Manila) |
@@ -544,7 +568,7 @@ dashboard (the same list as the managers' letters), for example *"As of 2026-10-
 is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
 - The status is evaluated (as of today in Manila) after a link is saved, corrected or removed,
-  after the contractor saves the PERT-CPM activities, when today's progress is read (the
+  after a manager saves the PERT-CPM activities, when today's progress is read (the
   project page, `GET /projects/{id}/progress` without a past or future `as_of`), and when a
   dashboard lists the project (`GET /projects/me`, `GET /projects`). So a project that slips
   only because days pass is noticed the next time anyone looks at it; there is no timer or
@@ -574,10 +598,21 @@ every number in a recommendation must appear in a cited fact.
   link and PERT-CPM triggers, letters beside notices), and
   `npm test` (`tests/frontend/progress.test.mjs`: suggestions, input checks, S-curve points,
   labels).
-- **By hand:** as the contractor, upload the PERT-CPM and enter its activities; as the Site
+- **By hand:** as the manager, upload the PERT-CPM and enter its activities; as the Site
   Engineer, verify a daily logbook, then use **Link to PERT-CPM** on it for each activity line.
   The project page's **Progress** card then shows planned vs. actual, the S-curve and the
   activity table.
+
+### Confirmed plan changes
+
+A manager uploads PERT-CPM revisions (the baseline is never replaced); each one waits for
+review. A manager (also the one who uploaded it) or a site engineer who is a member of the
+project reviews it once: **confirmed significant** alerts the managers (`plan_change_confirmed`)
+and gives every active contractor member a notification of kind `plan_change` ("PERT-CPM
+revision 2 was confirmed as a significant plan change."), with a link to the project; **not
+significant** notifies nobody. Uploads by the manager create no alert (the `pert_cpm_uploaded`
+alerts of earlier contractor uploads are still shown). Migration `0012` adds
+`contractor_notifications.revision_id` and the `plan_change` kind.
 
 ## Deleting a project (managers only)
 
