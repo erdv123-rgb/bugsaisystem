@@ -22,6 +22,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from rag_backend.database.postgres import Base
+from rag_backend.services.progress import STATUSES as PROGRESS_STATUSES
 from rag_backend.services.roles import (
     ACTIVITY_SOURCES,
     ALERT_KINDS,
@@ -30,6 +31,7 @@ from rag_backend.services.roles import (
     LINE_LINK_ACTIONS,
     LINE_LINK_TYPES,
     LOGBOOK_STATUSES,
+    NOTIFICATION_KINDS,
     PENDING,
     REVISION_STATUSES,
     STORED_DOCUMENT_TYPES,
@@ -342,21 +344,63 @@ class ProjectLetter(Base):
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
 
 
+NOTIFICATION_FIELDS_CHECK_SQL = (
+    "(kind = 'letter' AND letter_id IS NOT NULL)"
+    " OR (kind = 'progress_status' AND letter_id IS NULL AND project_id IS NOT NULL"
+    " AND message IS NOT NULL AND progress_status IS NOT NULL)"
+)
+
+
 class ContractorNotification(Base):
-    """A letter delivered to its contractor, with read/unread status (one per letter)."""
+    """A notification for a contractor, with read/unread status: a manager's letter (one per
+    letter), or a change of a project's progress status (far ahead, ahead, behind, critical)."""
 
     __tablename__ = "contractor_notifications"
-    __table_args__ = (UniqueConstraint("letter_id", name="uq_contractor_notifications_letter"),)
+    __table_args__ = (
+        UniqueConstraint("letter_id", name="uq_contractor_notifications_letter"),
+        CheckConstraint(_in_list("kind", NOTIFICATION_KINDS), name="ck_contractor_notifications_kind"),
+        CheckConstraint(NOTIFICATION_FIELDS_CHECK_SQL, name="ck_contractor_notifications_fields"),
+        CheckConstraint(
+            "progress_status IS NULL OR " + _in_list("progress_status", PROGRESS_STATUSES), name="ck_contractor_notifications_progress_status"
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     recipient_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    letter_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("project_letters.id", ondelete="CASCADE"), nullable=False
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="letter", server_default="letter")
+    letter_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("project_letters.id", ondelete="CASCADE"), nullable=True
     )
+    # Progress status notices only (letters take the project from the letter).
+    project_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    progress_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ProjectProgressStatus(Base):
+    """The last progress status evaluated for a project (one row per project), so contractors
+    are notified only when the status CHANGES, also across restarts."""
+
+    __tablename__ = "project_progress_status"
+    __table_args__ = (CheckConstraint(_in_list("status", PROGRESS_STATUSES), name="ck_project_progress_status_status"),)
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    planned_percent: Mapped[float] = mapped_column(Numeric(6, 2, asdecimal=False), nullable=False)
+    actual_percent: Mapped[float] = mapped_column(Numeric(6, 2, asdecimal=False), nullable=False)
+    slippage: Mapped[float] = mapped_column(Numeric(7, 2, asdecimal=False), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
+    )
 
 
 class DailyLogbook(Base):

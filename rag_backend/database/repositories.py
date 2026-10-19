@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timezone
 
 from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rag_backend.database.models import (
@@ -17,9 +18,11 @@ from rag_backend.database.models import (
     ProjectActivity,
     ProjectLetter,
     ProjectMember,
+    ProjectProgressStatus,
     User,
 )
-from rag_backend.services.roles import DAILY_LOGBOOK, PENDING
+from rag_backend.services.progress import NOTIFIED_STATUSES
+from rag_backend.services.roles import DAILY_LOGBOOK, PENDING, PROGRESS_NOTIFICATION_ROLES
 
 # Daily Logbook scans are project records managed on the logbook pages (and removed only
 # with their logbook), so they are not part of the uploader's document Q&A workspace.
@@ -520,18 +523,22 @@ class LetterRepository:
         return [tuple(row) for row in result.all()]
 
     def _notifications_for(self, recipient_id: uuid.UUID):
-        # Only letters to this user, on projects they are still a member of.
+        # Only this user's letters and progress notices, on projects they are still a member of.
+        # (letter, revision) are None for a progress notice.
         return (
             select(ContractorNotification, ProjectLetter, Project, PertCpmRevision)
-            .join(ProjectLetter, ProjectLetter.id == ContractorNotification.letter_id)
-            .join(Project, Project.id == ProjectLetter.project_id)
+            .outerjoin(ProjectLetter, ProjectLetter.id == ContractorNotification.letter_id)
+            .join(Project, Project.id == func.coalesce(ProjectLetter.project_id, ContractorNotification.project_id))
             .join(ProjectMember, (ProjectMember.project_id == Project.id) & (ProjectMember.user_id == recipient_id))
             .outerjoin(PertCpmRevision, PertCpmRevision.id == ProjectLetter.revision_id)
-            .where(ContractorNotification.recipient_id == recipient_id, ProjectLetter.recipient_id == recipient_id)
+            .where(
+                ContractorNotification.recipient_id == recipient_id,
+                or_(ContractorNotification.letter_id.is_(None), ProjectLetter.recipient_id == recipient_id),
+            )
         )
 
     async def list_notifications(self, recipient_id: uuid.UUID, limit: int = 100) -> list[tuple]:
-        stmt = self._notifications_for(recipient_id).order_by(ProjectLetter.sent_at.desc()).limit(limit)
+        stmt = self._notifications_for(recipient_id).order_by(ContractorNotification.created_at.desc()).limit(limit)
         return [tuple(row) for row in (await self.session.execute(stmt)).all()]
 
     async def get_notification(self, recipient_id: uuid.UUID, notification_id: uuid.UUID) -> tuple | None:
@@ -654,6 +661,61 @@ class DailyLogbookRepository:
         )
         count, latest = result.one()
         return int(count or 0), latest
+
+
+class ProgressStatusRepository:
+    """The last progress status of each project, and the contractors' notices when it changes."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def get(self, project_id: uuid.UUID) -> ProjectProgressStatus | None:
+        return await self.session.get(ProjectProgressStatus, project_id)
+
+    async def record(
+        self, project_id: uuid.UUID, *, status: str, as_of: date, planned: float, actual: float, slippage: float, message: str
+    ) -> int:
+        """Store the status just evaluated. When it CHANGED to far ahead, ahead, behind or critical,
+        notify every active contractor member of the project in the same commit. A project without
+        a stored status counts as on track. Returns the number of notices created (0 when another
+        request recorded a change at the same time)."""
+        values = {"status": status, "as_of": as_of, "planned_percent": planned, "actual_percent": actual, "slippage": slippage}
+        notices: list[ContractorNotification] = []
+        try:
+            row = await self.get(project_id)
+            previous = row.status if row is not None else "on_track"
+            if row is None:
+                self.session.add(ProjectProgressStatus(project_id=project_id, **values))
+            else:
+                # Only from the status read above: a concurrent change makes this a no-op.
+                result = await self.session.execute(
+                    update(ProjectProgressStatus)
+                    .where(ProjectProgressStatus.project_id == project_id, ProjectProgressStatus.status == previous)
+                    .values(**values, updated_at=datetime.now(timezone.utc))
+                    .execution_options(synchronize_session=False)
+                )
+                if result.rowcount != 1:
+                    await self.session.rollback()
+                    return 0
+            if status != previous and status in NOTIFIED_STATUSES:
+                recipients = await self.session.execute(
+                    select(User.id)
+                    .join(ProjectMember, ProjectMember.user_id == User.id)
+                    .where(ProjectMember.project_id == project_id, User.role.in_(PROGRESS_NOTIFICATION_ROLES), User.is_active.is_(True))
+                )
+                notices = [
+                    ContractorNotification(recipient_id=user_id, kind="progress_status", project_id=project_id, progress_status=status, message=message)
+                    for user_id in recipients.scalars().all()
+                ]
+                self.session.add_all(notices)
+            await self.session.commit()
+        except IntegrityError:  # another request stored this project's first status at the same time
+            await self.session.rollback()
+            return 0
+        except Exception:
+            await self.session.rollback()
+            raise
+        return len(notices)
 
 
 def link_values(link: LogbookLineLink) -> dict:

@@ -78,6 +78,11 @@ PROGRESS_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 # "activity": the line is work on a PERT-CPM activity; "not_activity": e.g. housekeeping.
 LINE_LINK_TYPES: tuple[str, ...] = ("activity", "not_activity")
 LINE_LINK_ACTIONS: tuple[str, ...] = ("created", "updated", "removed")
+# When the project's progress status changes to far ahead, ahead, behind or critical, these
+# members of the project are notified (contractor_notifications, kind "progress_status").
+PROGRESS_NOTIFICATION_ROLES: tuple[str, ...] = (CONTRACTOR,)
+# What a contractor notification is about: a manager's letter, or a progress status change.
+NOTIFICATION_KINDS: tuple[str, ...] = ("letter", "progress_status")
 
 # Every document type stored with its original file (document_metadata.document_type).
 STORED_DOCUMENT_TYPES: tuple[str, ...] = (*PROJECT_DOCUMENT_UPLOADERS, DAILY_LOGBOOK)
