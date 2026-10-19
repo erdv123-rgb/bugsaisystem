@@ -1,0 +1,169 @@
+"""Contractor notifications when a project's progress status CHANGES (ahead, far ahead, behind,
+critical). Returning to on track sends nothing; the same status again sends nothing; only active
+contractor members of the project receive them. The last status is stored per project.
+
+API accounts (test_project_members): maria admin, ana manager, juan/rosa site engineers, pedro
+contractor, nobody pending. juan and pedro are members of the project from test_daily_logbooks.
+"""
+
+from datetime import date, datetime, timezone
+
+import pytest
+from sqlalchemy import select
+
+from rag_backend.database.models import ContractorNotification, Project, ProjectMember, ProjectProgressStatus, User
+from rag_backend.database.repositories import ProgressStatusRepository
+
+from test_daily_logbooks import model, project_id, storage  # noqa: F401
+from test_progress_api import ACTIVITIES, CIVIL, link, logbook_with_lines, save_activities
+from test_project_members import people  # noqa: F401
+
+# --- Status changes (repository) ---------------------------------------------------------------------
+
+
+@pytest.fixture
+async def site(session_factory):
+    """A project with two contractor members, one inactive contractor member, a site engineer and
+    a manager member, plus a contractor of another project."""
+    async with session_factory() as session:
+        project = Project(project_code="PRJ-NOTE", name="Gents Dormitory", location="Butuan", start_date=date(2026, 1, 5), end_date=date(2026, 12, 20))
+        other = Project(project_code="PRJ-OTHER", name="Other", location="Butuan", start_date=date(2026, 1, 5), end_date=date(2026, 12, 20))
+        users = {
+            name: User(username=name, role=role, is_active=name != "c_inactive")
+            for name, role in [("c1", "contractor"), ("c2", "contractor"), ("c_inactive", "contractor"), ("c_other", "contractor"),
+                               ("se", "site_engineer"), ("mgr", "manager")]
+        }
+        session.add_all([project, other, *users.values()])
+        await session.flush()
+        session.add_all([ProjectMember(project_id=project.id, user_id=users[name].id) for name in ("c1", "c2", "c_inactive", "se", "mgr")])
+        session.add(ProjectMember(project_id=other.id, user_id=users["c_other"].id))
+        await session.commit()
+        return project.id, {name: user.id for name, user in users.items()}
+
+
+async def record(session_factory, project, status: str, slippage: float = 0) -> int:
+    async with session_factory() as session:
+        return await ProgressStatusRepository(session).record(
+            project, status=status, as_of=date(2026, 10, 20), planned=50, actual=50 + slippage, slippage=slippage, message=f"Now {status}.",
+        )
+
+
+async def notices(session_factory) -> list[tuple]:
+    async with session_factory() as session:
+        rows = (await session.execute(select(ContractorNotification).order_by(ContractorNotification.created_at))).scalars().all()
+    return [(row.recipient_id, row.progress_status, row.message, row.kind, row.letter_id) for row in rows]
+
+
+async def test_a_change_notifies_each_active_contractor_member_once(session_factory, site) -> None:
+    project, ids = site
+    assert await record(session_factory, project, "on_track") == 0  # no stored status counts as on track
+    assert await record(session_factory, project, "behind", -6) == 2
+    rows = await notices(session_factory)
+    assert {row[0] for row in rows} == {ids["c1"], ids["c2"]}  # not the inactive one, the other project's, the engineer or the manager
+    assert {row[1:] for row in rows} == {("behind", "Now behind.", "progress_status", None)}
+    async with session_factory() as session:
+        stored = await session.get(ProjectProgressStatus, project)
+    assert (stored.status, stored.as_of, stored.slippage) == ("behind", date(2026, 10, 20), -6)
+
+
+async def test_the_same_status_again_sends_nothing(session_factory, site) -> None:
+    project, _ = site
+    assert await record(session_factory, project, "behind", -6) == 2
+    assert await record(session_factory, project, "behind", -9) == 0
+    assert await record(session_factory, project, "behind", -5) == 0
+    assert len(await notices(session_factory)) == 2
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [("behind", 2), ("critical", 2)],
+        [("critical", 2), ("behind", 2)],
+        [("behind", 2), ("ahead", 2)],
+        [("ahead", 2), ("far_ahead", 2)],
+        [("far_ahead", 2), ("ahead", 2)],
+        [("behind", 2), ("on_track", 0), ("behind", 2)],  # back on track sends nothing, but resets
+        [("critical", 2), ("on_track", 0), ("on_track", 0), ("far_ahead", 2)],
+    ],
+    ids=["behind-critical", "critical-behind", "behind-ahead", "ahead-far_ahead", "far_ahead-ahead", "via-on-track", "on-track-twice"],
+)
+async def test_every_change_to_a_notified_status_notifies(session_factory, site, steps) -> None:
+    project, _ = site
+    for status, created in steps:
+        assert await record(session_factory, project, status) == created, status
+    assert len(await notices(session_factory)) == sum(created for _, created in steps)
+
+
+async def test_the_last_status_survives_a_new_session(session_factory, site) -> None:
+    project, _ = site
+    await record(session_factory, project, "critical", -20)
+    # A new session (as after a restart) reads the stored status: no second notice.
+    assert await record(session_factory, project, "critical", -25) == 0
+
+
+# --- Triggers (API) -------------------------------------------------------------------------------------
+# The real "today" (UTC) is used, after every planned date of these activities (January 2026).
+
+
+async def contractor_notices(client, people) -> list[dict]:  # noqa: F811
+    body = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()
+    return [item for item in body["notifications"] if item["kind"] == "progress_status"]
+
+
+async def test_saving_a_link_notifies_the_project_contractor_once(client, people, project_id, model, session_factory) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    assert await contractor_notices(client, people) == []  # a plan without recorded accomplishment: no status yet
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging", "B2 pouring"]))["id"]
+    juan = people["headers"]["juan"]
+
+    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)).status_code == 200
+    # Planned 100% (all past). Actual: A1 40% x 2/3 = 26.67%.
+    today = datetime.now(timezone.utc).date().isoformat()
+    (notice,) = await contractor_notices(client, people)
+    assert notice["letter"] is None and notice["read"] is False
+    assert notice["progress"]["status"] == "critical" and notice["progress"]["project_id"] == project_id
+    assert notice["progress"]["message"] == f"As of {today} the project is critically behind schedule: planned 100%, actual 26.67%, slippage -73.33%."
+
+    # Correcting the value keeps the status: nothing new.
+    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=30)).status_code == 200
+    assert len(await contractor_notices(client, people)) == 1
+
+    # Only the project's contractor is notified.
+    async with session_factory() as session:
+        recipients = (await session.execute(select(User.username).join(ContractorNotification, ContractorNotification.recipient_id == User.id))).scalars().all()
+    assert recipients == ["pedro"]
+    # The notice can be marked read like a letter.
+    read = await client.post(f"/api/v1/notifications/{notice['id']}/read", headers=people["headers"]["pedro"])
+    assert read.status_code == 200 and read.json()["read"] is True and read.json()["progress"]["status"] == "critical"
+
+
+async def test_back_on_track_sends_nothing_and_a_pert_cpm_change_notifies(client, people, project_id, model) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging", "B2 pouring"]))["id"]
+    juan = people["headers"]["juan"]
+    await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)  # critical: 1 notice
+    await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=50)  # 66.67%: still critical
+    await link(client, juan, project_id, logbook, 1, link_type="activity", activity_code="B2", percent=100)  # 100%: on track
+    assert [item["progress"]["status"] for item in await contractor_notices(client, people)] == ["critical"]
+
+    # The contractor adds C3 (10 days after B2, all in the past): planned 100%, actual 60% -> critical again.
+    await save_activities(client, people, project_id, [*ACTIVITIES, {"code": "C3", "description": "Column forms", "duration_days": 10, "predecessors": ["B2"]}])
+    statuses = [item["progress"]["status"] for item in await contractor_notices(client, people)]
+    assert statuses == ["critical", "critical"]  # newest first; the second one comes from the PERT-CPM change
+
+
+async def test_letters_still_appear_beside_progress_notices(client, people, project_id, model) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]
+    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
+    sent = await client.post(
+        f"/api/v1/projects/{project_id}/letters", headers=people["headers"]["ana"],
+        json={"recipient_id": people["ids"]["pedro"], "category": "project_concern", "subject": "Slippage", "body": "Please submit a catch-up plan."},
+    )
+    assert sent.status_code == 201, sent.text
+    body = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()
+    assert [item["kind"] for item in body["notifications"]] == ["letter", "progress_status"]  # newest first
+    assert body["unread_count"] == 2
+    assert body["notifications"][0]["letter"]["subject"] == "Slippage" and body["notifications"][0]["progress"] is None
+    # Other roles have no notifications at all.
+    assert (await client.get("/api/v1/notifications", headers=people["headers"]["juan"])).status_code == 403

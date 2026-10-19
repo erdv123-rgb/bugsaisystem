@@ -550,12 +550,29 @@ class NotificationLetterResponse(BaseModel):
     sent_at: datetime
 
 
+ProgressStatusName = Literal["far_ahead", "ahead", "on_track", "behind", "critical"]
+
+
+class NotificationProgressResponse(BaseModel):
+    """A change of the project's progress status (far ahead, ahead, behind or critical)."""
+
+    project_id: str
+    project_name: str
+    project_code: str
+    status: ProgressStatusName
+    message: str
+
+
 class ContractorNotificationResponse(BaseModel):
+    """A letter from a manager (letter set) or a progress status notice (progress set)."""
+
     id: str
+    kind: Literal["letter", "progress_status"]
     read: bool
     read_at: datetime | None
     created_at: datetime
-    letter: NotificationLetterResponse
+    letter: NotificationLetterResponse | None
+    progress: NotificationProgressResponse | None = None
 
 
 class ContractorNotificationsResponse(BaseModel):
@@ -771,7 +788,7 @@ class ProjectProgressResponse(BaseModel):
     planned_percent: float | None
     actual_percent: float | None
     slippage: float | None
-    status: Literal["far_ahead", "ahead", "on_track", "behind", "critical"] | None
+    status: ProgressStatusName | None
     thresholds: dict[str, float]
     verified_logbooks: int
     last_verified_date: date | None

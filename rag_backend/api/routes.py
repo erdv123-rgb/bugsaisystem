@@ -56,6 +56,7 @@ from rag_backend.api.schemas import (
     LoginResponse,
     ManagerAlertResponse,
     NotificationLetterResponse,
+    NotificationProgressResponse,
     MissingDataResponse,
     PertCpmBaseline,
     PertCpmRevisionResponse,
@@ -86,6 +87,7 @@ from rag_backend.database.repositories import (
     LetterRepository,
     LogbookLineLinkRepository,
     ManagerAlertRepository,
+    ProgressStatusRepository,
     PertCpmRevisionRepository,
     ProjectActivityRepository,
     ProjectRepository,
@@ -197,6 +199,7 @@ from rag_backend.services.progress import (
     check_new_entry,
     project_progress,
     recorded_percent,
+    status_message,
     uses_quantity,
 )
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
@@ -1350,16 +1353,26 @@ async def list_manager_alerts(
 
 def _notification_response(row: tuple) -> ContractorNotificationResponse:
     notification, letter, project, revision = row
-    return ContractorNotificationResponse(
-        id=str(notification.id),
-        read=notification.read_at is not None,
-        read_at=notification.read_at,
-        created_at=notification.created_at,
-        letter=NotificationLetterResponse(
+    letter_response = progress_response = None
+    if letter is not None:
+        letter_response = NotificationLetterResponse(
             id=str(letter.id), project_id=str(project.id), project_name=project.name, project_code=project.project_code,
             sender=letter.sender_username, category=letter.category, subject=letter.subject, body=letter.body,
             revision_number=revision.revision_number if revision else None, sent_at=letter.sent_at,
-        ),
+        )
+    else:
+        progress_response = NotificationProgressResponse(
+            project_id=str(project.id), project_name=project.name, project_code=project.project_code,
+            status=notification.progress_status, message=notification.message,
+        )
+    return ContractorNotificationResponse(
+        id=str(notification.id),
+        kind=notification.kind,
+        read=notification.read_at is not None,
+        read_at=notification.read_at,
+        created_at=notification.created_at,
+        letter=letter_response,
+        progress=progress_response,
     )
 
 
@@ -1563,15 +1576,18 @@ async def replace_project_activities(
             )
         )
     await ProjectActivityRepository(db_session).replace(project.id, rows)
+    # A changed plan changes the planned % and so the progress status.
+    await update_progress_status(project.id, db_session)
     return await _activities_response(project, db_session)
 
 
 # --- Construction recommendations --------------------------------------------------------
 # Gemini recommends from the project's own data only: the project record and dates, the
 # PERT-CPM baseline record and the forecast at the project's coordinates. Each answer must
-# cite that data and is checked before it is shown. Activities, Daily Log Book entries,
-# progress and costs are reported as missing until the system stores them. Nothing is
-# saved or changed: the recommendations are decision support for the Site Engineer and Manager.
+# cite that data and is checked before it is shown. The contractor's PERT-CPM activities and
+# the progress from verified Daily Log Books are added once they exist; data the system does
+# not store yet is reported as missing. Nothing is saved or changed: the recommendations are
+# decision support for the Site Engineer and Manager.
 
 require_recommendation_user = require_roles(*RECOMMENDATION_ROLES)
 
@@ -2136,6 +2152,7 @@ async def save_logbook_line_link(
         await repository.save(link, before=before, changed_by=current_user.username)
     except IntegrityError:
         raise HTTPException(status_code=409, detail="This line was linked at the same time by someone else. Reload the page and try again.") from None
+    await update_progress_status(logbook.project_id, db_session)
     return await _links_response(logbook, db_session)
 
 
@@ -2156,7 +2173,30 @@ async def remove_logbook_line_link(
     if link is None:
         raise HTTPException(status_code=404, detail="Link not found.")
     await repository.remove(link, changed_by=current_user.username)
+    await update_progress_status(logbook.project_id, db_session)
     return await _links_response(logbook, db_session)
+
+
+async def update_progress_status(project_id: uuid.UUID, db_session: AsyncSession) -> None:
+    """After a link is saved, corrected or removed, or the PERT-CPM changes: store the project's
+    status as of today (UTC) and notify its contractors when it changed to far ahead, ahead,
+    behind or critical. Nothing is evaluated before any accomplishment is recorded (a status
+    without site data would only reflect missing logbook links). A failure here never undoes the
+    change that triggered it; it is logged."""
+    try:
+        project = await db_session.get(Project, project_id)
+        if project is None:
+            return
+        progress, _, _ = await load_project_progress(project, db_session, datetime.now(timezone.utc).date())
+        if progress is None or progress.entries_counted == 0:
+            return
+        await ProgressStatusRepository(db_session).record(
+            project.id, status=progress.status, as_of=progress.as_of, planned=progress.planned_percent,
+            actual=progress.actual_percent, slippage=progress.slippage, message=status_message(progress),
+        )
+    except Exception as error:
+        await db_session.rollback()
+        logger.warning("Progress status of project %s could not be updated: %s", project_id, error)
 
 
 async def load_project_progress(project: Project, db_session: AsyncSession, as_of: date) -> tuple[ProjectProgress | None, int, date | None]:
