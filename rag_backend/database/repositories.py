@@ -9,6 +9,8 @@ from rag_backend.database.models import (
     ContractorNotification,
     DailyLogbook,
     DocumentMetadata,
+    LogbookLineLink,
+    LogbookLineLinkHistory,
     ManagerAlert,
     PertCpmRevision,
     Project,
@@ -642,3 +644,88 @@ class DailyLogbookRepository:
             await self.session.rollback()
             raise
         return True
+
+    async def verified_summary(self, project_id: uuid.UUID) -> tuple[int, date | None]:
+        """How many logbooks of the project are verified, and the latest verified log date."""
+        result = await self.session.execute(
+            select(func.count(), func.max(DailyLogbook.log_date)).where(
+                DailyLogbook.project_id == project_id, DailyLogbook.status == "verified"
+            )
+        )
+        count, latest = result.one()
+        return int(count or 0), latest
+
+
+def link_values(link: LogbookLineLink) -> dict:
+    """A link's values for the history (JSON)."""
+    return {
+        "link_type": link.link_type,
+        "activity_code": link.activity_code,
+        "quantity": link.quantity,
+        "unit": link.unit,
+        "percent": link.percent,
+        "line_text": link.line_text,
+    }
+
+
+class LogbookLineLinkRepository:
+    """Links of verified logbook lines to PERT-CPM activities; every change is written to the
+    history in the same commit."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_for_logbook(self, logbook_id: uuid.UUID) -> list[LogbookLineLink]:
+        result = await self.session.execute(select(LogbookLineLink).where(LogbookLineLink.logbook_id == logbook_id))
+        return list(result.scalars().all())
+
+    async def list_activity_links(self, project_id: uuid.UUID) -> list[LogbookLineLink]:
+        """Every activity link (with its accomplishment) of the project, oldest date first."""
+        result = await self.session.execute(
+            select(LogbookLineLink)
+            .where(LogbookLineLink.project_id == project_id, LogbookLineLink.link_type == "activity")
+            .order_by(LogbookLineLink.log_date, LogbookLineLink.entered_at)
+        )
+        return list(result.scalars().all())
+
+    async def history(self, logbook_id: uuid.UUID) -> list[LogbookLineLinkHistory]:
+        result = await self.session.execute(
+            select(LogbookLineLinkHistory)
+            .where(LogbookLineLinkHistory.logbook_id == logbook_id)
+            .order_by(LogbookLineLinkHistory.changed_at)
+        )
+        return list(result.scalars().all())
+
+    async def save(self, link: LogbookLineLink, *, before: dict | None, changed_by: str) -> LogbookLineLink:
+        """Create (before=None) or update a link, with its history row, in one commit."""
+        try:
+            self.session.add(link)
+            await self.session.flush()
+            self.session.add(
+                LogbookLineLinkHistory(
+                    project_id=link.project_id, logbook_id=link.logbook_id, link_id=link.id, category=link.category,
+                    line_index=link.line_index, action="created" if before is None else "updated",
+                    before=before, after=link_values(link), changed_by=changed_by,
+                )
+            )
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(link)
+        return link
+
+    async def remove(self, link: LogbookLineLink, *, changed_by: str) -> None:
+        """Remove a link (the line becomes "not linked"); the history keeps what it was."""
+        try:
+            self.session.add(
+                LogbookLineLinkHistory(
+                    project_id=link.project_id, logbook_id=link.logbook_id, link_id=link.id, category=link.category,
+                    line_index=link.line_index, action="removed", before=link_values(link), after=None, changed_by=changed_by,
+                )
+            )
+            await self.session.execute(delete(LogbookLineLink).where(LogbookLineLink.id == link.id))
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise

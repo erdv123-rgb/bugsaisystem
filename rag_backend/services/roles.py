@@ -71,6 +71,14 @@ LOGBOOK_UPLOADER_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 # Review, verify and delete an unverified draft.
 LOGBOOK_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 LOGBOOK_STATUSES: tuple[str, ...] = ("needs_review", "verified")
+# Actual progress (Stage 2): the project's site engineer links the activity lines of a
+# VERIFIED logbook to PERT-CPM activity codes and records that day's accomplishment, only on
+# projects they are a member of. Everyone who can open the project may view the progress.
+PROGRESS_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
+# "activity": the line is work on a PERT-CPM activity; "not_activity": e.g. housekeeping.
+LINE_LINK_TYPES: tuple[str, ...] = ("activity", "not_activity")
+LINE_LINK_ACTIONS: tuple[str, ...] = ("created", "updated", "removed")
+
 # Every document type stored with its original file (document_metadata.document_type).
 STORED_DOCUMENT_TYPES: tuple[str, ...] = (*PROJECT_DOCUMENT_UPLOADERS, DAILY_LOGBOOK)
 

@@ -27,6 +27,8 @@ from rag_backend.services.roles import (
     ALERT_KINDS,
     ALL_ROLES,
     LETTER_CATEGORIES,
+    LINE_LINK_ACTIONS,
+    LINE_LINK_TYPES,
     LOGBOOK_STATUSES,
     PENDING,
     REVISION_STATUSES,
@@ -403,3 +405,85 @@ class DailyLogbook(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
     )
+
+
+LINE_LINK_CHECKS = (
+    CheckConstraint(_in_list("link_type", LINE_LINK_TYPES), name="ck_logbook_line_links_type"),
+    CheckConstraint("line_index >= 0", name="ck_logbook_line_links_line_index"),
+    CheckConstraint("quantity IS NULL OR quantity >= 0", name="ck_logbook_line_links_quantity"),
+    CheckConstraint("percent IS NULL OR (percent >= 0 AND percent <= 100)", name="ck_logbook_line_links_percent"),
+    # An activity link has a code and exactly one of quantity or percent; a line that is not a
+    # PERT-CPM activity has none of them.
+    CheckConstraint(
+        "(link_type = 'activity' AND activity_code IS NOT NULL AND (quantity IS NULL) <> (percent IS NULL))"
+        " OR (link_type = 'not_activity' AND activity_code IS NULL AND quantity IS NULL AND percent IS NULL)",
+        name="ck_logbook_line_links_fields",
+    ),
+)
+
+
+class LogbookLineLink(Base):
+    """One activity line of a VERIFIED Daily Logbook, linked by the site engineer to a PERT-CPM
+    activity together with that day's accomplishment (Stage 2, actual progress).
+
+    The logbook itself is never changed: the line is identified by its category and its index
+    in the verified values, and its text is kept as it was. The activity is referenced by its
+    CODE, not by the project_activities row, because the contractor's save replaces those rows;
+    progress for a code that is no longer in the PERT-CPM is kept and reported, never deleted.
+    """
+
+    __tablename__ = "logbook_line_links"
+    __table_args__ = (
+        UniqueConstraint("logbook_id", "category", "line_index", name="uq_logbook_line_links_line"),
+        *LINE_LINK_CHECKS,
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    logbook_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("daily_logbooks.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+    line_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    line_text: Mapped[str] = mapped_column(String(500), nullable=False)
+    link_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    activity_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # The logbook's date (copied, so progress can be summed by date without the logbook).
+    log_date: Mapped[date] = mapped_column(Date, nullable=False)
+    # That day's accomplishment: a quantity in the activity's unit (unit kept as it was at entry)
+    # when the activity has a quantity, otherwise a percent of the activity.
+    quantity: Mapped[float | None] = mapped_column(Numeric(16, 3, asdecimal=False), nullable=True)
+    unit: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    percent: Mapped[float | None] = mapped_column(Numeric(6, 3, asdecimal=False), nullable=True)
+    entered_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    entered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
+    )
+
+
+class LogbookLineLinkHistory(Base):
+    """Who created, changed or removed a line link and when, with the values before and after.
+    Kept when the link itself is removed (no foreign key to the link)."""
+
+    __tablename__ = "logbook_line_link_history"
+    __table_args__ = (CheckConstraint(_in_list("action", LINE_LINK_ACTIONS), name="ck_logbook_line_link_history_action"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    logbook_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("daily_logbooks.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    link_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+    line_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    before: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    changed_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
