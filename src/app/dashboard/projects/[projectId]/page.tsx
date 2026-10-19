@@ -16,6 +16,7 @@ import { canEditLogbooks, logbooksPagePath } from "@/lib/daily-logbooks";
 import { canReviewRevision, canSendLetters, canUploadRevision } from "@/lib/dashboard-feeds";
 import { loadProjectLetters, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
 import { isUuid } from "@/lib/ids";
+import { manilaToday } from "@/lib/local-date";
 import { projectCoordinates } from "@/lib/project-detail";
 import { canEditProjectLocation } from "@/lib/project-location";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
@@ -45,7 +46,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   const coordinates = projectCoordinates(project);
   const [weather, activities] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProjectActivities(project.id)]);
   const managing = canSendLetters(user.role);
-  const today = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in the server's local time zone
+  const today = manilaToday(); // the projects' local date, as the backend uses
   const [revisions, letters, members, logbooks, progress] = await Promise.all([
     loadProjectRevisions(project.id),
     managing ? loadProjectLetters(project.id) : null,

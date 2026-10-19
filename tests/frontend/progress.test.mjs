@@ -21,6 +21,7 @@ import {
   suggestMatches,
   WEIGHTING_LABELS,
 } from "../../src/lib/progress.ts";
+import { manilaToday, PROJECT_TIME_ZONE } from "../../src/lib/local-date.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -187,6 +188,22 @@ describe("reading the backend's answers", () => {
     }
     assert.equal(parseProjectProgress({ available: true, as_of: "2026-01-10", status: "early", thresholds: {} }).status, null);
     assert.equal(parseProjectProgress({ as_of: "x" }), null);
+  });
+});
+
+describe("the projects' local date", () => {
+  it("is the Manila date, whatever the server's time zone", () => {
+    assert.equal(PROJECT_TIME_ZONE, "Asia/Manila");
+    assert.equal(manilaToday(new Date("2026-01-06T15:59:00Z")), "2026-01-06"); // 23:59 in Manila
+    assert.equal(manilaToday(new Date("2026-01-06T16:00:00Z")), "2026-01-07"); // midnight in Manila
+    assert.equal(manilaToday(new Date("2026-01-06T23:30:00Z")), "2026-01-07"); // 07:30 the next day
+  });
+
+  it("is used for the progress and the logbook upload, never the server's own date", () => {
+    for (const page of ["src/app/dashboard/projects/[projectId]/page.tsx", "src/app/dashboard/projects/[projectId]/logbooks/page.tsx"]) {
+      assert.match(source(page), /const today = manilaToday\(\);/, page);
+      assert.doesNotMatch(source(page), /toLocaleDateString\("en-CA"\)/, page);
+    }
   });
 });
 

@@ -144,6 +144,7 @@ from rag_backend.services.google_oauth_service import (
     validate_id_token,
 )
 from rag_backend.services.ingestion_service import DocumentIngestionService
+from rag_backend.services import local_time
 from rag_backend.services.llm_service import GeminiChatService
 from rag_backend.services.parser_service import LlamaParseService
 from rag_backend.services.rag_service import NO_DOCUMENTS_MESSAGE, DocumentRAGService
@@ -1613,8 +1614,9 @@ async def generate_project_recommendations(
         except WeatherUnavailableError as error:
             logger.warning("Weather unavailable for recommendations on project %s: %s", project.id, error)
             weather_status = "unavailable"
-    # The project's local date: the forecast's first day (Open-Meteo uses the site's time zone).
-    today = date.fromisoformat(forecast.daily[0].date) if forecast else datetime.now(timezone.utc).date()
+    # The project's local date: the forecast's first day (Open-Meteo uses the site's time zone),
+    # otherwise today in Manila.
+    today = date.fromisoformat(forecast.daily[0].date) if forecast else local_time.today()
 
     activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
     progress, verified_logbooks, last_verified = await load_project_progress(project, db_session, today)
@@ -2179,7 +2181,7 @@ async def remove_logbook_line_link(
 
 async def update_progress_status(project_id: uuid.UUID, db_session: AsyncSession) -> None:
     """After a link is saved, corrected or removed, or the PERT-CPM changes: store the project's
-    status as of today (UTC) and notify its contractors when it changed to far ahead, ahead,
+    status as of today in Manila (local_time) and notify its contractors when it changed to far ahead, ahead,
     behind or critical. Nothing is evaluated before any accomplishment is recorded (a status
     without site data would only reflect missing logbook links). A failure here never undoes the
     change that triggered it; it is logged."""
@@ -2187,7 +2189,7 @@ async def update_progress_status(project_id: uuid.UUID, db_session: AsyncSession
         project = await db_session.get(Project, project_id)
         if project is None:
             return
-        progress, _, _ = await load_project_progress(project, db_session, datetime.now(timezone.utc).date())
+        progress, _, _ = await load_project_progress(project, db_session, local_time.today())
         if progress is None or progress.entries_counted == 0:
             return
         await ProgressStatusRepository(db_session).record(
@@ -2215,10 +2217,10 @@ async def get_project_progress(
     current_user: CurrentUser = Depends(require_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> ProjectProgressResponse:
-    """Planned vs. actual progress and slippage as of a date (default: today, UTC)."""
+    """Planned vs. actual progress and slippage as of a date (default: today in Manila)."""
     project = await _accessible_project(project_id, current_user, db_session)
     try:
-        day = date.fromisoformat(as_of.strip()) if as_of else datetime.now(timezone.utc).date()
+        day = date.fromisoformat(as_of.strip()) if as_of else local_time.today()
     except ValueError:
         raise HTTPException(status_code=422, detail="Enter the as-of date as YYYY-MM-DD.") from None
     progress, verified, latest = await load_project_progress(project, db_session, day)

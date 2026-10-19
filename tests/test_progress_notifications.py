@@ -13,6 +13,7 @@ from sqlalchemy import select
 
 from rag_backend.database.models import ContractorNotification, Project, ProjectMember, ProjectProgressStatus, User
 from rag_backend.database.repositories import ProgressStatusRepository
+from rag_backend.services import local_time
 
 from test_daily_logbooks import model, project_id, storage  # noqa: F401
 from test_progress_api import ACTIVITIES, CIVIL, link, logbook_with_lines, save_activities
@@ -118,7 +119,7 @@ async def test_saving_a_link_notifies_the_project_contractor_once(client, people
 
     assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)).status_code == 200
     # Planned 100% (all past). Actual: A1 40% x 2/3 = 26.67%.
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = local_time.today().isoformat()
     (notice,) = await contractor_notices(client, people)
     assert notice["letter"] is None and notice["read"] is False
     assert notice["progress"]["status"] == "critical" and notice["progress"]["project_id"] == project_id
@@ -150,6 +151,36 @@ async def test_back_on_track_sends_nothing_and_a_pert_cpm_change_notifies(client
     await save_activities(client, people, project_id, [*ACTIVITIES, {"code": "C3", "description": "Column forms", "duration_days": 10, "predecessors": ["B2"]}])
     statuses = [item["progress"]["status"] for item in await contractor_notices(client, people)]
     assert statuses == ["critical", "critical"]  # newest first; the second one comes from the PERT-CPM change
+
+
+# --- The Manila date, never the UTC date ---------------------------------------------------------------
+
+
+def at_utc(monkeypatch, *args) -> None:
+    """Freeze the backend's clock at this UTC time."""
+    monkeypatch.setattr(local_time, "now_utc", lambda: datetime(*args, tzinfo=timezone.utc))
+
+
+def test_today_is_the_manila_date(monkeypatch) -> None:
+    at_utc(monkeypatch, 2026, 1, 6, 15, 59)  # 23:59 in Manila
+    assert local_time.today() == date(2026, 1, 6)
+    at_utc(monkeypatch, 2026, 1, 6, 16, 0)  # midnight in Manila
+    assert local_time.today() == date(2026, 1, 7)
+    at_utc(monkeypatch, 2026, 1, 6, 23, 30)  # 07:30 the next day in Manila
+    assert local_time.today() == date(2026, 1, 7)
+
+
+async def test_the_notice_shows_the_manila_date_at_23_30_utc(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+    at_utc(monkeypatch, 2026, 1, 6, 23, 30)  # 2026-01-07 07:30 in Manila
+    await save_activities(client, people, project_id)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
+    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=5)
+    (notice,) = await contractor_notices(client, people)
+    # On 2026-01-07 A1 is planned 30% (day 3 of 10): 30% x 2/3 = 20%. Actual 10% x 2/3 = 6.67%.
+    assert notice["progress"]["message"] == "As of 2026-01-07 the project is behind schedule: planned 20%, actual 6.67%, slippage -13.33%."
+    # The progress endpoint's default date is the same Manila date.
+    body = (await client.get(f"/api/v1/projects/{project_id}/progress", headers=people["headers"]["juan"])).json()
+    assert body["as_of"] == "2026-01-07"
 
 
 async def test_letters_still_appear_beside_progress_notices(client, people, project_id, model) -> None:  # noqa: F811

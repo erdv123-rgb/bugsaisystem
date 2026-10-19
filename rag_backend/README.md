@@ -513,7 +513,7 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
 | `GET /projects/{id}/logbooks/{logbook_id}/links` | anyone who can open the project | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "quantity" \| "percent" }`: link a line or correct its link (409 for a logbook still under review) |
 | `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Remove a link; the line becomes "not linked" |
-| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, the activity table and the S-curve points (default date: today, UTC) |
+| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, the activity table and the S-curve points (default date: today in Manila) |
 
 Users who cannot open the project get the same 404 as the other project routes. The editor
 role is `PROGRESS_EDITOR_ROLES` in `roles.py`.
@@ -528,6 +528,14 @@ role is `PROGRESS_EDITOR_ROLES` in `roles.py`.
 - `logbook_line_link_history`: every creation, correction and removal, with the values before
   and after, who and when (kept when a link is removed).
 
+### Dates
+
+"Today" for progress and the contractors' notices is the **Manila date** (Asia/Manila,
+UTC+8, no daylight saving time; `rag_backend/services/local_time.py` and
+`src/lib/local-date.ts`), never the UTC date or the server's own time zone. At 23:30 UTC it
+is already the next day in Manila. The recommendations use the forecast's first day (the
+site's local date) and fall back to the Manila date.
+
 ### Contractor notifications on status changes
 
 When a project's status **changes** to far ahead, ahead, behind or critical, every active
@@ -535,7 +543,7 @@ contractor member of that project gets a notification in **Notifications** on th
 dashboard (the same list as the managers' letters), for example *"As of 2026-10-20 the project
 is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
-- The status is evaluated (as of today, UTC) after a link is saved, corrected or removed, and
+- The status is evaluated (as of today in Manila) after a link is saved, corrected or removed, and
   after the contractor saves the PERT-CPM activities. It is not evaluated before any
   accomplishment has been recorded, since without site data the status would only reflect
   missing links.
