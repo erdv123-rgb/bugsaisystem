@@ -457,6 +457,87 @@ the LlamaParse transcription of logbooks read before migration `0009`; it is emp
   project, open the project's **Daily logbooks**, upload a scan with its date, then review,
   correct and verify it, and open it in the official form view.
 
+## Actual progress (verified logbooks vs. the PERT-CPM)
+
+The project's Site Engineer links each construction activity line of a **verified** Daily
+Logbook to an activity code of the contractor's PERT-CPM (`project_activities`) and records
+that day's accomplishment. The system only **suggests** a match (an activity code written in
+the line, or matching description words with glossary abbreviations written out); every link
+is chosen and saved by the Site Engineer. A line can also be marked "not a PERT-CPM activity"
+(for example housekeeping); lines not linked yet stay listed as "not linked". The verified
+logbook itself is never changed. Links reference the activity **code**, because the
+contractor's save replaces the activity rows; progress for a code that is later removed from
+the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
+
+### Formulas (`rag_backend/services/progress.py`, computed on the backend only)
+
+- **Day convention:** an activity of D days runs on `planned_start .. planned_finish`
+  (inclusive), and progress is counted at the end of each day.
+- **Planned % of an activity on day d:** 0 before `planned_start`, 100 from `planned_finish`
+  on, otherwise `(d − planned_start + 1) / D × 100` (day 1 of a 4-day activity = 25%). A
+  milestone (D = 0) is 0% before its date and 100% from it.
+- **Accomplishment entered:** a quantity in the activity's unit when the activity has a
+  quantity above 0 (counted as `quantity / activity quantity × 100`, as on the SWA), otherwise
+  a percent of the activity. A value that would take the activity above 100% is refused with
+  what can still be recorded.
+- **Actual % of an activity:** the sum of its accomplishment up to the date (never above 100).
+  Actual start = first date with accomplishment above 0; actual finish = the date it reached 100%.
+- **Weight:** `amount / total amount` when every activity has an amount above 0, otherwise
+  `duration / total duration` (milestones then weigh 0). The method used is shown.
+- **Project planned % and actual %:** `Σ weight × activity %`.
+- **Slippage:** `actual % − planned %` (negative = behind), as in the monthly report.
+  Status: **behind** at ≤ −5, **critical** at ≤ −15 percentage points, otherwise on track
+  (`SLIPPAGE_BEHIND`, `SLIPPAGE_CRITICAL`).
+- **Delay days:** `max(0, finish − planned_finish)`, where finish is the actual finish, or a
+  forecast: from the current rate (`actual % / days from actual start to the last
+  accomplishment`), never before today; an activity not started after its planned start is
+  assumed to start today. **Late critical activity:** on the critical path and delayed, or
+  below its planned %.
+- **S-curve:** cumulative planned % and actual % per day, from the schedule's first day to
+  the later of its last day and today; the actual line stops at the latest verified logbook.
+
+### Endpoints (under `/api/v1`)
+
+| Method and path | Who | Purpose |
+|-----------------|-----|---------|
+| `GET /projects/{id}/logbooks/{logbook_id}/links` | anyone who can open the project | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
+| `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "quantity" \| "percent" }`: link a line or correct its link (409 for a logbook still under review) |
+| `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Remove a link; the line becomes "not linked" |
+| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, the activity table and the S-curve points (default date: today, UTC) |
+
+Users who cannot open the project get the same 404 as the other project routes. The editor
+role is `PROGRESS_EDITOR_ROLES` in `roles.py`.
+
+### Database (migration `0010`)
+
+- `logbook_line_links`: one row per linked line (`UNIQUE(logbook_id, category, line_index)`),
+  with the project, the verified logbook, the line's text, `link_type`, `activity_code`,
+  `log_date`, `quantity` + `unit` **or** `percent`, `entered_by/at`, `updated_by/at`. Check
+  constraints: `quantity >= 0`, `percent` 0–100, and an activity link has a code and exactly
+  one of quantity or percent.
+- `logbook_line_link_history`: every creation, correction and removal, with the values before
+  and after, who and when (kept when a link is removed).
+
+### AI recommendations
+
+Once accomplishment has been recorded, the recommendations receive progress facts: `G0`
+(planned %, actual %, slippage, status, weighting, verified logbooks, late critical activities)
+and `G1…G20` (the activities behind schedule, late critical ones first). "Actual
+accomplishment" is then no longer listed as missing data. The citation check is unchanged:
+every number in a recommendation must appear in a cited fact.
+
+### Testing progress
+
+- **Automated:** `python -m pytest tests/test_progress.py` (the formulas) and
+  `python -m pytest tests/test_progress_api.py` (linking, permissions, logbooks under review
+  refused, corrections and removals with history, totals, orphaned codes, AI facts), and
+  `npm test` (`tests/frontend/progress.test.mjs`: suggestions, input checks, S-curve points,
+  labels).
+- **By hand:** as the contractor, upload the PERT-CPM and enter its activities; as the Site
+  Engineer, verify a daily logbook, then use **Link to PERT-CPM** on it for each activity line.
+  The project page's **Progress** card then shows planned vs. actual, the S-curve and the
+  activity table.
+
 ## Running the tests
 
 ```bash
