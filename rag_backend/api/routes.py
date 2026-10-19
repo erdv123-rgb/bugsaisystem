@@ -26,8 +26,17 @@ from rag_backend.api.schemas import (
     ContractorNotificationsResponse,
     CreateProjectRequest,
     CurrentUserResponse,
+    ActivityProgressResponse,
+    CurvePointResponse,
     DailyLogbookResponse,
     DailyLogbookSummaryResponse,
+    LinkableActivityResponse,
+    LineLinkResponse,
+    LogbookLineResponse,
+    LogbookLinksResponse,
+    OrphanedProgressResponse,
+    ProjectProgressResponse,
+    SaveLineLinkRequest,
     DashboardResponse,
     DeletedDocumentResponse,
     DeletedLogbookResponse,
@@ -75,17 +84,20 @@ from rag_backend.database.repositories import (
     DailyLogbookRepository,
     DocumentMetadataRepository,
     LetterRepository,
+    LogbookLineLinkRepository,
     ManagerAlertRepository,
     PertCpmRevisionRepository,
     ProjectActivityRepository,
     ProjectRepository,
     UserRepository,
+    link_values,
     upload_alert,
 )
 from rag_backend.middleware import verify_api_key
 from rag_backend.database.models import (
     DailyLogbook,
     DocumentMetadata,
+    LogbookLineLink,
     ManagerAlert,
     PertCpmRevision,
     Project,
@@ -153,6 +165,7 @@ from rag_backend.services.roles import (
     PROJECT_DOCUMENT_UPLOADERS,
     PROJECT_LOCATION_EDITOR_ROLES,
     PROJECT_MEMBER_MANAGER_ROLES,
+    PROGRESS_EDITOR_ROLES,
     RECOMMENDATION_ROLES,
     WEATHER_ADVISORY_ROLES,
 )
@@ -160,15 +173,29 @@ from rag_backend.services.document_storage import INLINE_MEDIA_TYPES, DocumentSt
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
 from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient
 from rag_backend.services.logbook_extraction import (
+    ACTIVITY_CATEGORIES,
     MAX_SCAN_BYTES,
     REVIEW_THRESHOLD,
     LogbookDataError,
     LogbookExtractionUnavailableError,
     LogbookReader,
     validate_extraction,
+    load_glossary,
     validate_reviewed_data,
     values_needing_review,
     without_suggestions,
+)
+from rag_backend.services.progress import (
+    SLIPPAGE_BEHIND,
+    SLIPPAGE_CRITICAL,
+    PlannedActivity,
+    ProgressEntry,
+    ProgressError,
+    ProjectProgress,
+    check_new_entry,
+    project_progress,
+    recorded_percent,
+    uses_quantity,
 )
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
 from rag_backend.services.project_context import build_project_context
@@ -1572,8 +1599,10 @@ async def generate_project_recommendations(
     today = date.fromisoformat(forecast.daily[0].date) if forecast else datetime.now(timezone.utc).date()
 
     activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    progress, verified_logbooks, last_verified = await load_project_progress(project, db_session, today)
     context = build_project_context(
-        project, baseline, forecast, weather_status=weather_status, today=today, activities=activities
+        project, baseline, forecast, weather_status=weather_status, today=today, activities=activities,
+        progress=progress, verified_logbooks=verified_logbooks, last_verified=last_verified,
     )
     response = {
         "project_id": str(project.id),
@@ -1951,3 +1980,220 @@ async def delete_daily_logbook(
     if document.storage_key:
         await asyncio.to_thread(document_storage.delete, document.storage_key)
     return DeletedLogbookResponse(deleted=str(logbook_id))
+
+
+# --- Actual progress (Stage 2) ------------------------------------------------------------------
+# The project's site engineer links each activity line of a VERIFIED logbook to a PERT-CPM
+# activity code (or marks it as not a PERT-CPM activity) and records that day's
+# accomplishment. The links live in their own table: the verified logbook is never changed.
+# The system only suggests matches (in the page); nothing is linked automatically. Progress,
+# planned vs. actual and slippage are computed here (services/progress.py), never in the page.
+
+require_progress_editor = require_roles(*PROGRESS_EDITOR_ROLES)
+_cached_glossary = lru_cache(maxsize=1)(load_glossary)
+
+
+def _logbook_lines(logbook: DailyLogbook) -> list[tuple[str, int, str]]:
+    """(category, line index, text) of every activity line in the verified values, in form order."""
+    data = logbook.reviewed_data if logbook.reviewed_data is not None else logbook.extracted_data
+    activities = (data or {}).get("activities") or {}
+    lines = []
+    for category in ACTIVITY_CATEGORIES:
+        for index, line in enumerate(activities.get(category) or []):
+            text = (line or {}).get("value", "") if isinstance(line, dict) else ""
+            if text:
+                lines.append((category, index, text))
+    return lines
+
+
+def _planned(activity: ProjectActivity) -> PlannedActivity:
+    return PlannedActivity(
+        code=activity.code, description=activity.description, duration_days=activity.duration_days,
+        planned_start=activity.planned_start, planned_finish=activity.planned_finish, is_critical=activity.is_critical,
+        quantity=activity.quantity, unit=activity.unit, amount=activity.amount,
+    )
+
+
+def _entry(link: LogbookLineLink) -> ProgressEntry:
+    return ProgressEntry(activity_code=link.activity_code or "", log_date=link.log_date, quantity=link.quantity, percent=link.percent)
+
+
+def _link_response(link: LogbookLineLink, codes: set[str]) -> LineLinkResponse:
+    return LineLinkResponse(
+        id=str(link.id), link_type=link.link_type, activity_code=link.activity_code, quantity=link.quantity, unit=link.unit,
+        percent=link.percent, activity_missing=link.link_type == "activity" and link.activity_code not in codes,
+        entered_by=link.entered_by, entered_at=link.entered_at, updated_by=link.updated_by, updated_at=link.updated_at,
+    )
+
+
+async def _links_response(logbook: DailyLogbook, db_session: AsyncSession) -> LogbookLinksResponse:
+    activities = await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
+    codes = {activity.code for activity in activities}
+    verified = logbook.status == "verified"
+    links = await LogbookLineLinkRepository(db_session).list_for_logbook(logbook.id) if verified else []
+    by_line = {(link.category, link.line_index): link for link in links}
+    entries = [_entry(link) for link in await LogbookLineLinkRepository(db_session).list_activity_links(logbook.project_id)]
+    return LogbookLinksResponse(
+        logbook_id=str(logbook.id),
+        log_date=logbook.log_date,
+        linkable=verified,
+        lines=[
+            LogbookLineResponse(
+                category=category, line_index=index, text=text,
+                link=_link_response(by_line[(category, index)], codes) if (category, index) in by_line else None,
+            )
+            for category, index, text in (_logbook_lines(logbook) if verified else [])
+        ],
+        activities=[
+            LinkableActivityResponse(
+                code=activity.code, description=activity.description, unit=activity.unit, quantity=activity.quantity,
+                uses_quantity=uses_quantity(_planned(activity)),
+                recorded_percent=round(recorded_percent(_planned(activity), [e for e in entries if e.activity_code == activity.code]), 2),
+                planned_start=activity.planned_start, planned_finish=activity.planned_finish,
+            )
+            for activity in activities
+        ],
+        glossary=_cached_glossary(),
+    )
+
+
+@router.get("/projects/{project_id}/logbooks/{logbook_id}/links", response_model=LogbookLinksResponse)
+async def get_logbook_links(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> LogbookLinksResponse:
+    """The verified logbook's activity lines and their links (everyone who can open the project)."""
+    logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    return await _links_response(logbook, db_session)
+
+
+def _not_verified() -> HTTPException:
+    return HTTPException(status_code=409, detail="Only verified logbooks can be linked to the PERT-CPM. Verify the logbook first.")
+
+
+@router.put("/projects/{project_id}/logbooks/{logbook_id}/links", response_model=LogbookLinksResponse)
+async def save_logbook_line_link(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    payload: SaveLineLinkRequest,
+    current_user: CurrentUser = Depends(require_progress_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> LogbookLinksResponse:
+    """Link one line (or correct its link) with that day's accomplishment (member site engineer)."""
+    logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    if logbook.status != "verified":
+        raise _not_verified()
+    line = next(((c, i, t) for c, i, t in _logbook_lines(logbook) if c == payload.category and i == payload.line_index), None)
+    if line is None:
+        raise HTTPException(status_code=404, detail="This activity line is not on the verified logbook.")
+
+    repository = LogbookLineLinkRepository(db_session)
+    existing = next(
+        (link for link in await repository.list_for_logbook(logbook.id) if (link.category, link.line_index) == (line[0], line[1])), None
+    )
+    values: dict = {"link_type": payload.link_type, "activity_code": None, "quantity": None, "unit": None, "percent": None}
+    if payload.link_type == "not_activity":
+        if payload.activity_code or payload.quantity is not None or payload.percent is not None:
+            raise HTTPException(status_code=422, detail="A line that is not a PERT-CPM activity has no activity code or accomplishment.")
+    else:
+        code = (payload.activity_code or "").strip()
+        activities = await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
+        activity = next((a for a in activities if a.code == code), None) or next((a for a in activities if a.code.lower() == code.lower()), None)
+        if activity is None:
+            raise HTTPException(status_code=422, detail=f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
+        planned = _planned(activity)
+        others = [
+            _entry(link) for link in await repository.list_activity_links(logbook.project_id)
+            if link.activity_code == activity.code and (existing is None or link.id != existing.id)
+        ]
+        try:
+            check_new_entry(planned, others, quantity=payload.quantity, percent=payload.percent)
+        except ProgressError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        values.update(
+            activity_code=activity.code,
+            quantity=payload.quantity if uses_quantity(planned) else None,
+            unit=activity.unit if uses_quantity(planned) else None,
+            percent=None if uses_quantity(planned) else payload.percent,
+        )
+
+    if existing is None:
+        link = LogbookLineLink(
+            project_id=logbook.project_id, logbook_id=logbook.id, category=line[0], line_index=line[1], line_text=line[2][:500],
+            log_date=logbook.log_date, entered_by=current_user.username, updated_by=current_user.username, **values,
+        )
+        before = None
+    else:
+        link, before = existing, link_values(existing)
+        for key, value in values.items():
+            setattr(link, key, value)
+        link.updated_by = current_user.username
+    try:
+        await repository.save(link, before=before, changed_by=current_user.username)
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail="This line was linked at the same time by someone else. Reload the page and try again.") from None
+    return await _links_response(logbook, db_session)
+
+
+@router.delete("/projects/{project_id}/logbooks/{logbook_id}/links/{link_id}", response_model=LogbookLinksResponse)
+async def remove_logbook_line_link(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    link_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_progress_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> LogbookLinksResponse:
+    """Remove a link and its accomplishment (the line becomes "not linked"; the history is kept)."""
+    logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    if logbook.status != "verified":
+        raise _not_verified()
+    repository = LogbookLineLinkRepository(db_session)
+    link = next((item for item in await repository.list_for_logbook(logbook.id) if item.id == link_id), None)
+    if link is None:
+        raise HTTPException(status_code=404, detail="Link not found.")
+    await repository.remove(link, changed_by=current_user.username)
+    return await _links_response(logbook, db_session)
+
+
+async def load_project_progress(project: Project, db_session: AsyncSession, as_of: date) -> tuple[ProjectProgress | None, int, date | None]:
+    """The project's progress as of a date, with the number of verified logbooks and the latest one."""
+    activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    links = await LogbookLineLinkRepository(db_session).list_activity_links(project.id)
+    verified, latest = await DailyLogbookRepository(db_session).verified_summary(project.id)
+    progress = project_progress([_planned(a) for a in activities], [_entry(link) for link in links], as_of, actual_through=latest)
+    return progress, verified, latest
+
+
+@router.get("/projects/{project_id}/progress", response_model=ProjectProgressResponse)
+async def get_project_progress(
+    project_id: uuid.UUID,
+    as_of: str | None = None,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectProgressResponse:
+    """Planned vs. actual progress and slippage as of a date (default: today, UTC)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    try:
+        day = date.fromisoformat(as_of.strip()) if as_of else datetime.now(timezone.utc).date()
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter the as-of date as YYYY-MM-DD.") from None
+    progress, verified, latest = await load_project_progress(project, db_session, day)
+    thresholds = {"behind": SLIPPAGE_BEHIND, "critical": SLIPPAGE_CRITICAL}
+    if progress is None:
+        return ProjectProgressResponse(
+            available=False, as_of=day, weighting=None, planned_percent=None, actual_percent=None, slippage=None, status=None,
+            thresholds=thresholds, verified_logbooks=verified, last_verified_date=latest, activities=[], curve=[], orphaned=[],
+        )
+    return ProjectProgressResponse(
+        available=True, as_of=day, weighting=progress.weighting, planned_percent=progress.planned_percent,
+        actual_percent=progress.actual_percent, slippage=progress.slippage, status=progress.status, thresholds=thresholds,
+        verified_logbooks=verified, last_verified_date=latest,
+        activities=[
+            ActivityProgressResponse(**{key: value for key, value in asdict(row).items() if key != "weight"}, weight_percent=round(row.weight * 100, 2))
+            for row in progress.activities
+        ],
+        curve=[CurvePointResponse(day=point.day, planned=point.planned, actual=point.actual) for point in progress.curve],
+        orphaned=[OrphanedProgressResponse(code=item.code, entries=item.entries, last_date=item.last_date) for item in progress.orphaned],
+    )

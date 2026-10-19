@@ -664,3 +664,117 @@ class SaveLogbookReviewRequest(BaseModel):
 
 class DeletedLogbookResponse(BaseModel):
     deleted: str
+
+
+# --- Actual progress (Stage 2) ------------------------------------------------------------------
+
+LineLinkType = Literal["activity", "not_activity"]
+
+
+class LineLinkResponse(BaseModel):
+    id: str
+    link_type: LineLinkType
+    activity_code: str | None
+    quantity: float | None
+    unit: str | None
+    percent: float | None
+    # The code is no longer in the contractor's PERT-CPM (the progress is kept, not counted).
+    activity_missing: bool
+    entered_by: str
+    entered_at: datetime
+    updated_by: str
+    updated_at: datetime
+
+
+class LogbookLineResponse(BaseModel):
+    """One activity line of the verified logbook, with its link (None = not linked)."""
+
+    category: str
+    line_index: int
+    text: str
+    link: LineLinkResponse | None
+
+
+class LinkableActivityResponse(BaseModel):
+    code: str
+    description: str
+    unit: str | None
+    quantity: float | None
+    # True: accomplishment is entered as a quantity in `unit`; False: as a percent.
+    uses_quantity: bool
+    # Everything recorded so far on the activity, all logbooks (percent of the activity, uncapped).
+    recorded_percent: float
+    planned_start: date
+    planned_finish: date
+
+
+class LogbookLinksResponse(BaseModel):
+    logbook_id: str
+    log_date: date
+    # Only a verified logbook can be linked; a logbook still under review has no lines here.
+    linkable: bool
+    lines: list[LogbookLineResponse]
+    activities: list[LinkableActivityResponse]
+    # Construction abbreviations (term, meaning) used for match suggestions.
+    glossary: list[tuple[str, str]]
+
+
+class SaveLineLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: str = Field(min_length=1, max_length=100)
+    line_index: int = Field(ge=0, le=100)
+    link_type: LineLinkType
+    activity_code: str | None = Field(default=None, max_length=20)
+    quantity: float | None = None
+    percent: float | None = None
+
+
+class ActivityProgressResponse(BaseModel):
+    code: str
+    description: str
+    weight_percent: float
+    is_critical: bool
+    planned_start: date
+    planned_finish: date
+    planned_percent: float
+    actual_percent: float
+    slippage: float
+    actual_start: date | None
+    actual_finish: date | None
+    last_progress_date: date | None
+    forecast_finish: date | None
+    delay_days: int
+    late_critical: bool
+    over_recorded: bool
+    unusable_entries: int
+
+
+class CurvePointResponse(BaseModel):
+    day: date
+    planned: float
+    actual: float | None
+
+
+class OrphanedProgressResponse(BaseModel):
+    code: str
+    entries: int
+    last_date: date
+
+
+class ProjectProgressResponse(BaseModel):
+    """Planned vs. actual progress as of a date. available is False without PERT-CPM activities."""
+
+    available: bool
+    as_of: date
+    weighting: Literal["amount", "duration"] | None
+    planned_percent: float | None
+    actual_percent: float | None
+    slippage: float | None
+    status: Literal["on_track", "behind", "critical"] | None
+    thresholds: dict[str, float]
+    verified_logbooks: int
+    last_verified_date: date | None
+    activities: list[ActivityProgressResponse]
+    curve: list[CurvePointResponse]
+    orphaned: list[OrphanedProgressResponse]

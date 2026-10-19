@@ -1,0 +1,282 @@
+"""Actual progress (Stage 2): linking verified logbook lines to PERT-CPM activities, recording
+accomplishment, the progress endpoint, and the progress facts for the AI recommendations.
+
+Gemini is a fake (from test_daily_logbooks). Accounts: maria admin, ana manager, juan/rosa site
+engineers, pedro contractor, nobody pending. juan and pedro are members of the project; rosa is not.
+The project starts 2026-01-05, so A1 (10 days) is planned 01-05..01-14 and B2 (5 days) 01-15..01-19.
+"""
+
+from datetime import date
+
+import pytest
+from sqlalchemy import select
+
+from rag_backend.database.models import DailyLogbook, LogbookLineLinkHistory
+from rag_backend.services.logbook_extraction import LlmActivity
+from rag_backend.services.progress import PlannedActivity, ProgressEntry, project_progress
+from rag_backend.services.project_context import build_project_context
+from rag_backend.services.recommendation_service import LlmRecommendation, check_recommendation
+
+from test_daily_logbooks import confirmed, model, project_id, sample_answer, storage, t, upload, v  # noqa: F401
+from test_daily_logbooks import url as logbook_url
+from test_project_documents import upload_pert
+from test_project_members import people  # noqa: F401
+from test_project_recommendations import make_project
+
+ACTIVITIES = [
+    {"code": "A1", "description": "Excavation for footings", "duration_days": 10, "unit": "cu.m.", "quantity": 50},
+    {"code": "B2", "description": "Pouring of footing concrete", "duration_days": 5, "predecessors": ["A1"]},
+]
+CIVIL = "Civil/ Structural Works"
+
+
+async def save_activities(client, people, project, activities=ACTIVITIES):  # noqa: F811
+    """pedro (the contractor) uploads the PERT-CPM file once, then types in its activities."""
+    detail = await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["pedro"])
+    if detail.json().get("pert_cpm") is None:
+        uploaded = await upload_pert(client, people["headers"]["pedro"], project)
+        assert uploaded.status_code == 201, uploaded.text
+    response = await client.put(f"/api/v1/projects/{project}/activities", json={"activities": activities}, headers=people["headers"]["pedro"])
+    assert response.status_code == 200, response.text
+
+
+async def logbook_with_lines(client, people, project, model, log_date: str, lines: list[str], *, verify: bool = True) -> dict:  # noqa: F811
+    """A logbook of that date whose Civil/ Structural Works lines are `lines`, verified by juan."""
+    juan = people["headers"]["juan"]
+    model.answer = sample_answer(date=v(log_date), activities=[LlmActivity(category=CIVIL, text=t(line)) for line in lines])
+    response = await upload(client, juan, project, log_date=log_date)
+    assert response.status_code == 201, response.text
+    logbook = response.json()
+    if verify:
+        verified = await client.post(logbook_url(project, logbook["id"], "verify"), headers=juan, json={"data": confirmed(logbook["data"])})
+        assert verified.status_code == 200, verified.text
+        logbook = verified.json()
+    return logbook
+
+
+def links_url(project: str, logbook: str, *parts: str) -> str:
+    return "/".join([f"/api/v1/projects/{project}/logbooks/{logbook}/links", *parts])
+
+
+def progress_url(project: str, as_of: str | None = None) -> str:
+    return f"/api/v1/projects/{project}/progress" + (f"?as_of={as_of}" if as_of else "")
+
+
+async def link(client, headers, project, logbook, index, **body):
+    return await client.put(links_url(project, logbook), headers=headers, json={"category": CIVIL, "line_index": index, **body})
+
+
+@pytest.fixture
+async def setup(client, people, project_id, model):  # noqa: F811
+    await save_activities(client, people, project_id)
+    logbook = await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 excavation of footings", "Housekeeping"])
+    return project_id, logbook["id"]
+
+
+# --- Linking ----------------------------------------------------------------------------------------
+
+
+async def test_site_engineer_links_lines_and_the_progress_follows(client, people, setup, session_factory) -> None:  # noqa: F811
+    project, logbook = setup
+    juan = people["headers"]["juan"]
+    async with session_factory() as session:
+        before = (await session.execute(select(DailyLogbook))).scalar_one()
+        before = (before.status, before.reviewed_data, before.extracted_data, before.updated_at)
+
+    listed = (await client.get(links_url(project, logbook), headers=juan)).json()
+    assert listed["linkable"] is True
+    assert [(line["line_index"], line["text"], line["link"]) for line in listed["lines"]] == [
+        (0, "A1 excavation of footings", None), (1, "Housekeeping", None),  # not linked yet
+    ]
+    a1 = next(item for item in listed["activities"] if item["code"] == "A1")
+    assert a1["uses_quantity"] is True and a1["unit"] == "cu.m." and a1["recorded_percent"] == 0
+    assert ["RSB", "Reinforcing Steel Bar"] in listed["glossary"]
+
+    linked = await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
+    assert linked.status_code == 200, linked.text
+    line = linked.json()["lines"][0]["link"]
+    assert (line["activity_code"], line["quantity"], line["unit"], line["percent"]) == ("A1", 20, "cu.m.", None)
+    assert line["entered_by"] == "juan" and line["activity_missing"] is False
+    assert next(item for item in linked.json()["activities"] if item["code"] == "A1")["recorded_percent"] == 40
+    other = await link(client, juan, project, logbook, 1, link_type="not_activity")
+    assert other.status_code == 200 and other.json()["lines"][1]["link"]["link_type"] == "not_activity"
+
+    progress = (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()
+    assert progress["available"] is True and progress["weighting"] == "duration"
+    # A1 (weight 10/15): planned 60% (day 6 of 10), actual 40% (20 of 50 cu.m.). B2 (5/15): not due.
+    assert progress["planned_percent"] == 40 and progress["actual_percent"] == 26.67
+    assert progress["slippage"] == -13.33 and progress["status"] == "behind"
+    assert progress["thresholds"] == {"behind": -5.0, "critical": -15.0}
+    assert progress["verified_logbooks"] == 1 and progress["last_verified_date"] == "2026-01-10"
+    row = next(item for item in progress["activities"] if item["code"] == "A1")
+    assert (row["actual_percent"], row["actual_start"], row["actual_finish"], row["weight_percent"]) == (40, "2026-01-10", None, 66.67)
+    assert row["is_critical"] is True and row["late_critical"] is True  # behind its planned 60%
+    assert progress["curve"][0] == {"day": "2026-01-05", "planned": 6.67, "actual": 0}
+    assert next(p for p in progress["curve"] if p["day"] == "2026-01-10")["actual"] == 26.67
+
+    # The verified logbook itself is never changed.
+    async with session_factory() as session:
+        after = (await session.execute(select(DailyLogbook))).scalar_one()
+    assert (after.status, after.reviewed_data, after.extracted_data, after.updated_at) == before
+
+
+async def test_correcting_or_removing_a_record_updates_the_totals_and_keeps_the_history(client, people, setup, session_factory) -> None:  # noqa: F811
+    project, logbook = setup
+    juan = people["headers"]["juan"]
+    await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
+    corrected = await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=30)
+    assert corrected.status_code == 200
+    assert next(item for item in corrected.json()["activities"] if item["code"] == "A1")["recorded_percent"] == 60
+    assert (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["actual_percent"] == 40  # 60% x 2/3
+
+    link_id = corrected.json()["lines"][0]["link"]["id"]
+    removed = await client.delete(links_url(project, logbook, link_id), headers=juan)
+    assert removed.status_code == 200
+    assert removed.json()["lines"][0]["link"] is None  # back to "not linked"
+    assert (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["actual_percent"] == 0
+
+    async with session_factory() as session:
+        history = (await session.execute(select(LogbookLineLinkHistory).order_by(LogbookLineLinkHistory.changed_at))).scalars().all()
+    assert [(row.action, row.changed_by) for row in history] == [("created", "juan"), ("updated", "juan"), ("removed", "juan")]
+    assert history[1].before["quantity"] == 20 and history[1].after["quantity"] == 30
+    assert history[2].before["quantity"] == 30 and history[2].after is None
+
+
+async def test_a_total_above_100_percent_is_refused(client, people, project_id, model) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-08", ["A1 digging", "A1 more digging"]))["id"]
+    juan = people["headers"]["juan"]
+    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=40)).status_code == 200
+    refused = await link(client, juan, project_id, logbook, 1, link_type="activity", activity_code="A1", quantity=20)
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "Activity A1 would reach 120% (60 of 50 cu.m.). At most 10 cu.m. can still be recorded."
+    # Correcting the first line is checked without its old value.
+    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=50)).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("body", "status", "message"),
+    [
+        ({"link_type": "activity", "activity_code": "Z9", "quantity": 1}, 422, '"Z9" is not one of its codes'),
+        ({"link_type": "activity", "activity_code": "A1", "percent": 10}, 422, "measured in cu.m.: enter the quantity"),
+        ({"link_type": "activity", "activity_code": "B2", "quantity": 3}, 422, "has no quantity: enter the percent"),
+        ({"link_type": "not_activity", "percent": 10}, 422, "not a PERT-CPM activity has no activity code or accomplishment"),
+        ({"link_type": "activity", "activity_code": "A1", "quantity": 1, "line_index": 7}, 404, "not on the verified logbook"),
+        ({"link_type": "activity", "activity_code": "A1", "quantity": 1, "category": "Electrical Works"}, 404, "not on the verified logbook"),
+    ],
+    ids=["unknown-code", "percent-for-a-quantity-activity", "quantity-for-a-percent-activity", "accomplishment-on-a-non-activity", "no-such-line", "other-category"],
+)
+async def test_links_are_checked(client, people, setup, body, status, message) -> None:  # noqa: F811
+    project, logbook = setup
+    response = await client.put(links_url(project, logbook), headers=people["headers"]["juan"], json={"category": CIVIL, "line_index": 0, **body})
+    assert response.status_code == status, response.text
+    assert message in response.json()["detail"]
+
+
+async def test_a_lowercase_code_is_matched_to_the_activity(client, people, setup) -> None:  # noqa: F811
+    project, logbook = setup
+    response = await link(client, people["headers"]["juan"], project, logbook, 0, link_type="activity", activity_code=" a1 ", quantity=5)
+    assert response.status_code == 200 and response.json()["lines"][0]["link"]["activity_code"] == "A1"
+
+
+async def test_a_logbook_under_review_cannot_be_linked(client, people, project_id, model) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-09", ["A1 digging"], verify=False))["id"]
+    juan = people["headers"]["juan"]
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert listed["linkable"] is False and listed["lines"] == []
+    refused = await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=5)
+    assert refused.status_code == 409
+    assert "Only verified logbooks can be linked" in refused.json()["detail"]
+
+
+# --- Access -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("username", ["maria", "ana", "pedro"])
+async def test_only_site_engineers_link_and_record(client, people, setup, username) -> None:  # noqa: F811
+    project, logbook = setup
+    response = await link(client, people["headers"][username], project, logbook, 0, link_type="activity", activity_code="A1", quantity=5)
+    assert response.status_code == 403
+    # Everyone who can open the project may view the links and the progress.
+    assert (await client.get(links_url(project, logbook), headers=people["headers"][username])).status_code == 200
+    assert (await client.get(progress_url(project), headers=people["headers"][username])).status_code == 200
+
+
+async def test_non_members_get_the_same_404_as_other_project_routes(client, people, setup) -> None:  # noqa: F811
+    project, logbook = setup
+    rosa = people["headers"]["rosa"]  # a site engineer, but not a member
+    assert (await link(client, rosa, project, logbook, 0, link_type="activity", activity_code="A1", quantity=5)).status_code == 404
+    assert (await client.get(links_url(project, logbook), headers=rosa)).status_code == 404
+    response = await client.get(progress_url(project), headers=rosa)
+    assert response.status_code == 404 and response.json()["detail"] == "Project not found."
+    assert (await client.get(progress_url(project), headers=people["headers"]["nobody"])).status_code == 403
+    assert (await client.get(progress_url(project), headers={})).status_code == 401
+
+
+# --- Progress endpoint ---------------------------------------------------------------------------------
+
+
+async def test_progress_without_pert_cpm_activities_is_not_available(client, people, project_id) -> None:  # noqa: F811
+    body = (await client.get(progress_url(project_id, "2026-02-01"), headers=people["headers"]["juan"])).json()
+    assert body["available"] is False and body["activities"] == [] and body["status"] is None
+    assert (await client.get(progress_url(project_id, "01/02/2026"), headers=people["headers"]["juan"])).status_code == 422
+
+
+async def test_progress_for_a_code_removed_from_the_pert_cpm_is_kept_but_not_counted(client, people, setup) -> None:  # noqa: F811
+    project, logbook = setup
+    juan = people["headers"]["juan"]
+    await link(client, juan, project, logbook, 0, link_type="activity", activity_code="B2", percent=10)
+    await save_activities(client, people, project, [ACTIVITIES[0]])  # the contractor drops B2: still allowed
+    body = (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()
+    assert body["orphaned"] == [{"code": "B2", "entries": 1, "last_date": "2026-01-10"}]
+    assert body["actual_percent"] == 0
+    listed = (await client.get(links_url(project, logbook), headers=juan)).json()
+    assert listed["lines"][0]["link"]["activity_missing"] is True
+
+
+# --- AI recommendation facts --------------------------------------------------------------------------
+
+
+def _progress(entries):
+    activities = [
+        PlannedActivity("A1", "Excavation", 10, date(2026, 1, 5), date(2026, 1, 14), True, 50, "cu.m."),
+        PlannedActivity("B2", "Footing concrete", 5, date(2026, 1, 15), date(2026, 1, 19), True),
+    ]
+    return project_progress(activities, entries, date(2026, 1, 16), actual_through=date(2026, 1, 12))
+
+
+def test_progress_facts_are_added_once_accomplishment_exists() -> None:
+    progress = _progress([ProgressEntry("A1", date(2026, 1, 12), quantity=25)])
+    context = build_project_context(make_project(), None, None, weather_status="ok", today=date(2026, 1, 16),
+                                    progress=progress, verified_logbooks=3, last_verified=date(2026, 1, 12))
+    g0 = next(fact for fact in context.facts if fact.id == "G0")
+    assert g0.source == "progress"
+    # Planned: A1 100% x 2/3 + B2 40% (day 2 of 5) x 1/3 = 80. Actual: A1 50% (25 of 50) x 2/3 = 33.33.
+    assert g0.text.startswith("As of 2026-01-16: planned accomplishment 80%, actual 33.33%, slippage -46.67 percentage points (critically behind schedule).")
+    assert "3 verified Daily Log Books; the latest verified logbook is of 2026-01-12" in g0.text
+    assert "Late critical-path activities: A1, B2." in g0.text
+    # Late critical activities first, worst slippage first.
+    g1, g2 = (next(fact for fact in context.facts if fact.id == fact_id) for fact_id in ("G1", "G2"))
+    assert g1.text == (
+        "Activity A1 (Excavation) on the critical path: planned 100%, actual 50% (slippage -50 percentage points); "
+        "planned finish 2026-01-14; forecast finish 2026-01-16; 2 days late. Late critical-path activity: its delay moves the project finish."
+    )
+    assert g2.text.startswith("Activity B2 (Footing concrete) on the critical path: planned 40%, actual 0%")
+    assert "no accomplishment recorded yet" in g2.text
+    keys = [item.key for item in context.missing]
+    assert "accomplishment" not in keys
+    assert "only the accomplishment recorded" in next(item for item in context.missing if item.key == "daily_logbook").reason.lower()
+    assert context.has_actionable_data()
+
+    # The citation check accepts the progress numbers and refuses invented ones.
+    ok = LlmRecommendation(title="Catch up on A1", recommendation="Actual is 33.33% against 80% planned.", category="schedule", priority="high", basis=["G0"])
+    assert check_recommendation(ok, context) is None
+    invented = LlmRecommendation(title="A1 is 90% done", recommendation="Fine.", category="schedule", priority="low", basis=["G0"])
+    assert "uses the value 90" in check_recommendation(invented, context)
+
+
+def test_without_recorded_accomplishment_nothing_changes() -> None:
+    context = build_project_context(make_project(), None, None, weather_status="ok", today=date(2026, 1, 16), progress=_progress([]))
+    assert not any(fact.id.startswith("G") for fact in context.facts)
+    assert "accomplishment" in [item.key for item in context.missing]
