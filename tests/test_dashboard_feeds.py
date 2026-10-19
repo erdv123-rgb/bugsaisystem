@@ -341,3 +341,18 @@ async def test_general_location_never_becomes_a_project_location(client, people,
     assert (detail["latitude"], detail["longitude"]) == (17.6132, 121.727)
     project_weather = await client.get(f"/api/v1/projects/{project}/weather", headers=people["headers"]["pedro"])
     assert (project_weather.json()["latitude"], project_weather.json()["longitude"]) == (17.6132, 121.727)
+
+
+async def test_revision_files_stay_out_of_the_document_workspace(client, people, storage) -> None:  # noqa: F811
+    """A revision is a project file: never listed in the workspace and never deleted there (409),
+    also not by an admin; it is removed only with its project."""
+    project = await manager_project(client, people)
+    revision = (await upload_revision(client, people["headers"]["ana"], project)).json()
+    assert (await client.get("/api/v1/documents", headers=people["headers"]["ana"])).json() == []
+    for username, path in (("ana", f"/api/v1/documents/{revision['file_id']}"), ("maria", f"/api/v1/admin/documents/{revision['file_id']}")):
+        response = await client.delete(path, headers=people["headers"][username])
+        assert response.status_code == 409, username
+        assert response.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
+    listed = await client.get(f"/api/v1/projects/{project}/pert-cpm/revisions", headers=people["headers"]["ana"])
+    assert [item["id"] for item in listed.json()] == [revision["id"]]
+    assert (await client.get(f"/api/v1/projects/{project}/pert-cpm/revisions/{revision['id']}/file", headers=people["headers"]["ana"])).content == REVISED_PDF

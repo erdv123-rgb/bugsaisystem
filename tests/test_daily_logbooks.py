@@ -325,9 +325,10 @@ async def test_logbook_scans_stay_out_of_the_document_workspace(client, people, 
     logbook = (await upload(client, people["headers"]["juan"], project_id)).json()
     file_id = logbook["file"]["file_id"]
     assert (await client.get("/api/v1/documents", headers=people["headers"]["juan"])).json() == []
-    assert (await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])).status_code == 404
+    own = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])
+    assert own.status_code == 409 and own.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
     admin = await client.delete(f"/api/v1/admin/documents/{file_id}", headers=people["headers"]["maria"])
-    assert admin.status_code == 409
+    assert admin.status_code == 409 and admin.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
     assert (await client.get(url(project_id, logbook["id"], "file"), headers=people["headers"]["juan"])).status_code == 200
 
 

@@ -22,11 +22,12 @@ from rag_backend.database.models import (
     User,
 )
 from rag_backend.services.progress import NOTIFIED_STATUSES
-from rag_backend.services.roles import DAILY_LOGBOOK, NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
+from rag_backend.services.roles import NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
 
-# Daily Logbook scans are project records managed on the logbook pages (and removed only
-# with their logbook), so they are not part of the uploader's document Q&A workspace.
-_WORKSPACE_DOCUMENT = or_(DocumentMetadata.document_type.is_(None), DocumentMetadata.document_type != DAILY_LOGBOOK)
+# Project files (any document_type: the PERT-CPM baseline and revisions, Daily Logbook scans)
+# are managed on the project pages and removed only with their project (or, for an unverified
+# logbook, with that logbook), so they are not part of the uploader's document Q&A workspace.
+_WORKSPACE_DOCUMENT = DocumentMetadata.document_type.is_(None)
 
 
 class DocumentMetadataRepository:

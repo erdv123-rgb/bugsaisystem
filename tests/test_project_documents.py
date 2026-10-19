@@ -156,16 +156,24 @@ async def test_existing_file_validation_applies(client, people, project_id, stor
     assert stored_files(storage) == []
 
 
-async def test_deleting_the_document_removes_the_stored_file(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+async def test_the_baseline_cannot_be_deleted_from_the_document_workspace(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
     file_id = (await upload_pert(client, people["headers"]["ana"], project_id)).json()["file_id"]
+    # Not listed in the uploader's workspace, and neither the uploader nor an admin can delete it.
+    assert (await client.get("/api/v1/documents", headers=people["headers"]["ana"])).json() == []
+    for username, path in (("ana", f"/api/v1/documents/{file_id}"), ("maria", f"/api/v1/admin/documents/{file_id}")):
+        response = await client.delete(path, headers=people["headers"][username])
+        assert response.status_code == 409, username
+        assert response.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
+    # Another user gets the same 404 as for a missing document.
+    assert (await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])).status_code == 404
+    # The admin documents page still lists it.
+    listed = (await client.get("/api/v1/admin/documents", headers=people["headers"]["maria"])).json()
+    assert [item["file_id"] for item in listed] == [file_id]
+
     assert len(stored_files(storage)) == 1
-
-    response = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["ana"])
-
-    assert response.status_code == 200
-    assert stored_files(storage) == []
     async with session_factory() as session:
-        assert (await session.execute(select(func.count()).select_from(DocumentMetadata))).scalar_one() == 0
+        assert (await session.execute(select(func.count()).select_from(DocumentMetadata))).scalar_one() == 1
+    assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"]["ana"])).content == PDF
 
 
 def test_storage_refuses_keys_it_did_not_build(tmp_path) -> None:

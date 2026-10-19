@@ -687,6 +687,12 @@ for _slug, _role in DASHBOARD_ROLES.items():
 # --- Document management --------------------------------------------------------------
 
 
+# Project files (a document with a document_type) are never deleted here: they are managed
+# on the project pages and removed only by deleting the project (an unverified logbook's scan
+# with that logbook). The same answer for the owner and for an administrator.
+PROJECT_FILE_CONFLICT = "This file belongs to a project and can only be managed from the project page."
+
+
 async def _delete_document(
     file_id: uuid.UUID,
     documents: DocumentMetadataRepository,
@@ -714,9 +720,12 @@ async def delete_own_document(
     document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> DeletedDocumentResponse:
     documents = DocumentMetadataRepository(db_session)
+    document = await documents.get_document(file_id)
     # Same answer for "missing" and "someone else's", so IDs cannot be probed.
-    if await documents.get_document_by_id(file_id, current_user.username) is None:
+    if document is None or document.user_id != current_user.username:
         raise HTTPException(status_code=404, detail="Document not found.")
+    if document.document_type is not None:
+        raise HTTPException(status_code=409, detail=PROJECT_FILE_CONFLICT)
     return await _delete_document(file_id, documents, vector_store_service, document_storage)
 
 
@@ -745,9 +754,8 @@ async def admin_delete_document(
     document = await documents.get_document(file_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found.")
-    if document.document_type == DAILY_LOGBOOK:
-        # The scan is the source of a logbook record; it is removed only with its (unverified) logbook.
-        raise HTTPException(status_code=409, detail="This is a Daily Logbook scan. It can only be removed with its logbook, on the project's logbook page.")
+    if document.document_type is not None:  # listed here, but removed only with its project
+        raise HTTPException(status_code=409, detail=PROJECT_FILE_CONFLICT)
     return await _delete_document(file_id, documents, vector_store_service, document_storage)
 
 
