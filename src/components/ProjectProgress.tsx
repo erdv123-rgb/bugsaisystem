@@ -7,7 +7,7 @@ import "@/styles/dashboards/project-progress.css";
 type Props = { progress: Progress | { error: string } };
 
 // Status shapes, so the status never rests on its color alone.
-const STATUS_ICONS: Record<ProgressStatus, string> = { on_track: "●", behind: "▲", critical: "■" };
+const STATUS_ICONS: Record<ProgressStatus, string> = { far_ahead: "⇈", ahead: "↑", on_track: "●", behind: "▲", critical: "■" };
 
 // Planned vs. actual progress of the project as of today, from the contractor's PERT-CPM and the
 // accomplishment recorded on VERIFIED Daily Logbooks. Every number comes from the backend

@@ -7,7 +7,8 @@
 
 .pg-status { align-items: center; border: 1px solid var(--line); border-radius: 999px; display: inline-flex; font-size: .8rem; gap: 6px; padding: 3px 10px; }
 .pg-status span { font-size: .75rem; }
-.pg-on_track span { color: var(--pg-good); }
+.pg-on_track span, .pg-ahead span, .pg-far_ahead span { color: var(--pg-good); }
+.pg-ahead, .pg-far_ahead { background: #eaf6ea; }
 .pg-behind span { color: var(--pg-warning); }
 .pg-critical span { color: var(--pg-critical); }
 .pg-behind { background: #fff6e0; }

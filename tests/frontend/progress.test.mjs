@@ -103,8 +103,13 @@ describe("accomplishment input (checked again by the backend)", () => {
 
 describe("status labels and numbers", () => {
   it("labels the backend's statuses and states its thresholds", () => {
-    assert.deepEqual(PROGRESS_STATUS_LABELS, { on_track: "On track", behind: "Behind schedule", critical: "Critically behind" });
-    assert.equal(statusRule({ behind: -5, critical: -15 }), "Behind at −5 percentage points or worse, critical at −15 or worse.");
+    assert.deepEqual(PROGRESS_STATUS_LABELS, {
+      far_ahead: "Far ahead", ahead: "Ahead", on_track: "On track", behind: "Behind schedule", critical: "Critically behind",
+    });
+    assert.equal(
+      statusRule({ far_ahead: 15, ahead: 5, behind: -5, critical: -15 }),
+      "Far ahead at +15 percentage points or more, ahead at +5 or more; behind at −5 or worse, critical at −15 or worse.",
+    );
     assert.match(WEIGHTING_LABELS.amount, /planned amount/);
     assert.match(WEIGHTING_LABELS.duration, /duration/);
   });
@@ -176,7 +181,11 @@ describe("reading the backend's answers", () => {
     assert.equal(progress.curve.length, 1);
     const empty = parseProjectProgress({ available: false, as_of: "2026-01-10", status: null, thresholds: {} });
     assert.equal(empty.available, false);
-    assert.deepEqual(empty.thresholds, { behind: -5, critical: -15 });
+    assert.deepEqual(empty.thresholds, { far_ahead: 15, ahead: 5, behind: -5, critical: -15 });
+    for (const status of ["far_ahead", "ahead", "on_track", "behind", "critical"]) {
+      assert.equal(parseProjectProgress({ available: true, as_of: "2026-01-10", status, thresholds: {} }).status, status);
+    }
+    assert.equal(parseProjectProgress({ available: true, as_of: "2026-01-10", status: "early", thresholds: {} }).status, null);
     assert.equal(parseProjectProgress({ as_of: "x" }), null);
   });
 });

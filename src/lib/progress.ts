@@ -42,7 +42,7 @@ export type LogbookLinks = {
   glossary: [string, string][];
 };
 
-export type ProgressStatus = "on_track" | "behind" | "critical";
+export type ProgressStatus = "far_ahead" | "ahead" | "on_track" | "behind" | "critical";
 
 export type ActivityProgress = {
   code: string;
@@ -74,7 +74,7 @@ export type ProjectProgress = {
   actual_percent: number | null;
   slippage: number | null;
   status: ProgressStatus | null;
-  thresholds: { behind: number; critical: number };
+  thresholds: { far_ahead: number; ahead: number; behind: number; critical: number };
   verified_logbooks: number;
   last_verified_date: string | null;
   activities: ActivityProgress[];
@@ -119,7 +119,7 @@ export function parseLogbookLinks(raw: unknown): LogbookLinks | null {
   };
 }
 
-const STATUSES: ProgressStatus[] = ["on_track", "behind", "critical"];
+const STATUSES: ProgressStatus[] = ["far_ahead", "ahead", "on_track", "behind", "critical"];
 const isPoint = (value: unknown): value is CurvePoint =>
   isObject(value) && typeof value.day === "string" && typeof value.planned === "number" && (value.actual === null || typeof value.actual === "number");
 const isActivityProgress = (value: unknown): value is ActivityProgress =>
@@ -137,7 +137,12 @@ export function parseProjectProgress(raw: unknown): ProjectProgress | null {
     actual_percent: number(raw.actual_percent),
     slippage: number(raw.slippage),
     status: STATUSES.includes(raw.status as ProgressStatus) ? (raw.status as ProgressStatus) : null,
-    thresholds: { behind: number(thresholds.behind) ?? -5, critical: number(thresholds.critical) ?? -15 },
+    thresholds: {
+      far_ahead: number(thresholds.far_ahead) ?? 15,
+      ahead: number(thresholds.ahead) ?? 5,
+      behind: number(thresholds.behind) ?? -5,
+      critical: number(thresholds.critical) ?? -15,
+    },
     verified_logbooks: number(raw.verified_logbooks) ?? 0,
     last_verified_date: typeof raw.last_verified_date === "string" ? raw.last_verified_date : null,
     activities: Array.isArray(raw.activities) ? raw.activities.filter(isActivityProgress) : [],
@@ -151,14 +156,19 @@ export function parseProjectProgress(raw: unknown): ProjectProgress | null {
 // --- Labels ----------------------------------------------------------------------------------------
 
 export const PROGRESS_STATUS_LABELS: Record<ProgressStatus, string> = {
+  far_ahead: "Far ahead",
+  ahead: "Ahead",
   on_track: "On track",
   behind: "Behind schedule",
   critical: "Critically behind",
 };
 
-/** "Behind at −5 percentage points or worse, critical at −15 or worse" (the backend's constants). */
+/** The status thresholds in words (the backend's constants). */
 export function statusRule(thresholds: ProjectProgress["thresholds"]): string {
-  return `Behind at ${formatSigned(thresholds.behind)} percentage points or worse, critical at ${formatSigned(thresholds.critical)} or worse.`;
+  return (
+    `Far ahead at ${formatSigned(thresholds.far_ahead)} percentage points or more, ahead at ${formatSigned(thresholds.ahead)} or more; ` +
+    `behind at ${formatSigned(thresholds.behind)} or worse, critical at ${formatSigned(thresholds.critical)} or worse.`
+  );
 }
 
 export const WEIGHTING_LABELS: Record<"amount" | "duration", string> = {
