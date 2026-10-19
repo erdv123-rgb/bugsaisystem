@@ -106,7 +106,7 @@ async def test_site_engineer_links_lines_and_the_progress_follows(client, people
     # A1 (weight 10/15): planned 60% (day 6 of 10), actual 40% (20 of 50 cu.m.). B2 (5/15): not due.
     assert progress["planned_percent"] == 40 and progress["actual_percent"] == 26.67
     assert progress["slippage"] == -13.33 and progress["status"] == "behind"
-    assert progress["thresholds"] == {"behind": -5.0, "critical": -15.0}
+    assert progress["thresholds"] == {"far_ahead": 15.0, "ahead": 5.0, "behind": -5.0, "critical": -15.0}
     assert progress["verified_logbooks"] == 1 and progress["last_verified_date"] == "2026-01-10"
     row = next(item for item in progress["activities"] if item["code"] == "A1")
     assert (row["actual_percent"], row["actual_start"], row["actual_finish"], row["weight_percent"]) == (40, "2026-01-10", None, 66.67)

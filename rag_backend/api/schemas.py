@@ -771,7 +771,7 @@ class ProjectProgressResponse(BaseModel):
     planned_percent: float | None
     actual_percent: float | None
     slippage: float | None
-    status: Literal["on_track", "behind", "critical"] | None
+    status: Literal["far_ahead", "ahead", "on_track", "behind", "critical"] | None
     thresholds: dict[str, float]
     verified_logbooks: int
     last_verified_date: date | None

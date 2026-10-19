@@ -11,7 +11,7 @@ from datetime import date, timedelta
 
 from rag_backend.database.models import DocumentMetadata, Project, ProjectActivity
 from rag_backend.services.pert_cpm import summarize
-from rag_backend.services.progress import SLIPPAGE_BEHIND, ActivityProgress, ProjectProgress
+from rag_backend.services.progress import SLIPPAGE_BEHIND, STATUS_PHRASES, ActivityProgress, ProjectProgress
 from rag_backend.services.weather_service import Forecast
 
 WMO_DESCRIPTIONS: dict[int, str] = {
@@ -96,7 +96,6 @@ ACTIVITY_WINDOW_DAYS = 14
 MAX_ACTIVITY_FACTS = 40
 # Activities behind schedule listed as separate progress facts (late critical ones first).
 MAX_PROGRESS_FACTS = 20
-STATUS_LABELS = {"on_track": "on track", "behind": "behind schedule", "critical": "critically behind schedule"}
 
 
 @dataclass
@@ -287,7 +286,7 @@ def _progress_facts(progress: ProjectProgress, verified_logbooks: int, last_veri
     text = (
         f"As of {progress.as_of.isoformat()}: planned accomplishment {_percent(progress.planned_percent)}, actual "
         f"{_percent(progress.actual_percent)}, slippage {progress.slippage:g} percentage points "
-        f"({STATUS_LABELS[progress.status]}). Activities are weighted by "
+        f"({STATUS_PHRASES[progress.status]}). Activities are weighted by "
         f"{'planned amount' if progress.weighting == 'amount' else 'duration'}. Actual progress comes from "
         f"{progress.entries_counted} accomplishment entries on {verified_logbooks} verified Daily Log Books; {through}."
     )

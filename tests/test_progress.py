@@ -5,8 +5,10 @@ from datetime import date, timedelta
 import pytest
 
 from rag_backend.services.progress import (
+    SLIPPAGE_AHEAD,
     SLIPPAGE_BEHIND,
     SLIPPAGE_CRITICAL,
+    SLIPPAGE_FAR_AHEAD,
     WEIGHT_BY_AMOUNT,
     WEIGHT_BY_DURATION,
     PlannedActivity,
@@ -17,6 +19,7 @@ from rag_backend.services.progress import (
     planned_percent,
     project_progress,
     status_for,
+    status_message,
     weights,
 )
 
@@ -171,17 +174,34 @@ def test_quantities_recorded_for_an_activity_without_a_quantity_any_more_are_not
 
 def test_slippage_is_actual_minus_planned_and_negative_means_behind() -> None:
     assert status_for(0) == "on_track"
-    assert status_for(4.99) == "on_track"
-    assert status_for(SLIPPAGE_BEHIND + 0.01) == "on_track"
-    assert status_for(SLIPPAGE_BEHIND) == "behind"
-    assert status_for(-14.99) == "behind"
-    assert status_for(SLIPPAGE_CRITICAL) == "critical"
     assert status_for(-40) == "critical"
-    assert (SLIPPAGE_BEHIND, SLIPPAGE_CRITICAL) == (-5.0, -15.0)  # the values confirmed by the user
+    assert status_for(40) == "far_ahead"
+    # The values confirmed by the user.
+    assert (SLIPPAGE_FAR_AHEAD, SLIPPAGE_AHEAD, SLIPPAGE_BEHIND, SLIPPAGE_CRITICAL) == (15.0, 5.0, -5.0, -15.0)
 
     row = activity_progress(act("A", 0, 10), [pct("A", 0, 10), pct("A", 1, 10)], 1.0, day(4))
     assert row.planned_percent == 50 and row.actual_percent == 20
     assert row.slippage == -30
+
+
+@pytest.mark.parametrize(
+    ("slippage", "status"),
+    [(-15, "critical"), (-14.9, "behind"), (-5, "behind"), (-4.9, "on_track"), (4.9, "on_track"), (5, "ahead"), (14.9, "ahead"), (15, "far_ahead")],
+)
+def test_status_boundaries(slippage, status) -> None:
+    assert status_for(slippage) == status
+
+
+def test_the_contractor_notice_states_date_percentages_slippage_and_status() -> None:
+    behind = project_progress([act("A", 0, 10)], [pct("A", 0, 33)], day(4))  # planned 50%
+    assert behind is not None and behind.status == "critical"
+    assert status_message(behind) == "As of 2026-03-05 the project is critically behind schedule: planned 50%, actual 33%, slippage -17%."
+    ahead = project_progress([act("A", 0, 10)], [pct("A", 0, 46)], day(3))  # planned 40%
+    assert ahead is not None and ahead.status == "ahead"
+    assert status_message(ahead) == "As of 2026-03-04 the project is ahead of schedule: planned 40%, actual 46%, slippage +6%."
+    third = project_progress([act("A", 0, 3)], [pct("A", 0, 10)], day(0))  # planned 33.33%
+    assert third is not None
+    assert status_message(third) == "As of 2026-03-01 the project is critically behind schedule: planned 33.33%, actual 10%, slippage -23.33%."
 
 
 def test_delay_days_use_the_actual_finish_when_finished() -> None:

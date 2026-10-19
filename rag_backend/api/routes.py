@@ -186,8 +186,10 @@ from rag_backend.services.logbook_extraction import (
     without_suggestions,
 )
 from rag_backend.services.progress import (
+    SLIPPAGE_AHEAD,
     SLIPPAGE_BEHIND,
     SLIPPAGE_CRITICAL,
+    SLIPPAGE_FAR_AHEAD,
     PlannedActivity,
     ProgressEntry,
     ProgressError,
@@ -2180,7 +2182,7 @@ async def get_project_progress(
     except ValueError:
         raise HTTPException(status_code=422, detail="Enter the as-of date as YYYY-MM-DD.") from None
     progress, verified, latest = await load_project_progress(project, db_session, day)
-    thresholds = {"behind": SLIPPAGE_BEHIND, "critical": SLIPPAGE_CRITICAL}
+    thresholds = {"far_ahead": SLIPPAGE_FAR_AHEAD, "ahead": SLIPPAGE_AHEAD, "behind": SLIPPAGE_BEHIND, "critical": SLIPPAGE_CRITICAL}
     if progress is None:
         return ProjectProgressResponse(
             available=False, as_of=day, weighting=None, planned_percent=None, actual_percent=None, slippage=None, status=None,

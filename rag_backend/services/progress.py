@@ -20,6 +20,9 @@ Definitions (the same as the official forms where they exist):
   way: they carry no work, and any amount on them is left out of the total.
 - Project planned % and actual % = sum of weight x activity %.
 - Slippage = actual % - planned % (negative = behind), as in src/lib/forms/monthly.ts.
+  Status: far ahead >= +15, ahead >= +5, behind <= -5, critical <= -15, otherwise on track.
+  The project's contractors are notified when the status CHANGES to far ahead, ahead, behind
+  or critical (routes.py, after links or the PERT-CPM change).
 - Delay days: actual finish (or, when not finished, a forecast finish) - planned_finish, never
   below 0. Forecast: from the current rate (actual % / days from actual start to the last
   progress date); an activity not started after its planned start is assumed to start today.
@@ -31,11 +34,22 @@ import math
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-# Thresholds (slippage in percentage points, project or activity). Confirmed with the user:
-# behind at -5 or worse, critical at -15 or worse; anything better is on track.
-SLIPPAGE_BEHIND = -5.0  # behind schedule: needs attention
-SLIPPAGE_CRITICAL = -15.0  # critically behind: a catch-up plan is needed
-STATUSES: tuple[str, ...] = ("on_track", "behind", "critical")
+# Thresholds (slippage in percentage points, project or activity), confirmed with the user.
+# Checked from the extremes inwards; anything between -5 and +5 (exclusive) is on track.
+SLIPPAGE_FAR_AHEAD = 15.0  # far ahead of schedule: >= +15
+SLIPPAGE_AHEAD = 5.0  # ahead of schedule: >= +5
+SLIPPAGE_BEHIND = -5.0  # behind schedule: <= -5, needs attention
+SLIPPAGE_CRITICAL = -15.0  # critically behind: <= -15, a catch-up plan is needed
+STATUSES: tuple[str, ...] = ("far_ahead", "ahead", "on_track", "behind", "critical")
+# Status changes the project's contractors are notified about (returning to on track is not).
+NOTIFIED_STATUSES: tuple[str, ...] = ("far_ahead", "ahead", "behind", "critical")
+STATUS_PHRASES: dict[str, str] = {
+    "far_ahead": "far ahead of schedule",
+    "ahead": "ahead of schedule",
+    "on_track": "on track",
+    "behind": "behind schedule",
+    "critical": "critically behind schedule",
+}
 
 WEIGHT_BY_AMOUNT = "amount"
 WEIGHT_BY_DURATION = "duration"
@@ -136,7 +150,25 @@ def status_for(slippage: float) -> str:
         return "critical"
     if slippage <= SLIPPAGE_BEHIND:
         return "behind"
+    if slippage >= SLIPPAGE_FAR_AHEAD:
+        return "far_ahead"
+    if slippage >= SLIPPAGE_AHEAD:
+        return "ahead"
     return "on_track"
+
+
+def _plain(value: float) -> str:
+    return f"{_round(value):g}"
+
+
+def status_message(progress: "ProjectProgress") -> str:
+    """The contractor's notice, e.g. "As of 2026-10-20 the project is ahead of schedule: planned 40%,
+    actual 46%, slippage +6%." """
+    sign = "+" if progress.slippage > 0 else ""
+    return (
+        f"As of {progress.as_of.isoformat()} the project is {STATUS_PHRASES[progress.status]}: planned "
+        f"{_plain(progress.planned_percent)}%, actual {_plain(progress.actual_percent)}%, slippage {sign}{_plain(progress.slippage)}%."
+    )
 
 
 def planned_percent(activity: PlannedActivity, day: date) -> float:
