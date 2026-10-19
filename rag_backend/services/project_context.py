@@ -1,6 +1,6 @@
 """The project data a construction recommendation may use, as numbered facts.
 
-Every fact has an ID (P1, S1, B1, W0..W7) that a recommendation must cite, so each
+Every fact has an ID (P1, S1, B1, A0.., G0.., W0..W7) that a recommendation must cite, so each
 recommendation can be traced to real data. Only data that actually exists is included.
 Data the thesis design calls for but that the system does not store yet is listed in
 MISSING_DATA with the integration it needs, so it is reported instead of being guessed.
@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 from rag_backend.database.models import DocumentMetadata, Project, ProjectActivity
 from rag_backend.services.pert_cpm import summarize
+from rag_backend.services.progress import SLIPPAGE_BEHIND, ActivityProgress, ProjectProgress
 from rag_backend.services.weather_service import Forecast
 
 WMO_DESCRIPTIONS: dict[int, str] = {
@@ -81,9 +82,21 @@ ACTUAL_COSTS_MISSING = MissingData(
     "Stored actual cost records, or the contract amount on the project.",
 )
 
+# Replaces "daily_logbook" once verified logbook lines have been linked to PERT-CPM activities.
+LOGBOOK_PARTLY_USED = MissingData(
+    "daily_logbook",
+    "Daily Log Book entries (manpower, equipment, weather, concerns)",
+    "Only the accomplishment recorded on verified Daily Log Book activity lines (linked to PERT-CPM activities) "
+    "is used; the logbooks' manpower, equipment, weather and concerns are not used by the recommendations yet.",
+    "Adding the rest of the project's verified Daily Log Book entries to the recommendation facts.",
+)
+
 # Activities are listed one by one when they are planned within this many days from today.
 ACTIVITY_WINDOW_DAYS = 14
 MAX_ACTIVITY_FACTS = 40
+# Activities behind schedule listed as separate progress facts (late critical ones first).
+MAX_PROGRESS_FACTS = 20
+STATUS_LABELS = {"on_track": "on track", "behind": "behind schedule", "critical": "critically behind schedule"}
 
 
 @dataclass
@@ -200,7 +213,7 @@ def _activity_fact(index: int, activity: ProjectActivity) -> Fact:
     return Fact(f"A{index}", "activities", f"Activity {activity.code} (contractor-entered)", text)
 
 
-def _activity_facts(project: Project, activities: list[ProjectActivity], today: date) -> list[Fact]:
+def _activity_facts(project: Project, activities: list[ProjectActivity], today: date, *, has_progress: bool = False) -> list[Fact]:
     summary = summarize(project.start_date, project.end_date, activities)
     window_end = today + timedelta(days=ACTIVITY_WINDOW_DAYS - 1)
     upcoming = [a for a in activities if a.planned_start <= window_end and a.planned_finish >= today]
@@ -226,9 +239,11 @@ def _activity_facts(project: Project, activities: list[ProjectActivity], today: 
     text += f" ({len(listed)} listed as separate facts). " if upcoming else ". "
     if past:
         codes = ", ".join(a.code for a in past[:20]) + (", …" if len(past) > 20 else "")
+        text += f"{len(past)} activities were planned to finish before {today.isoformat()} ({codes}); "
         text += (
-            f"{len(past)} activities were planned to finish before {today.isoformat()} ({codes}); their actual "
-            "status is unknown because no progress records exist. "
+            "their actual progress is in the progress facts (G). "
+            if has_progress
+            else "their actual status is unknown because no progress records exist. "
         )
     if summary.total_amount is not None:
         text += (
@@ -242,6 +257,52 @@ def _activity_facts(project: Project, activities: list[ProjectActivity], today: 
     return facts
 
 
+def _percent(value: float) -> str:
+    return f"{value:g}%"
+
+
+def _progress_activity_fact(index: int, row: ActivityProgress) -> Fact:
+    text = (
+        f"Activity {row.code} ({row.description}){' on the critical path' if row.is_critical else ''}: "
+        f"planned {_percent(row.planned_percent)}, actual {_percent(row.actual_percent)} "
+        f"(slippage {row.slippage:g} percentage points); planned finish {row.planned_finish.isoformat()}"
+    )
+    if row.actual_finish is not None:
+        text += f"; finished {row.actual_finish.isoformat()}"
+    elif row.forecast_finish is not None:
+        text += f"; forecast finish {row.forecast_finish.isoformat()}"
+    if row.delay_days > 0:
+        text += f"; {row.delay_days} days late"
+    if row.actual_start is None:
+        text += "; no accomplishment recorded yet"
+    text += "."
+    if row.late_critical:
+        text += " Late critical-path activity: its delay moves the project finish."
+    return Fact(f"G{index}", "progress", f"Progress of activity {row.code}", text)
+
+
+def _progress_facts(progress: ProjectProgress, verified_logbooks: int, last_verified: date | None) -> list[Fact]:
+    """G0: the project's planned vs. actual progress; G1..: the activities behind schedule."""
+    through = f"the latest verified logbook is of {last_verified.isoformat()}" if last_verified else "no logbook is verified yet"
+    text = (
+        f"As of {progress.as_of.isoformat()}: planned accomplishment {_percent(progress.planned_percent)}, actual "
+        f"{_percent(progress.actual_percent)}, slippage {progress.slippage:g} percentage points "
+        f"({STATUS_LABELS[progress.status]}). Activities are weighted by "
+        f"{'planned amount' if progress.weighting == 'amount' else 'duration'}. Actual progress comes from "
+        f"{progress.entries_counted} accomplishment entries on {verified_logbooks} verified Daily Log Books; {through}."
+    )
+    late = progress.late_critical
+    if late:
+        text += f" Late critical-path activities: {', '.join(row.code for row in late[:20])}."
+    if progress.orphaned:
+        text += f" Progress for {len(progress.orphaned)} codes no longer in the PERT-CPM is not counted."
+    facts = [Fact("G0", "progress", "Actual progress vs. plan (verified Daily Log Books)", text)]
+    behind = [row for row in progress.activities if row.late_critical or row.delay_days > 0 or row.slippage <= SLIPPAGE_BEHIND]
+    behind.sort(key=lambda row: (not row.late_critical, row.slippage))
+    facts += [_progress_activity_fact(index, row) for index, row in enumerate(behind[:MAX_PROGRESS_FACTS], start=1)]
+    return facts
+
+
 def build_project_context(
     project: Project,
     baseline: DocumentMetadata | None,
@@ -250,22 +311,33 @@ def build_project_context(
     weather_status: str,
     today: date,
     activities: list[ProjectActivity] | None = None,
+    progress: ProjectProgress | None = None,
+    verified_logbooks: int = 0,
+    last_verified: date | None = None,
 ) -> ProjectContext:
     """The facts for one project. `today` is the project's local date (the forecast's first day when known).
 
-    Activities are only those already saved (and validated) by the backend.
+    Activities are only those already saved (and validated) by the backend. `progress` is the
+    project's actual progress as of `today` (services/progress.py); its facts are added once at
+    least one accomplishment has been recorded on a verified Daily Log Book.
     """
     context = ProjectContext(project_id=str(project.id), weather_status=weather_status)
+    has_progress = progress is not None and progress.entries_counted > 0
     context.facts.append(_project_fact(project))
     context.facts.append(_schedule_fact(project, today))
     context.facts.append(_baseline_fact(baseline, bool(activities)))
     if activities:
-        context.facts.extend(_activity_facts(project, activities, today))
+        context.facts.extend(_activity_facts(project, activities, today, has_progress=has_progress))
         has_costs = any(activity.amount is not None for activity in activities)
         context.missing = [
             (ACTUAL_COSTS_MISSING if has_costs else item) if item.key == "costs" else item
             for item in MISSING_DATA
             if item.key != "pert_cpm_activities"
+        ]
+    if has_progress:
+        context.facts.extend(_progress_facts(progress, verified_logbooks, last_verified))  # type: ignore[arg-type]
+        context.missing = [
+            LOGBOOK_PARTLY_USED if item.key == "daily_logbook" else item for item in context.missing if item.key != "accomplishment"
         ]
     if forecast is not None:
         context.facts.extend(_weather_facts(forecast))
