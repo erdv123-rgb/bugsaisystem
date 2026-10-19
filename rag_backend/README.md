@@ -482,17 +482,27 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
   what can still be recorded.
 - **Actual % of an activity:** the sum of its accomplishment up to the date (never above 100).
   Actual start = first date with accomplishment above 0; actual finish = the date it reached 100%.
-- **Weight:** `amount / total amount` when every activity has an amount above 0, otherwise
-  `duration / total duration` (milestones then weigh 0). The method used is shown.
+- **Weight:** `amount / total amount` when every activity that is **not a milestone** has an
+  amount above 0, otherwise `duration / total duration`. Milestones (0 days) weigh 0 either
+  way: they carry no work, and an amount on a milestone is left out of the total. The method
+  used is shown.
 - **Project planned % and actual %:** `Σ weight × activity %`.
 - **Slippage:** `actual % − planned %` (negative = behind), as in the monthly report.
-  Status: **behind** at ≤ −5, **critical** at ≤ −15 percentage points, otherwise on track
-  (`SLIPPAGE_BEHIND`, `SLIPPAGE_CRITICAL`).
+  Status (percentage points, constants in `progress.py`):
+
+  | Status | Slippage | Constant |
+  |---|---|---|
+  | far ahead | ≥ +15 | `SLIPPAGE_FAR_AHEAD` |
+  | ahead | ≥ +5 | `SLIPPAGE_AHEAD` |
+  | on track | between −5 and +5 (exclusive) | |
+  | behind | ≤ −5 | `SLIPPAGE_BEHIND` |
+  | critical | ≤ −15 | `SLIPPAGE_CRITICAL` |
 - **Delay days:** `max(0, finish − planned_finish)`, where finish is the actual finish, or a
   forecast: from the current rate (`actual % / days from actual start to the last
   accomplishment`), never before today; an activity not started after its planned start is
-  assumed to start today. **Late critical activity:** on the critical path and delayed, or
-  below its planned %.
+  assumed to start today. **Late critical activity:** on the critical path and either delayed
+  (delay days > 0) or with an activity slippage ≤ −5 (`SLIPPAGE_BEHIND`); a critical
+  activity only slightly behind (for example −4.9) is not flagged.
 - **S-curve:** cumulative planned % and actual % per day, from the schedule's first day to
   the later of its last day and today; the actual line stops at the latest verified logbook.
 
@@ -518,6 +528,26 @@ role is `PROGRESS_EDITOR_ROLES` in `roles.py`.
 - `logbook_line_link_history`: every creation, correction and removal, with the values before
   and after, who and when (kept when a link is removed).
 
+### Contractor notifications on status changes
+
+When a project's status **changes** to far ahead, ahead, behind or critical, every active
+contractor member of that project gets a notification in **Notifications** on the contractor
+dashboard (the same list as the managers' letters), for example *"As of 2026-10-20 the project
+is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
+
+- The status is evaluated (as of today, UTC) after a link is saved, corrected or removed, and
+  after the contractor saves the PERT-CPM activities. It is not evaluated before any
+  accomplishment has been recorded, since without site data the status would only reflect
+  missing links.
+- Only a **change** notifies: the same status again sends nothing, and returning to on track
+  sends nothing (but a later change away from on track notifies again). A project without a
+  stored status counts as on track.
+- The last status is stored per project (`project_progress_status`, migration `0011`), so this
+  survives restarts. Notices are `contractor_notifications` rows of kind `progress_status`
+  (letters are kind `letter`).
+- A status that changes only because time passes (the planned % rises every day) is noticed
+  at the next link or PERT-CPM change; nothing runs on a timer.
+
 ### AI recommendations
 
 Once accomplishment has been recorded, the recommendations receive progress facts: `G0`
@@ -530,7 +560,9 @@ every number in a recommendation must appear in a cited fact.
 
 - **Automated:** `python -m pytest tests/test_progress.py` (the formulas) and
   `python -m pytest tests/test_progress_api.py` (linking, permissions, logbooks under review
-  refused, corrections and removals with history, totals, orphaned codes, AI facts), and
+  refused, corrections and removals with history, totals, orphaned codes, AI facts),
+  `python -m pytest tests/test_progress_notifications.py` (status changes, recipients, the
+  link and PERT-CPM triggers, letters beside notices), and
   `npm test` (`tests/frontend/progress.test.mjs`: suggestions, input checks, S-curve points,
   labels).
 - **By hand:** as the contractor, upload the PERT-CPM and enter its activities; as the Site
