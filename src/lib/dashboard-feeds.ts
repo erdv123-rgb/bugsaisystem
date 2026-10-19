@@ -61,15 +61,53 @@ export type NotificationLetter = {
   sent_at: string;
 };
 
-export type ContractorNotification = { id: string; read: boolean; read_at: string | null; created_at: string; letter: NotificationLetter };
+/** A change of the project's progress status, sent to its contractors by the backend. */
+export type NotificationProgress = {
+  project_id: string;
+  project_name: string;
+  project_code: string;
+  status: "far_ahead" | "ahead" | "on_track" | "behind" | "critical";
+  message: string;
+};
+
+export type ContractorNotification = {
+  id: string;
+  kind: "letter" | "progress_status";
+  read: boolean;
+  read_at: string | null;
+  created_at: string;
+  /** Set for a manager's letter. */
+  letter: NotificationLetter | null;
+  /** Set for a progress status notice. */
+  progress: NotificationProgress | null;
+};
 export type ContractorNotifications = { unread_count: number; notifications: ContractorNotification[] };
 
 export function parseNotifications(data: unknown): ContractorNotifications | null {
-  const body = data as Partial<ContractorNotifications> | null;
+  const body = data as { notifications?: unknown } | null;
   if (!body || !Array.isArray(body.notifications)) return null;
-  const notifications = body.notifications.filter((item) => typeof item?.id === "string" && typeof item.letter?.subject === "string");
+  const notifications: ContractorNotification[] = [];
+  for (const raw of body.notifications as Partial<ContractorNotification>[]) {
+    if (typeof raw?.id !== "string") continue;
+    const letter = typeof raw.letter?.subject === "string" ? raw.letter : null;
+    const progress = !letter && typeof raw.progress?.message === "string" ? raw.progress : null;
+    if (!letter && !progress) continue;
+    notifications.push({
+      id: raw.id, read: raw.read === true, read_at: raw.read_at ?? null, created_at: raw.created_at ?? "",
+      kind: letter ? "letter" : "progress_status", letter, progress,
+    });
+  }
   return { unread_count: notifications.filter((item) => !item.read).length, notifications };
 }
+
+/** The notice's heading, e.g. "Critically behind schedule". */
+export const PROGRESS_NOTICE_TITLES: Record<NotificationProgress["status"], string> = {
+  far_ahead: "Far ahead of schedule",
+  ahead: "Ahead of schedule",
+  on_track: "On track",
+  behind: "Behind schedule",
+  critical: "Critically behind schedule",
+};
 
 export function notificationReadUrl(notificationId: string): string {
   return `/api/notifications/${encodeURIComponent(notificationId)}/read`;

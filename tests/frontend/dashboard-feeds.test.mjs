@@ -14,6 +14,7 @@ import {
   parseAlerts,
   parseGeneralLocation,
   parseNotifications,
+  PROGRESS_NOTICE_TITLES,
   projectLettersUrl,
   revisionFileUrl,
   revisionReviewUrl,
@@ -97,6 +98,23 @@ describe("contractor notifications and manager letters", () => {
     assert.equal(parsed.notifications.length, 2);
     assert.equal(parsed.unread_count, 1);
     assert.equal(parseNotifications(null), null);
+  });
+
+  it("reads progress status notices beside letters", () => {
+    const progress = { project_id: ID, project_name: "Gents Dormitory", project_code: "PRJ-1", status: "critical", message: "As of 2026-10-20 the project is critically behind schedule: planned 54%, actual 33%, slippage -21%." };
+    const parsed = parseNotifications({ notifications: [
+      { id: "n1", kind: "progress_status", read: false, read_at: null, created_at: "2026-10-20T08:00:00Z", letter: null, progress },
+      { id: "n2", kind: "letter", read: true, read_at: "y", created_at: "x", letter: { subject: "Concern" }, progress: null },
+      { id: "n3", kind: "progress_status", read: false, letter: null, progress: { status: "behind" } }, // no message: dropped
+    ] });
+    assert.deepEqual(parsed.notifications.map((item) => [item.id, item.kind]), [["n1", "progress_status"], ["n2", "letter"]]);
+    assert.equal(parsed.unread_count, 1);
+    assert.deepEqual(parsed.notifications[0].progress, progress);
+    assert.equal(PROGRESS_NOTICE_TITLES.critical, "Critically behind schedule");
+    assert.equal(PROGRESS_NOTICE_TITLES.far_ahead, "Far ahead of schedule");
+    const card = source("src/components/ContractorNotifications.tsx");
+    assert.match(card, /<strong>\{PROGRESS_NOTICE_TITLES\[item\.progress\.status\]\}<\/strong>/);
+    assert.match(card, /<p className="md-letter-body">\{item\.progress\.message\}<\/p>/);
   });
 
   it("marks a letter read when the contractor opens it", () => {

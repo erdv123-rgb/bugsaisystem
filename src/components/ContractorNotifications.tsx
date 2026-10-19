@@ -4,15 +4,16 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
-import { LETTER_CATEGORY_LABELS, notificationReadUrl } from "@/lib/dashboard-feeds";
+import { LETTER_CATEGORY_LABELS, notificationReadUrl, PROGRESS_NOTICE_TITLES } from "@/lib/dashboard-feeds";
 import type { ContractorNotification } from "@/lib/dashboard-feeds";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-detail.css";
 import "@/styles/dashboards/main-dashboard.css";
 
-// The contractor's Notifications: letters a manager sent them (contractor dashboard only;
-// the backend returns only the signed-in contractor's own letters). Opening a letter marks
-// it as read.
+// The contractor's Notifications (contractor dashboard only; the backend returns only the
+// signed-in contractor's own): letters a manager sent them, and notices when one of their
+// projects' progress status changes (far ahead, ahead, behind, critical). Opening one marks it
+// as read.
 export default function ContractorNotifications({ initial, error }: { initial: ContractorNotification[]; error?: string }) {
   const router = useRouter();
   const [items, setItems] = useState(initial);
@@ -21,7 +22,7 @@ export default function ContractorNotifications({ initial, error }: { initial: C
 
   async function markRead(item: ContractorNotification) {
     if (item.read) return;
-    const response = await requestJson<ContractorNotification>(notificationReadUrl(item.id), { method: "POST" }, "The letter could not be marked as read.");
+    const response = await requestJson<ContractorNotification>(notificationReadUrl(item.id), { method: "POST" }, "The notification could not be marked as read.");
     if (!response.ok) {
       if (response.status === 401) return router.replace("/");
       setProblem(response.message);
@@ -36,28 +37,46 @@ export default function ContractorNotifications({ initial, error }: { initial: C
         <h2>Notifications</h2>
         {unread > 0 && <span className="md-badge">{unread} unread</span>}
       </div>
-      <p className="pd-card-sub">Letters from the manager about your projects, such as construction plan changes or project concerns.</p>
+      <p className="pd-card-sub">Letters from the manager about your projects, and notices when a project&apos;s progress moves ahead of or behind schedule.</p>
       {error ? (
         <p className="pd-card-empty">{error}</p>
       ) : items.length === 0 ? (
-        <p className="pd-card-empty">No letters yet.</p>
+        <p className="pd-card-empty">No notifications yet.</p>
       ) : (
         <ul className="md-feed-list">
           {items.map((item) => (
             <li key={item.id} className={`md-feed-item${item.read ? "" : " md-unread"}`}>
               <details onToggle={(event) => (event.currentTarget.open ? void markRead(item) : undefined)}>
-                <summary>
-                  <span className="md-feed-meta">
-                    {item.read ? "Read" : "Unread"} · {LETTER_CATEGORY_LABELS[item.letter.category]} · {formatProjectDate(item.letter.sent_at.slice(0, 10))}
-                  </span>
-                  <span className="md-feed-title"><strong>{item.letter.subject}</strong></span>
-                  <span className="md-feed-project">{item.letter.project_name} ({item.letter.project_code}) · from {item.letter.sender}</span>
-                </summary>
-                <div className="md-letter">
-                  {item.letter.revision_number !== null && <p className="pd-card-note">About PERT-CPM revision {item.letter.revision_number}.</p>}
-                  <p className="md-letter-body">{item.letter.body}</p>
-                  <p className="pd-card-note"><Link href={`/dashboard/projects/${item.letter.project_id}`}>Open the project</Link></p>
-                </div>
+                {item.letter ? (
+                  <>
+                    <summary>
+                      <span className="md-feed-meta">
+                        {item.read ? "Read" : "Unread"} · {LETTER_CATEGORY_LABELS[item.letter.category]} · {formatProjectDate(item.letter.sent_at.slice(0, 10))}
+                      </span>
+                      <span className="md-feed-title"><strong>{item.letter.subject}</strong></span>
+                      <span className="md-feed-project">{item.letter.project_name} ({item.letter.project_code}) · from {item.letter.sender}</span>
+                    </summary>
+                    <div className="md-letter">
+                      {item.letter.revision_number !== null && <p className="pd-card-note">About PERT-CPM revision {item.letter.revision_number}.</p>}
+                      <p className="md-letter-body">{item.letter.body}</p>
+                      <p className="pd-card-note"><Link href={`/dashboard/projects/${item.letter.project_id}`}>Open the project</Link></p>
+                    </div>
+                  </>
+                ) : item.progress ? (
+                  <>
+                    <summary>
+                      <span className="md-feed-meta">
+                        {item.read ? "Read" : "Unread"} · Progress · {formatProjectDate(item.created_at.slice(0, 10))}
+                      </span>
+                      <span className="md-feed-title"><strong>{PROGRESS_NOTICE_TITLES[item.progress.status]}</strong></span>
+                      <span className="md-feed-project">{item.progress.project_name} ({item.progress.project_code}) · from the progress tracking</span>
+                    </summary>
+                    <div className="md-letter">
+                      <p className="md-letter-body">{item.progress.message}</p>
+                      <p className="pd-card-note"><Link href={`/dashboard/projects/${item.progress.project_id}`}>Open the project&apos;s progress</Link></p>
+                    </div>
+                  </>
+                ) : null}
               </details>
             </li>
           ))}
