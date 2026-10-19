@@ -26,31 +26,32 @@ PROJECT_DELETER_ROLES: tuple[str, ...] = (MANAGER,)
 # Roles that may add or remove project members. A site engineer may only do this on
 # projects they are a member of. Contractors never manage members.
 PROJECT_MEMBER_MANAGER_ROLES: tuple[str, ...] = (ADMIN, MANAGER, SITE_ENGINEER)
-# Roles that may set a project's map location: the roles that create projects (admins and
-# managers, and the contractor who submits the PERT-CPM). A contractor only on projects
-# they are a member of.
-PROJECT_LOCATION_EDITOR_ROLES: tuple[str, ...] = (ADMIN, MANAGER, CONTRACTOR)
-# Roles that may enter and edit a project's PERT-CPM activities (only on projects they are
-# a member of). Everyone else who can open the project may view them.
-PROJECT_ACTIVITY_EDITOR_ROLES: tuple[str, ...] = (CONTRACTOR,)
-# Where an activity's work happens (optional, entered by the contractor).
+# Roles that may set a project's map location (also the coordinates when creating a project).
+PROJECT_LOCATION_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
+# Roles that may enter and edit a project's PERT-CPM activities. The manager types them in
+# from the contractor's schedule after verifying it outside the system. Everyone else who
+# can open the project may view them.
+PROJECT_ACTIVITY_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
+# Where an activity's work happens (optional, entered by the manager).
 WORK_SETTINGS: tuple[str, ...] = ("outdoor", "indoor", "mixed")
 # How activity data entered the system. Only manual entry exists; nothing is extracted from
 # the uploaded PERT-CPM file.
 ACTIVITY_SOURCES: tuple[str, ...] = ("manual",)
 
-# Main dashboard feeds. Alerts (new PERT-CPM uploads, confirmed plan changes) are for
-# managers only; notifications (letters from a manager) are for contractors only. Admins
-# and site engineers get neither, and the backend refuses them both.
+# Main dashboard feeds. Alerts (confirmed plan changes) are for managers only;
+# notifications (letters, progress status changes, confirmed plan changes) are for
+# contractors only. Admins and site engineers get neither, and the backend refuses them both.
 ALERT_ROLES: tuple[str, ...] = (MANAGER,)
 NOTIFICATION_ROLES: tuple[str, ...] = (CONTRACTOR,)
 # Managers send letters to a project's contractor.
 LETTER_SENDER_ROLES: tuple[str, ...] = (MANAGER,)
-# A revised PERT-CPM is uploaded by the project's contractor and reviewed by a manager or a
-# site engineer who is a member of the project.
-REVISION_UPLOADER_ROLES: tuple[str, ...] = (CONTRACTOR,)
+# A revised PERT-CPM is uploaded by a manager and reviewed by a manager (also their own
+# upload) or a site engineer who is a member of the project.
+REVISION_UPLOADER_ROLES: tuple[str, ...] = (MANAGER,)
 PLAN_REVIEWER_ROLES: tuple[str, ...] = (MANAGER, SITE_ENGINEER)
 REVISION_STATUSES: tuple[str, ...] = ("pending_review", "confirmed_significant", "not_significant")
+# "pert_cpm_uploaded" is no longer created (the manager is now the uploader); it stays
+# allowed so the alerts of earlier contractor uploads are still shown.
 ALERT_KINDS: tuple[str, ...] = ("pert_cpm_uploaded", "plan_change_confirmed")
 LETTER_CATEGORIES: tuple[str, ...] = ("plan_change", "project_concern", "other")
 
@@ -60,23 +61,28 @@ RECOMMENDATION_ROLES: tuple[str, ...] = (ADMIN, MANAGER, SITE_ENGINEER)
 WEATHER_ADVISORY_ROLES: tuple[str, ...] = RECOMMENDATION_ROLES
 
 # Project document types (document_metadata.document_type) and the roles that may upload
-# each one to a project they are a member of. The PERT-CPM is prepared by the contractor
-# and is stored as the original file only (it is not parsed or indexed).
+# each one. The PERT-CPM is prepared by the contractor, verified by the manager outside the
+# system and uploaded by the manager; it is stored as the original file only (not parsed or
+# indexed). The roles here must be able to open every project (PROJECT_ADMIN_ROLES).
 PERT_CPM = "pert_cpm"
-PROJECT_DOCUMENT_UPLOADERS: dict[str, tuple[str, ...]] = {PERT_CPM: (CONTRACTOR,)}
+PROJECT_DOCUMENT_UPLOADERS: dict[str, tuple[str, ...]] = {PERT_CPM: (MANAGER,)}
 
 # Daily Construction Logbook Sheet (SD-ECO-ECO-008). The project's site engineer uploads the
 # scanned sheet (read by the LLM) and reviews and verifies the extracted values, only on
-# projects they are a member of. Everyone who can open the project may view the logbooks.
+# projects they are a member of. The roles in LOGBOOK_VIEWER_ROLES who can open the project
+# may view the logbooks; contractors see none (only the progress computed from them).
 # The scan is stored through its own endpoint, never the generic project document upload.
 DAILY_LOGBOOK = "daily_logbook"
 LOGBOOK_UPLOADER_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 # Review, verify and delete an unverified draft.
 LOGBOOK_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 LOGBOOK_STATUSES: tuple[str, ...] = ("needs_review", "verified")
+# View the logbooks: list, details, scans and the line links.
+LOGBOOK_VIEWER_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, MANAGER)
 # Actual progress (Stage 2): the project's site engineer links the activity lines of a
 # VERIFIED logbook to PERT-CPM activity codes and records that day's accomplishment, only on
-# projects they are a member of. Everyone who can open the project may view the progress.
+# projects they are a member of. Everyone who can open the project (contractors too) may
+# view the progress.
 PROGRESS_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 # "activity": the line is work on a PERT-CPM activity; "not_activity": e.g. housekeeping.
 LINE_LINK_TYPES: tuple[str, ...] = ("activity", "not_activity")
@@ -84,8 +90,9 @@ LINE_LINK_ACTIONS: tuple[str, ...] = ("created", "updated", "removed")
 # When the project's progress status changes to far ahead, ahead, behind or critical, these
 # members of the project are notified (contractor_notifications, kind "progress_status").
 PROGRESS_NOTIFICATION_ROLES: tuple[str, ...] = (CONTRACTOR,)
-# What a contractor notification is about: a manager's letter, or a progress status change.
-NOTIFICATION_KINDS: tuple[str, ...] = ("letter", "progress_status")
+# What a contractor notification is about: a manager's letter, a progress status change, or
+# a PERT-CPM revision confirmed as a significant plan change (sent to the same members).
+NOTIFICATION_KINDS: tuple[str, ...] = ("letter", "progress_status", "plan_change")
 
 # Every document type stored with its original file (document_metadata.document_type).
 STORED_DOCUMENT_TYPES: tuple[str, ...] = (*PROJECT_DOCUMENT_UPLOADERS, DAILY_LOGBOOK)

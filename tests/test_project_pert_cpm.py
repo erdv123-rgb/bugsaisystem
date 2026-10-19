@@ -63,7 +63,7 @@ async def project_id(client, people):  # noqa: F811
 
 
 async def test_upload_is_stored_unchanged_without_parsing_embedding_or_indexing(client, people, project_id, storage, no_ai_pipeline, vector_store, session_factory) -> None:  # noqa: F811
-    response = await upload(client, people["headers"]["pedro"], project_id)
+    response = await upload(client, people["headers"]["ana"], project_id)
 
     assert response.status_code == 201, response.text
     async with session_factory() as session:
@@ -75,9 +75,9 @@ async def test_upload_is_stored_unchanged_without_parsing_embedding_or_indexing(
 
 
 async def test_a_project_keeps_its_first_baseline(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
-    assert (await upload(client, people["headers"]["pedro"], project_id)).status_code == 201
+    assert (await upload(client, people["headers"]["ana"], project_id)).status_code == 201
 
-    second = await upload(client, people["headers"]["pedro"], project_id, filename="revised.pdf", content=PDF + b"% revised")
+    second = await upload(client, people["headers"]["ana"], project_id, filename="revised.pdf", content=PDF + b"% revised")
 
     assert second.status_code == 409
     assert "already has a PERT-CPM baseline" in second.json()["detail"]
@@ -87,22 +87,18 @@ async def test_a_project_keeps_its_first_baseline(client, people, project_id, st
     assert [path.read_bytes() for path in storage.root.rglob("*") if path.is_file()] == [PDF]
 
 
-async def test_contractor_cannot_upload_to_another_contractors_project(client, people, project_id, storage) -> None:  # noqa: F811
-    # A second project where only another member is assigned; pedro is not a member.
-    other = await create_project(client, people["headers"]["maria"], "PRJ-OTHER")
-    await assign(client, people, other, "rosa")
+async def test_the_projects_contractor_cannot_upload(client, people, project_id, storage) -> None:  # noqa: F811
+    # pedro is a member of the project, but contractors only view it.
+    response = await upload(client, people["headers"]["pedro"], project_id)
 
-    response = await upload(client, people["headers"]["pedro"], other)
-
-    assert response.status_code == 404
+    assert response.status_code == 403
     assert not storage.root.exists() or not any(path.is_file() for path in storage.root.rglob("*"))
 
 
-async def test_contractor_with_several_projects_uploads_to_the_chosen_one(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+async def test_the_manager_uploads_to_the_chosen_project(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
     second = await create_project(client, people["headers"]["maria"], "PRJ-SECOND")
-    await assign(client, people, second, "pedro")
 
-    response = await upload(client, people["headers"]["pedro"], second)
+    response = await upload(client, people["headers"]["ana"], second)
 
     assert response.status_code == 201
     assert response.json()["project_id"] == second
@@ -117,12 +113,12 @@ async def test_project_users_see_project_details_and_baseline(client, people, pr
     assert before.json()["pert_cpm"] is None
     assert before.json()["project_code"] == "PRJ-BASE"
 
-    assert (await upload(client, people["headers"]["pedro"], project_id)).status_code == 201
+    assert (await upload(client, people["headers"]["ana"], project_id)).status_code == 201
 
     detail = (await client.get(f"/api/v1/projects/{project_id}", headers=people["headers"][username])).json()
     assert detail["pert_cpm"]["filename"] == "pert-cpm.pdf"
     assert detail["pert_cpm"]["content_type"] == "application/pdf"
-    assert detail["pert_cpm"]["uploaded_by"] == "pedro"
+    assert detail["pert_cpm"]["uploaded_by"] == "ana"
     assert detail["pert_cpm"]["size_bytes"] == len(PDF)
 
     file = await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"][username])
@@ -134,7 +130,7 @@ async def test_project_users_see_project_details_and_baseline(client, people, pr
 
 
 async def test_non_members_cannot_see_the_project_or_its_baseline(client, people, project_id, storage) -> None:  # noqa: F811
-    await upload(client, people["headers"]["pedro"], project_id)
+    await upload(client, people["headers"]["ana"], project_id)
     rosa = people["headers"]["rosa"]  # a site engineer who is not a member
 
     assert (await client.get(f"/api/v1/projects/{project_id}", headers=rosa)).status_code == 404
@@ -142,7 +138,7 @@ async def test_non_members_cannot_see_the_project_or_its_baseline(client, people
 
 
 async def test_pending_and_signed_out_users_cannot_see_projects(client, people, project_id, storage) -> None:  # noqa: F811
-    await upload(client, people["headers"]["pedro"], project_id)
+    await upload(client, people["headers"]["ana"], project_id)
     for path in (f"/api/v1/projects/{project_id}", f"/api/v1/projects/{project_id}/pert-cpm/file"):
         assert (await client.get(path, headers=people["headers"]["nobody"])).status_code == 403
         assert (await client.get(path)).status_code == 401
@@ -157,7 +153,7 @@ async def test_missing_baseline_and_unknown_project(client, people, project_id, 
 
 
 async def test_image_opens_in_the_browser_and_office_files_download(client, people, project_id, storage) -> None:  # noqa: F811
-    await upload(client, people["headers"]["pedro"], project_id, filename="pert-cpm.png", content=PNG)
+    await upload(client, people["headers"]["ana"], project_id, filename="pert-cpm.png", content=PNG)
     image = await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"]["juan"])
     assert image.headers["content-type"] == "image/png"
     assert image.headers["content-disposition"].startswith("inline")
@@ -169,14 +165,14 @@ async def test_image_opens_in_the_browser_and_office_files_download(client, peop
         archive.writestr("xl/workbook.xml", "<workbook/>")
     second = await create_project(client, people["headers"]["maria"], "PRJ-XLSX")
     await assign(client, people, second, "pedro")
-    assert (await upload(client, people["headers"]["pedro"], second, filename="pert-cpm.xlsx", content=buffer.getvalue())).status_code == 201
+    assert (await upload(client, people["headers"]["ana"], second, filename="pert-cpm.xlsx", content=buffer.getvalue())).status_code == 201
     sheet = await client.get(f"/api/v1/projects/{second}/pert-cpm/file", headers=people["headers"]["pedro"])
     assert sheet.headers["content-disposition"].startswith("attachment")
     assert sheet.content == buffer.getvalue()
 
 
-async def test_contractor_cannot_delete_another_users_pert_cpm(client, people, project_id, storage) -> None:  # noqa: F811
-    file_id = (await upload(client, people["headers"]["pedro"], project_id)).json()["file_id"]
+async def test_another_user_cannot_delete_the_managers_pert_cpm(client, people, project_id, storage) -> None:  # noqa: F811
+    file_id = (await upload(client, people["headers"]["ana"], project_id)).json()["file_id"]
     response = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])
     assert response.status_code == 404
     assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"]["pedro"])).content == PDF

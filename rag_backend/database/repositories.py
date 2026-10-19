@@ -22,19 +22,11 @@ from rag_backend.database.models import (
     User,
 )
 from rag_backend.services.progress import NOTIFIED_STATUSES
-from rag_backend.services.roles import DAILY_LOGBOOK, PENDING, PROGRESS_NOTIFICATION_ROLES
+from rag_backend.services.roles import DAILY_LOGBOOK, NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
 
 # Daily Logbook scans are project records managed on the logbook pages (and removed only
 # with their logbook), so they are not part of the uploader's document Q&A workspace.
 _WORKSPACE_DOCUMENT = or_(DocumentMetadata.document_type.is_(None), DocumentMetadata.document_type != DAILY_LOGBOOK)
-
-
-def upload_alert(project_id: uuid.UUID, document_id: uuid.UUID) -> ManagerAlert:
-    """The managers' alert for an uploaded PERT-CPM file (one per stored file)."""
-    return ManagerAlert(
-        project_id=project_id, kind="pert_cpm_uploaded", document_id=document_id,
-        dedupe_key=f"pert_cpm_uploaded:{document_id}",
-    )
 
 
 class DocumentMetadataRepository:
@@ -286,13 +278,12 @@ class ProjectRepository:
         latitude: float | None,
         longitude: float | None,
         status: str,
-        member_id: uuid.UUID,
         document: DocumentMetadata,
     ) -> Project:
-        """Create a project, its first member and its baseline document in ONE commit.
+        """Create a project and its baseline document in ONE commit.
 
-        Either all of them exist afterwards or none do (a duplicate project code raises
-        IntegrityError and nothing is saved). The managers' upload alert is saved with them.
+        Either both exist afterwards or neither does (a duplicate project code raises
+        IntegrityError and nothing is saved).
         """
         project = Project(
             id=uuid.uuid4(),
@@ -306,8 +297,7 @@ class ProjectRepository:
             status=status,
         )
         document.project_id = project.id
-        self.session.add_all([project, ProjectMember(project_id=project.id, user_id=member_id), document])
-        self.session.add(upload_alert(project.id, document.file_id))
+        self.session.add_all([project, document])
         await self.session.commit()
         await self.session.refresh(project)
         return project
@@ -421,11 +411,11 @@ class PertCpmRevisionRepository:
         return int(result.scalar_one() or 0) + 1
 
     async def create(self, document: DocumentMetadata, revision: PertCpmRevision) -> PertCpmRevision:
-        """The stored file's row, the revision and the managers' upload alert, in ONE commit."""
+        """The stored file's row and the revision, in ONE commit."""
         try:
             self.session.add(document)
             await self.session.flush()  # the revision refers to the document row
-            self.session.add_all([revision, upload_alert(revision.project_id, document.file_id)])
+            self.session.add(revision)
             await self.session.commit()
         except Exception:
             await self.session.rollback()
@@ -437,7 +427,8 @@ class PertCpmRevisionRepository:
         self, revision: PertCpmRevision, *, decision: str, note: str, reviewer: str
     ) -> PertCpmRevision | None:
         """Record the review once (None when it was already reviewed). A confirmed significant
-        change adds the managers' plan-change alert in the same commit."""
+        change adds the managers' plan-change alert and a notice for every active contractor
+        member of the project in the same commit."""
         try:
             result = await self.session.execute(
                 update(PertCpmRevision)
@@ -454,6 +445,18 @@ class PertCpmRevisionRepository:
                         project_id=revision.project_id, kind="plan_change_confirmed", revision_id=revision.id,
                         document_id=revision.document_id, dedupe_key=f"plan_change_confirmed:{revision.id}",
                     )
+                )
+                recipients = await self.session.execute(
+                    select(User.id)
+                    .join(ProjectMember, ProjectMember.user_id == User.id)
+                    .where(ProjectMember.project_id == revision.project_id, User.role.in_(NOTIFICATION_ROLES), User.is_active.is_(True))
+                )
+                message = f"PERT-CPM revision {revision.revision_number} was confirmed as a significant plan change."
+                self.session.add_all(
+                    ContractorNotification(
+                        recipient_id=user_id, kind="plan_change", project_id=revision.project_id, revision_id=revision.id, message=message
+                    )
+                    for user_id in recipients.scalars().all()
                 )
             await self.session.commit()
         except Exception:
@@ -523,14 +526,14 @@ class LetterRepository:
         return [tuple(row) for row in result.all()]
 
     def _notifications_for(self, recipient_id: uuid.UUID):
-        # Only this user's letters and progress notices, on projects they are still a member of.
-        # (letter, revision) are None for a progress notice.
+        # Only this user's notifications, on projects they are still a member of. letter is None
+        # for a progress or plan change notice; revision is the letter's or the plan change's.
         return (
             select(ContractorNotification, ProjectLetter, Project, PertCpmRevision)
             .outerjoin(ProjectLetter, ProjectLetter.id == ContractorNotification.letter_id)
             .join(Project, Project.id == func.coalesce(ProjectLetter.project_id, ContractorNotification.project_id))
             .join(ProjectMember, (ProjectMember.project_id == Project.id) & (ProjectMember.user_id == recipient_id))
-            .outerjoin(PertCpmRevision, PertCpmRevision.id == ProjectLetter.revision_id)
+            .outerjoin(PertCpmRevision, PertCpmRevision.id == func.coalesce(ProjectLetter.revision_id, ContractorNotification.revision_id))
             .where(
                 ContractorNotification.recipient_id == recipient_id,
                 or_(ContractorNotification.letter_id.is_(None), ProjectLetter.recipient_id == recipient_id),

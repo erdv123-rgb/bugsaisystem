@@ -86,7 +86,7 @@ async def _no_sleep(_seconds: float) -> None:
 async def project_with(client, people, code: str, *, coordinates: bool, member: str | None = None) -> str:  # noqa: F811
     project = await create_project(client, people["headers"]["maria"], code)
     if coordinates:
-        response = await client.patch(location_url(project), json={"latitude": LAT, "longitude": LON}, headers=people["headers"]["maria"])
+        response = await client.patch(location_url(project), json={"latitude": LAT, "longitude": LON}, headers=people["headers"]["ana"])
         assert response.status_code == 200, response.text
     if member:
         response = await client.post(
@@ -207,34 +207,45 @@ async def test_weather_follows_project_access(client, people, weather) -> None: 
 # --- Setting the location -------------------------------------------------------------------
 
 
-async def test_contractor_member_sets_the_location(client, people) -> None:  # noqa: F811
+async def test_the_manager_sets_the_location(client, people) -> None:  # noqa: F811
+    # Managers open every project, so no membership is needed.
     project = await project_with(client, people, "PRJ-L1", coordinates=False, member="pedro")
-    response = await client.patch(location_url(project), json={"latitude": 17.6131234567, "longitude": 121.7269876543}, headers=people["headers"]["pedro"])
+    response = await client.patch(location_url(project), json={"latitude": 17.6131234567, "longitude": 121.7269876543}, headers=people["headers"]["ana"])
     assert response.status_code == 200, response.text
     assert (response.json()["latitude"], response.json()["longitude"]) == (17.613123, 121.726988)
+    # The project's contractor sees the saved location (view only).
     detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["pedro"])).json()
     assert (detail["latitude"], detail["longitude"]) == (17.613123, 121.726988)
 
 
-async def test_admin_and_manager_set_the_location(client, people) -> None:  # noqa: F811
-    project = await project_with(client, people, "PRJ-L2", coordinates=False)
-    for username in ("maria", "ana"):
-        response = await client.patch(location_url(project), json={"latitude": LAT, "longitude": LON}, headers=people["headers"][username])
-        assert response.status_code == 200, (username, response.text)
-
-
 async def test_who_may_not_set_the_location(client, people) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-L3", coordinates=False, member="juan")
+    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["maria"])
     other = await project_with(client, people, "PRJ-L3B", coordinates=False)
     body = {"latitude": LAT, "longitude": LON}
-    # Site engineers view the map but do not set the location; pending users have no access.
-    assert (await client.patch(location_url(project), json=body, headers=people["headers"]["juan"])).status_code == 403
-    assert (await client.patch(location_url(project), json=body, headers=people["headers"]["nobody"])).status_code == 403
-    # A contractor who is not a member gets the same answer as a missing project.
-    assert (await client.patch(location_url(other), json=body, headers=people["headers"]["pedro"])).status_code == 404
+    # Only managers set the location: admins, site engineers and the project's own contractor
+    # are refused; pending users have no access.
+    for username in ("maria", "juan", "pedro", "nobody"):
+        assert (await client.patch(location_url(project), json=body, headers=people["headers"][username])).status_code == 403, username
+    # The role check comes first, also on a project the contractor is not a member of.
+    assert (await client.patch(location_url(other), json=body, headers=people["headers"]["pedro"])).status_code == 403
     assert (await client.patch(location_url(project), json=body)).status_code == 401
     detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["maria"])).json()
     assert (detail["latitude"], detail["longitude"]) == (None, None)
+
+
+async def test_a_new_project_gets_coordinates_from_a_manager_only(client, people) -> None:  # noqa: F811
+    details = {"project_code": "PRJ-L6", "name": "Located", "location": "Tuguegarao City", "start_date": "2026-01-01", "end_date": "2026-12-31"}
+    refused = await client.post("/api/v1/projects", json={**details, "latitude": LAT, "longitude": LON}, headers=people["headers"]["maria"])
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "Only a manager can set the project location."
+    assert (await client.get("/api/v1/projects", headers=people["headers"]["maria"])).json() == []  # nothing was created
+    created = await client.post("/api/v1/projects", json={**details, "latitude": LAT, "longitude": LON}, headers=people["headers"]["ana"])
+    assert created.status_code == 201, created.text
+    assert (created.json()["latitude"], created.json()["longitude"]) == (LAT, LON)
+    # Without coordinates the admin still creates projects as before.
+    plain = await client.post("/api/v1/projects", json={**details, "project_code": "PRJ-L7"}, headers=people["headers"]["maria"])
+    assert plain.status_code == 201, plain.text
 
 
 @pytest.mark.parametrize(
@@ -251,7 +262,7 @@ async def test_who_may_not_set_the_location(client, people) -> None:  # noqa: F8
 )
 async def test_invalid_locations_are_rejected(client, people, body) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-L4", coordinates=False)
-    response = await client.patch(location_url(project), json=body, headers=people["headers"]["maria"])
+    response = await client.patch(location_url(project), json=body, headers=people["headers"]["ana"])
     assert response.status_code == 422
     detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["maria"])).json()
     assert (detail["latitude"], detail["longitude"]) == (None, None)
@@ -268,7 +279,7 @@ async def test_project_creation_still_works_without_coordinates(client, people) 
 
 async def test_address_search_suggests_places_without_saving(client, people, geocoder) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-G1", coordinates=False, member="pedro")
-    response = await client.get(geocode_url(project), headers=people["headers"]["pedro"])
+    response = await client.get(geocode_url(project), headers=people["headers"]["ana"])
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["query"] == "Tuguegarao City"  # the project's own location by default
@@ -284,7 +295,7 @@ async def test_address_search_suggests_places_without_saving(client, people, geo
 async def test_address_search_uses_typed_address_and_caches(client, people, geocoder) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-G2", coordinates=False)
     for _ in range(2):
-        response = await client.get(geocode_url(project), params={"q": "  Carig   Sur, Tuguegarao "}, headers=people["headers"]["maria"])
+        response = await client.get(geocode_url(project), params={"q": "  Carig   Sur, Tuguegarao "}, headers=people["headers"]["ana"])
         assert response.json()["query"] == "Carig Sur, Tuguegarao"
     assert len(geocoder.requests) == 1
 
@@ -292,20 +303,21 @@ async def test_address_search_uses_typed_address_and_caches(client, people, geoc
 async def test_address_search_no_match_and_failure(client, people, geocoder) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-G3", coordinates=False)
     geocoder.handler = lambda request: httpx.Response(200, json=[])
-    response = await client.get(geocode_url(project), params={"q": "nowhere at all"}, headers=people["headers"]["maria"])
+    response = await client.get(geocode_url(project), params={"q": "nowhere at all"}, headers=people["headers"]["ana"])
     assert response.status_code == 200 and response.json()["results"] == []
     geocoder.handler = lambda request: (_ for _ in ()).throw(httpx.ConnectError("no network"))
-    response = await client.get(geocode_url(project), params={"q": "somewhere else"}, headers=people["headers"]["maria"])
+    response = await client.get(geocode_url(project), params={"q": "somewhere else"}, headers=people["headers"]["ana"])
     assert response.status_code == 503
     assert "Place the marker on the map" in response.json()["detail"]
-    assert (await client.get(geocode_url(project), params={"q": "ab"}, headers=people["headers"]["maria"])).status_code == 422
+    assert (await client.get(geocode_url(project), params={"q": "ab"}, headers=people["headers"]["ana"])).status_code == 422
 
 
 async def test_address_search_access(client, people, geocoder) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-G4", coordinates=False, member="juan")
-    assert (await client.get(geocode_url(project), headers=people["headers"]["juan"])).status_code == 403
-    assert (await client.get(geocode_url(project), headers=people["headers"]["nobody"])).status_code == 403
-    assert (await client.get(geocode_url(project), headers=people["headers"]["pedro"])).status_code == 404
+    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["maria"])
+    # The address search is for setting the location: managers only.
+    for username in ("maria", "juan", "pedro", "nobody"):
+        assert (await client.get(geocode_url(project), headers=people["headers"][username])).status_code == 403, username
     assert geocoder.requests == []
 
 

@@ -51,7 +51,7 @@ MISSING_DATA: tuple[MissingData, ...] = (
         "PERT-CPM activities, durations, dependencies and deadlines",
         "The PERT-CPM is stored as the original file only; its activities are not available as data.",
         "Structured activity records for each project (from a reviewed extraction of the PERT-CPM file, "
-        "or entered by the contractor). Automatic PERT-CPM extraction is currently not allowed.",
+        "or typed in by a manager). Automatic PERT-CPM extraction is currently not allowed.",
     ),
     MissingData(
         "daily_logbook",
@@ -74,11 +74,11 @@ MISSING_DATA: tuple[MissingData, ...] = (
     ),
 )
 
-# Replaces "costs" once the contractor has entered planned activity costs.
+# Replaces "costs" once planned activity costs have been typed in.
 ACTUAL_COSTS_MISSING = MissingData(
     "actual_costs",
     "Actual costs and the contract amount",
-    "Only the planned activity costs entered by the contractor are available; no actual costs are recorded.",
+    "Only the planned activity costs typed in from the PERT-CPM are available; no actual costs are recorded.",
     "Stored actual cost records, or the contract amount on the project.",
 )
 
@@ -157,7 +157,7 @@ def _baseline_fact(baseline: DocumentMetadata | None, has_activities: bool = Fal
         "B1", "pert_cpm", "PERT-CPM baseline",
         f"A PERT-CPM baseline file ({baseline.filename}) was uploaded on {baseline.upload_date.date().isoformat()}. "
         + (
-            "The file itself is not read; the activity data comes only from the contractor's typed entries."
+            "The file itself is not read; the activity data comes only from the entries typed in from it."
             if has_activities
             else "Its activities, durations, dependencies and costs are not available as data."
         ),
@@ -208,8 +208,8 @@ def _activity_fact(index: int, activity: ProjectActivity) -> Fact:
         text += f"; planned cost {_amount(activity.amount)}"
         if activity.quantity is not None and activity.unit_cost is not None:
             text += f" ({activity.quantity:g} {activity.unit or 'units'} at {_amount(activity.unit_cost)} each)"
-    text += ". Contractor-entered plan, not a record of actual progress."
-    return Fact(f"A{index}", "activities", f"Activity {activity.code} (contractor-entered)", text)
+    text += ". Planned schedule typed in from the PERT-CPM, not a record of actual progress."
+    return Fact(f"A{index}", "activities", f"Activity {activity.code} (typed in)", text)
 
 
 def _activity_facts(project: Project, activities: list[ProjectActivity], today: date, *, has_progress: bool = False) -> list[Fact]:
@@ -224,8 +224,8 @@ def _activity_facts(project: Project, activities: list[ProjectActivity], today: 
     path_text = " → ".join(path[:30]) + (" → …" if len(path) > 30 else "") if path else "none"
 
     text = (
-        f"{summary.activity_count} PERT-CPM activities were typed in by the contractor ({activities[0].entered_by}, "
-        f"saved {saved}); they were not extracted from the uploaded file. CPM schedule from "
+        f"{summary.activity_count} PERT-CPM activities were typed in from the contractor's PERT-CPM (by "
+        f"{activities[0].entered_by}, saved {saved}); they were not extracted from the uploaded file. CPM schedule from "
         f"{summary.planned_start.isoformat()} to {summary.planned_finish.isoformat()} "
         f"({summary.project_duration_days} calendar days); critical path: {path_text}. "
     )
@@ -251,7 +251,7 @@ def _activity_facts(project: Project, activities: list[ProjectActivity], today: 
         )
     else:
         text += "No planned costs were entered."
-    facts = [Fact("A0", "activities", "PERT-CPM activities summary (contractor-entered)", text.strip())]
+    facts = [Fact("A0", "activities", "PERT-CPM activities summary (typed in)", text.strip())]
     facts += [_activity_fact(index, activity) for index, activity in enumerate(listed, start=1)]
     return facts
 

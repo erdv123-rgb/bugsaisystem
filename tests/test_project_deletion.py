@@ -29,7 +29,7 @@ from rag_backend.database.repositories import ProjectDeletionRepository
 from rag_backend.services.roles import MANAGER, PROJECT_DELETER_ROLES
 
 from test_daily_logbooks import model, project_id, stored_files, storage  # noqa: F401
-from test_dashboard_feeds import upload_revision
+from test_dashboard_feeds import review, upload_revision
 from test_project_documents import assign
 from test_project_members import create_project, people  # noqa: F401
 from test_progress_api import link, logbook_with_lines, save_activities
@@ -68,9 +68,12 @@ async def rows(session_factory, project: str) -> dict[str, int]:
 async def full_project(client, people, project, model) -> None:  # noqa: F811
     """Members, PERT-CPM baseline and activities, a revision, a verified logbook with links (and
     their history, a progress status and notice), and a manager's letter (with its notification)."""
-    await save_activities(client, people, project)  # uploads the baseline file (alert), then the activities
-    revision = await upload_revision(client, people["headers"]["pedro"], project)
+    await save_activities(client, people, project)  # uploads the baseline file, then the activities
+    revision = await upload_revision(client, people["headers"]["ana"], project)
     assert revision.status_code == 201, revision.text
+    # Confirmed as a plan change: the managers' alert and the contractor's plan change notice.
+    confirmed = await review(client, people["headers"]["ana"], project, revision.json()["id"])
+    assert confirmed.status_code == 200, confirmed.text
     logbook = (await logbook_with_lines(client, people, project, model, "2026-01-10", ["A1 digging", "Housekeeping"]))["id"]
     juan = people["headers"]["juan"]
     await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
@@ -150,7 +153,7 @@ async def test_a_manager_deletes_the_project_and_all_its_data(client, people, tw
     assert (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])).status_code == 404
     assert project not in [item["id"] for item in (await client.get("/api/v1/projects", headers=people["headers"]["ana"])).json()]
     notices = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()["notifications"]
-    assert all((item["letter"] or item["progress"])["project_id"] != project for item in notices)
+    assert all((item["letter"] or item["progress"] or item["plan_change"])["project_id"] != project for item in notices)
 
 
 @pytest.mark.parametrize("username", ["juan", "pedro", "maria", "nobody"])

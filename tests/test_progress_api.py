@@ -31,12 +31,12 @@ CIVIL = "Civil/ Structural Works"
 
 
 async def save_activities(client, people, project, activities=ACTIVITIES):  # noqa: F811
-    """pedro (the contractor) uploads the PERT-CPM file once, then types in its activities."""
-    detail = await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["pedro"])
+    """ana (the manager) uploads the PERT-CPM file once, then types in its activities."""
+    detail = await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])
     if detail.json().get("pert_cpm") is None:
-        uploaded = await upload_pert(client, people["headers"]["pedro"], project)
+        uploaded = await upload_pert(client, people["headers"]["ana"], project)
         assert uploaded.status_code == 201, uploaded.text
-    response = await client.put(f"/api/v1/projects/{project}/activities", json={"activities": activities}, headers=people["headers"]["pedro"])
+    response = await client.put(f"/api/v1/projects/{project}/activities", json={"activities": activities}, headers=people["headers"]["ana"])
     assert response.status_code == 200, response.text
 
 

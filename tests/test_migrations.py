@@ -1,0 +1,36 @@
+"""The migrations agree with the models (the tests create the tables from the models, so a
+migration that drifts from them would only fail on the real PostgreSQL database)."""
+
+import importlib.util
+from pathlib import Path
+
+from rag_backend.database.models import NOTIFICATION_FIELDS_CHECK_SQL
+from rag_backend.services.roles import NOTIFICATION_KINDS
+
+VERSIONS = Path(__file__).resolve().parent.parent / "migrations" / "versions"
+
+
+def load(filename: str):
+    spec = importlib.util.spec_from_file_location(filename.removesuffix(".py"), VERSIONS / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_0012_follows_0011_and_matches_the_notification_model() -> None:
+    previous = load("0011_progress_status_notifications.py")
+    migration = load("0012_plan_change_notifications.py")
+    assert migration.down_revision == previous.revision
+    assert len(migration.revision) <= 32  # alembic_version.version_num is VARCHAR(32)
+    assert migration.FIELDS_CHECK == NOTIFICATION_FIELDS_CHECK_SQL
+    assert migration.OLD_FIELDS_CHECK == previous.FIELDS_CHECK  # the downgrade restores 0011 exactly
+    assert migration.KINDS == "kind IN (" + ", ".join(f"'{kind}'" for kind in NOTIFICATION_KINDS) + ")"
+
+
+def test_0012_is_the_only_head() -> None:
+    revisions = {}
+    for path in VERSIONS.glob("*.py"):
+        module = load(path.name)
+        revisions[module.revision] = module.down_revision
+    heads = set(revisions) - set(revisions.values())
+    assert heads == {"0012_plan_change_notifications"}

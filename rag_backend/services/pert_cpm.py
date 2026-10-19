@@ -1,4 +1,4 @@
-"""Critical path method (CPM) for a project's contractor-entered PERT-CPM activities.
+"""Critical path method (CPM) for a project's typed-in PERT-CPM activities.
 
 The same forward and backward pass as the official PERT-CPM form's computeCpm
 (src/lib/forms/schedule.ts): finish-to-start dependencies, no lags, durations in calendar

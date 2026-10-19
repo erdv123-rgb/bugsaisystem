@@ -1,4 +1,4 @@
-"""Project documents: the contractor's PERT-CPM upload (original file stored, never parsed)."""
+"""Project documents: the manager's PERT-CPM baseline upload (original file stored, never parsed)."""
 
 import uuid
 
@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import func, select
 
 from rag_backend.api import routes
-from rag_backend.database.models import DocumentMetadata
+from rag_backend.database.models import DocumentMetadata, ManagerAlert
 from rag_backend.main import app
 from rag_backend.services.document_storage import DocumentStorage
 
@@ -59,8 +59,8 @@ async def project_id(client, people):  # noqa: F811
     return project
 
 
-async def test_contractor_uploads_pert_cpm_to_assigned_project(client, people, project_id, storage, session_factory, vector_store) -> None:  # noqa: F811
-    response = await upload_pert(client, people["headers"]["pedro"], project_id)
+async def test_a_manager_uploads_the_baseline_of_a_project_created_without_one(client, people, project_id, storage, session_factory, vector_store) -> None:  # noqa: F811
+    response = await upload_pert(client, people["headers"]["ana"], project_id)
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -70,12 +70,12 @@ async def test_contractor_uploads_pert_cpm_to_assigned_project(client, people, p
     assert body["project_name"] == "Project PRJ-PERT"
     assert body["document_type"] == "pert_cpm"
     assert body["size_bytes"] == len(PDF)
-    assert body["uploaded_by"] == "pedro"
+    assert body["uploaded_by"] == "ana"  # managers open every project: no membership needed
 
-    # Associated with the contractor, the selected project and the PERT-CPM type.
+    # Associated with the manager, the selected project and the PERT-CPM type.
     [row] = await document_rows(session_factory)
     assert str(row.file_id) == body["file_id"]
-    assert row.user_id == "pedro"
+    assert row.user_id == "ana"
     assert str(row.project_id) == project_id
     assert row.document_type == "pert_cpm"
     assert row.size_bytes == len(PDF)
@@ -84,30 +84,32 @@ async def test_contractor_uploads_pert_cpm_to_assigned_project(client, people, p
     # The original file is kept byte for byte, and nothing was parsed or indexed.
     assert (storage.root / row.storage_key).read_bytes() == PDF
     assert not vector_store.collection_exists()
+    # The manager is the uploader, so no "PERT-CPM uploaded" alert is created.
+    async with session_factory() as session:
+        assert (await session.execute(select(func.count()).select_from(ManagerAlert))).scalar_one() == 0
 
 
-async def test_rejects_project_the_contractor_is_not_assigned_to(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
-    other_project = await create_project(client, people["headers"]["maria"], "PRJ-OTHER")
-
-    response = await upload_pert(client, people["headers"]["pedro"], other_project)
-
-    assert response.status_code == 404
-    assert response.json()["detail"] == "Project not found."
-    assert await document_rows(session_factory) == []
-    assert stored_files(storage) == []
+async def test_a_second_baseline_is_refused(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+    assert (await upload_pert(client, people["headers"]["ana"], project_id)).status_code == 201
+    response = await upload_pert(client, people["headers"]["ana"], project_id, content=PDF + b"% second")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "This project already has a PERT-CPM baseline. Upload later changes as a revision."
+    assert len(await document_rows(session_factory)) == 1
+    assert [path.read_bytes() for path in stored_files(storage)] == [PDF]
 
 
 async def test_unknown_project_gets_the_same_answer(client, people, project_id, storage) -> None:  # noqa: F811
-    response = await upload_pert(client, people["headers"]["pedro"], str(uuid.uuid4()))
+    response = await upload_pert(client, people["headers"]["ana"], str(uuid.uuid4()))
     assert response.status_code == 404
     assert response.json()["detail"] == "Project not found."
     assert stored_files(storage) == []
 
 
-@pytest.mark.parametrize("username", ["maria", "ana", "juan", "nobody"])
-async def test_only_contractors_may_upload_pert_cpm(client, people, project_id, storage, session_factory, username) -> None:  # noqa: F811
+@pytest.mark.parametrize("username", ["maria", "pedro", "juan", "nobody"])
+async def test_only_managers_may_upload_pert_cpm(client, people, project_id, storage, session_factory, username) -> None:  # noqa: F811
     if username == "juan":
-        await assign(client, people, project_id, "juan")  # a member, but not a contractor
+        await assign(client, people, project_id, "juan")  # a member, but not a manager
+    # pedro (contractor) is a member of the project: view only.
 
     response = await upload_pert(client, people["headers"][username], project_id)
 
@@ -123,7 +125,7 @@ async def test_requires_sign_in(client, project_id, storage) -> None:
 
 @pytest.mark.parametrize("document_type", [None, "", "daily_logbook", "PERT_CPM"])
 async def test_document_type_must_be_pert_cpm(client, people, project_id, storage, document_type) -> None:  # noqa: F811
-    response = await upload_pert(client, people["headers"]["pedro"], project_id, document_type=document_type)
+    response = await upload_pert(client, people["headers"]["ana"], project_id, document_type=document_type)
     assert response.status_code == 422
     assert stored_files(storage) == []
 
@@ -131,7 +133,7 @@ async def test_document_type_must_be_pert_cpm(client, people, project_id, storag
 async def test_file_is_required(client, people, project_id, storage) -> None:  # noqa: F811
     response = await client.post(
         f"/api/v1/projects/{project_id}/documents",
-        headers=people["headers"]["pedro"],
+        headers=people["headers"]["ana"],
         data={"document_type": "pert_cpm"},
     )
     assert response.status_code == 422
@@ -148,17 +150,17 @@ async def test_file_is_required(client, people, project_id, storage) -> None:  #
     ids=["type-not-allowed", "content-mismatch", "empty", "too-large"],
 )
 async def test_existing_file_validation_applies(client, people, project_id, storage, session_factory, filename, content, status) -> None:  # noqa: F811
-    response = await upload_pert(client, people["headers"]["pedro"], project_id, filename=filename, content=content)
+    response = await upload_pert(client, people["headers"]["ana"], project_id, filename=filename, content=content)
     assert response.status_code == status
     assert await document_rows(session_factory) == []
     assert stored_files(storage) == []
 
 
 async def test_deleting_the_document_removes_the_stored_file(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
-    file_id = (await upload_pert(client, people["headers"]["pedro"], project_id)).json()["file_id"]
+    file_id = (await upload_pert(client, people["headers"]["ana"], project_id)).json()["file_id"]
     assert len(stored_files(storage)) == 1
 
-    response = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["pedro"])
+    response = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["ana"])
 
     assert response.status_code == 200
     assert stored_files(storage) == []

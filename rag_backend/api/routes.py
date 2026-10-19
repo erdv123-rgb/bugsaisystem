@@ -58,6 +58,7 @@ from rag_backend.api.schemas import (
     LoginResponse,
     ManagerAlertResponse,
     NotificationLetterResponse,
+    NotificationPlanChangeResponse,
     NotificationProgressResponse,
     MissingDataResponse,
     PertCpmBaseline,
@@ -96,7 +97,6 @@ from rag_backend.database.repositories import (
     ProjectRepository,
     UserRepository,
     link_values,
-    upload_alert,
 )
 from rag_backend.middleware import verify_api_key
 from rag_backend.database.models import (
@@ -822,9 +822,10 @@ async def delete_project(
 @router.post("/projects", response_model=ProjectResponse, status_code=201)
 async def create_project(
     payload: CreateProjectRequest,
-    _: CurrentUser = Depends(require_project_admin),
+    current_user: CurrentUser = Depends(require_project_admin),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> ProjectResponse:
+    _check_location_editor(current_user, payload.latitude, payload.longitude)
     projects = ProjectRepository(db_session)
     try:
         project = await projects.create_project(
@@ -846,6 +847,12 @@ async def create_project(
         ) from None
 
     return _project_response(project)
+
+
+def _check_location_editor(current_user: CurrentUser, latitude: float | None, longitude: float | None) -> None:
+    """Coordinates sent with a new project are a location: only PROJECT_LOCATION_EDITOR_ROLES."""
+    if (latitude is not None or longitude is not None) and current_user.role not in PROJECT_LOCATION_EDITOR_ROLES:
+        raise HTTPException(status_code=403, detail="Only a manager can set the project location.")
 
 
 def _project_response(project: Project) -> ProjectResponse:
@@ -1007,10 +1014,10 @@ async def remove_project_member(
 
 
 # --- Project documents ----------------------------------------------------------------
-# A project document (for now only the contractor's PERT-CPM) is stored as the original
-# file: it is not parsed, indexed or read in any way. Only a role allowed for the document
-# type may upload it, and only to a project they are a member of (checked here, whatever
-# the frontend sends). The document stays private to its uploader, like workspace documents.
+# A project document (for now only the PERT-CPM baseline, uploaded by a manager) is stored
+# as the original file: it is not parsed, indexed or read in any way. Only a role allowed
+# for the document type may upload it (checked here, whatever the frontend sends), to a
+# project they may open. The file is also listed in its uploader's document workspace.
 
 
 @router.post(
@@ -1030,20 +1037,14 @@ async def upload_project_document(
     if current_user.role not in uploader_roles:
         raise HTTPException(status_code=403, detail="You do not have permission to do that.")
 
-    # Membership is required for every uploader role, so a project ID that is not one of
-    # the user's projects gets the same 404 as one that does not exist.
-    projects = ProjectRepository(db_session)
-    project = await projects.get_project(project_id)
-    user = await _signed_in_account(current_user, db_session)
-    if project is None or await projects.get_member(project.id, user.id) is None:
-        raise HTTPException(status_code=404, detail="Project not found.")
+    project = await _accessible_project(project_id, current_user, db_session)
 
     # A project has one PERT-CPM baseline; an existing one is never replaced by an upload.
     documents = DocumentMetadataRepository(db_session)
     if await documents.get_project_document(project.id, document_type) is not None:
         raise HTTPException(
             status_code=409,
-            detail="This project already has a PERT-CPM baseline. It cannot be replaced by uploading another file.",
+            detail="This project already has a PERT-CPM baseline. Upload later changes as a revision.",
         )
 
     filename, file_ext, content = await _read_valid_upload(file)
@@ -1060,7 +1061,6 @@ async def upload_project_document(
             document_type=document_type,
             storage_key=storage_key,
             size_bytes=len(content),
-            also_add=[upload_alert(project.id, file_id)],
         )
     except Exception:
         # Never keep a stored file without its metadata row.
@@ -1134,9 +1134,9 @@ async def get_pert_cpm_file(
 
 # --- Project location and weather -------------------------------------------------------
 # Everything uses the PROJECT's stored coordinates, never the user's device location.
-# Anyone who may see the project sees its forecast; only admins, managers and the
-# project's contractor may set its location. Coordinates are never guessed: an address
-# search only suggests places, and nothing is saved until the user confirms one.
+# Anyone who may see the project sees its forecast; only a manager may set its location
+# (PROJECT_LOCATION_EDITOR_ROLES). Coordinates are never guessed: an address search only
+# suggests places, and nothing is saved until the user confirms one.
 
 require_location_editor = require_roles(*PROJECT_LOCATION_EDITOR_ROLES)
 
@@ -1206,7 +1206,7 @@ async def update_project_location(
     current_user: CurrentUser = Depends(require_location_editor),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> ProjectResponse:
-    """Save the location the user placed on the map (a contractor only on their own project)."""
+    """Save the location the manager placed on the map."""
     project = await _accessible_project(project_id, current_user, db_session)
     project = await ProjectRepository(db_session).update_location(
         project, latitude=round(payload.latitude, 6), longitude=round(payload.longitude, 6)
@@ -1215,11 +1215,11 @@ async def update_project_location(
 
 
 # --- PERT-CPM revisions ------------------------------------------------------------------
-# The project's contractor uploads a revised PERT-CPM as a NEW stored file; the original
-# baseline is never replaced and no file is read. Every upload alerts the managers that a
-# new file exists. Only a manager, or a site engineer who is a member of the project, can
-# review a revision, and only their explicit "confirmed significant" decision records a
-# plan change (and alerts the managers a second time).
+# A manager uploads a revised PERT-CPM (verified with the contractor outside the system) as a
+# NEW stored file; the original baseline is never replaced and no file is read. Only a manager
+# (also the uploader), or a site engineer who is a member of the project, can review a
+# revision, and only their explicit "confirmed significant" decision records a plan change:
+# it alerts the managers and notifies the project's contractors.
 
 require_revision_uploader = require_roles(*REVISION_UPLOADER_ROLES)
 require_plan_reviewer = require_roles(*PLAN_REVIEWER_ROLES)
@@ -1268,7 +1268,7 @@ async def upload_pert_cpm_revision(
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> PertCpmRevisionResponse:
-    """A revised PERT-CPM from the project's contractor (a contractor only on their own project)."""
+    """A revised PERT-CPM uploaded by a manager; it awaits review."""
     project = await _accessible_project(project_id, current_user, db_session)
     if await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM) is None:
         raise HTTPException(status_code=409, detail="Upload the original PERT-CPM for this project before a revision.")
@@ -1423,12 +1423,18 @@ async def list_manager_alerts(
 
 def _notification_response(row: tuple) -> ContractorNotificationResponse:
     notification, letter, project, revision = row
-    letter_response = progress_response = None
+    letter_response = progress_response = plan_change_response = None
     if letter is not None:
         letter_response = NotificationLetterResponse(
             id=str(letter.id), project_id=str(project.id), project_name=project.name, project_code=project.project_code,
             sender=letter.sender_username, category=letter.category, subject=letter.subject, body=letter.body,
             revision_number=revision.revision_number if revision else None, sent_at=letter.sent_at,
+        )
+    elif notification.kind == "plan_change" and revision is not None:
+        plan_change_response = NotificationPlanChangeResponse(
+            project_id=str(project.id), project_name=project.name, project_code=project.project_code,
+            revision_id=str(revision.id), revision_number=revision.revision_number, reviewed_by=revision.reviewed_by,
+            message=notification.message,
         )
     else:
         progress_response = NotificationProgressResponse(
@@ -1443,6 +1449,7 @@ def _notification_response(row: tuple) -> ContractorNotificationResponse:
         created_at=notification.created_at,
         letter=letter_response,
         progress=progress_response,
+        plan_change=plan_change_response,
     )
 
 
@@ -1572,7 +1579,7 @@ async def geocode_general_location(
 
 
 # --- PERT-CPM activities -----------------------------------------------------------------
-# The project's contractor types in the activities of their PERT-CPM (it is never extracted
+# A manager types in the activities of the contractor's PERT-CPM (they are never extracted
 # from the uploaded file, which stays unchanged). The backend checks the list, computes the
 # planned dates with CPM from the project start date, and replaces the saved list in one
 # transaction. Everyone who can open the project may view the activities.
@@ -1619,7 +1626,7 @@ async def replace_project_activities(
     current_user: CurrentUser = Depends(require_activity_editor),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> ProjectActivitiesResponse:
-    """Save the contractor's activity list (a contractor only on a project they are a member of)."""
+    """Save the activity list typed in by a manager."""
     project = await _accessible_project(project_id, current_user, db_session)
     if await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM) is None:
         raise HTTPException(
@@ -1725,11 +1732,11 @@ async def generate_project_recommendations(
     )
 
 
-# --- Project from a PERT-CPM submission -------------------------------------------------
-# The contractor starts a project by submitting its PERT-CPM: the basic project details are
-# typed in the form (the file itself is never read), the project is created with the
-# contractor as its first member, and the original file becomes its baseline. Admins,
-# managers and site engineers monitor the project afterwards with the existing rules.
+# --- Project with its PERT-CPM ----------------------------------------------------------
+# A manager creates a project together with its PERT-CPM: the basic project details are
+# typed in the form (the file itself is never read) and the original file becomes the
+# baseline, in one commit. Managers open every project, so no member is added; members are
+# assigned afterwards with the existing rules.
 
 _PROJECT_FORM_FIELDS = ("project_code", "name", "location", "start_date", "end_date", "latitude", "longitude", "status")
 
@@ -1767,6 +1774,7 @@ async def create_project_from_pert_cpm(
         details = CreateProjectRequest.model_validate({key: value for key, value in values.items() if value not in (None, "")})
     except ValidationError as error:
         raise HTTPException(status_code=422, detail=_validation_issues(error)) from None
+    _check_location_editor(current_user, details.latitude, details.longitude)
 
     projects = ProjectRepository(db_session)
     duplicate = HTTPException(status_code=409, detail="A project with this project code already exists.")
@@ -1774,7 +1782,6 @@ async def create_project_from_pert_cpm(
         raise duplicate
 
     filename, file_ext, content = await _read_valid_upload(file)
-    user = await _signed_in_account(current_user, db_session)
 
     file_id = uuid.uuid4()
     storage_key = f"{PERT_CPM}/{file_id}.{file_ext}"
@@ -1797,7 +1804,6 @@ async def create_project_from_pert_cpm(
             latitude=details.latitude,
             longitude=details.longitude,
             status=details.status,
-            member_id=user.id,
             document=document,
         )
     except IntegrityError:

@@ -85,6 +85,10 @@ async def test_create_project_strips_whitespace_and_defaults(client, people) -> 
 @pytest.mark.parametrize("username", PROJECT_CREATORS)
 async def test_admin_and_manager_can_create_a_project(client, people, username) -> None:
     payload = {**VALID_PROJECT, "project_code": f"PRJ-{username}"}
+    if username == "maria":  # only managers set the location (also the coordinates of a new project)
+        refused = await client.post("/api/v1/projects", json=payload, headers=people[username])
+        assert refused.status_code == 403
+        payload = {key: value for key, value in payload.items() if key not in ("latitude", "longitude")}
     response = await client.post("/api/v1/projects", json=payload, headers=people[username])
     assert response.status_code == 201, response.text
 
@@ -99,7 +103,7 @@ async def test_site_engineer_and_contractor_cannot_create_a_project(client, peop
 
 async def test_admin_and_manager_list_all_projects(client, people) -> None:
     for code in ("PRJ-A", "PRJ-B"):
-        response = await client.post("/api/v1/projects", json={**VALID_PROJECT, "project_code": code}, headers=people["maria"])
+        response = await client.post("/api/v1/projects", json={**VALID_PROJECT, "project_code": code}, headers=people["ana"])
         assert response.status_code == 201
     for username in PROJECT_CREATORS:
         response = await client.get("/api/v1/projects", headers=people[username])
@@ -110,7 +114,7 @@ async def test_admin_and_manager_list_all_projects(client, people) -> None:
 
 @pytest.mark.parametrize("username", ["juan", "pedro", "nobody"])
 async def test_other_roles_cannot_list_all_projects(client, people, username) -> None:
-    await client.post("/api/v1/projects", json=VALID_PROJECT, headers=people["maria"])
+    await client.post("/api/v1/projects", json=VALID_PROJECT, headers=people["ana"])
     response = await client.get("/api/v1/projects", headers=people[username])
     assert response.status_code == 403
 

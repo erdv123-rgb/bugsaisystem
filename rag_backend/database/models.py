@@ -283,7 +283,7 @@ class PertCpmRevision(Base):
         Uuid(as_uuid=True), ForeignKey("document_metadata.file_id", ondelete="CASCADE"), nullable=False
     )
     revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    # Typed by the contractor; the file itself is never read.
+    # Typed by the uploader (a manager; contractors uploaded earlier revisions); the file itself is never read.
     change_summary: Mapped[str | None] = mapped_column(String(2000), nullable=True)
     submitted_by: Mapped[str] = mapped_column(String(255), nullable=False)
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
@@ -348,16 +348,20 @@ NOTIFICATION_FIELDS_CHECK_SQL = (
     "(kind = 'letter' AND letter_id IS NOT NULL)"
     " OR (kind = 'progress_status' AND letter_id IS NULL AND project_id IS NOT NULL"
     " AND message IS NOT NULL AND progress_status IS NOT NULL)"
+    " OR (kind = 'plan_change' AND letter_id IS NULL AND project_id IS NOT NULL"
+    " AND message IS NOT NULL AND revision_id IS NOT NULL)"
 )
 
 
 class ContractorNotification(Base):
     """A notification for a contractor, with read/unread status: a manager's letter (one per
-    letter), or a change of a project's progress status (far ahead, ahead, behind, critical)."""
+    letter), a change of a project's progress status (far ahead, ahead, behind, critical), or a
+    PERT-CPM revision confirmed as a significant plan change (one per revision and contractor)."""
 
     __tablename__ = "contractor_notifications"
     __table_args__ = (
         UniqueConstraint("letter_id", name="uq_contractor_notifications_letter"),
+        UniqueConstraint("revision_id", "recipient_id", name="uq_contractor_notifications_revision_recipient"),
         CheckConstraint(_in_list("kind", NOTIFICATION_KINDS), name="ck_contractor_notifications_kind"),
         CheckConstraint(NOTIFICATION_FIELDS_CHECK_SQL, name="ck_contractor_notifications_fields"),
         CheckConstraint(
@@ -373,9 +377,13 @@ class ContractorNotification(Base):
     letter_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("project_letters.id", ondelete="CASCADE"), nullable=True
     )
-    # Progress status notices only (letters take the project from the letter).
+    # Progress status and plan change notices only (letters take the project from the letter).
     project_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    # Plan change notices only: the revision confirmed as a significant plan change.
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("pert_cpm_revisions.id", ondelete="CASCADE"), nullable=True
     )
     progress_status: Mapped[str | None] = mapped_column(String(16), nullable=True)
     message: Mapped[str | None] = mapped_column(String(500), nullable=True)

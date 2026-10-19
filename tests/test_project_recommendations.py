@@ -281,7 +281,7 @@ def test_prompt_contains_only_facts_and_missing_data() -> None:
 async def test_location_change_gives_new_facts(client, people, weather, model) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-R9", coordinates=True)
     await client.post(url(project), headers=people["headers"]["maria"])
-    await client.patch(location_url(project), json={"latitude": 16.0, "longitude": 120.5}, headers=people["headers"]["maria"])
+    await client.patch(location_url(project), json={"latitude": 16.0, "longitude": 120.5}, headers=people["headers"]["ana"])  # managers set the location
     await client.post(url(project), headers=people["headers"]["maria"])
     assert len(model.calls) == 2  # new coordinates -> new forecast request and a new answer
     assert len(weather.requests) == 2

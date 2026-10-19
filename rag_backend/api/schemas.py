@@ -372,7 +372,7 @@ WorkSetting = Literal["outdoor", "indoor", "mixed"]
 
 
 class ProjectActivityInput(BaseModel):
-    """One PERT-CPM activity as typed in by the contractor (never extracted from the file)."""
+    """One PERT-CPM activity as typed in by a manager (never extracted from the file)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -563,16 +563,30 @@ class NotificationProgressResponse(BaseModel):
     message: str
 
 
+class NotificationPlanChangeResponse(BaseModel):
+    """A PERT-CPM revision confirmed as a significant plan change."""
+
+    project_id: str
+    project_name: str
+    project_code: str
+    revision_id: str
+    revision_number: int
+    reviewed_by: str | None
+    message: str
+
+
 class ContractorNotificationResponse(BaseModel):
-    """A letter from a manager (letter set) or a progress status notice (progress set)."""
+    """A letter from a manager (letter set), a progress status notice (progress set) or a
+    confirmed plan change (plan_change set)."""
 
     id: str
-    kind: Literal["letter", "progress_status"]
+    kind: Literal["letter", "progress_status", "plan_change"]
     read: bool
     read_at: datetime | None
     created_at: datetime
     letter: NotificationLetterResponse | None
     progress: NotificationProgressResponse | None = None
+    plan_change: NotificationPlanChangeResponse | None = None
 
 
 class ContractorNotificationsResponse(BaseModel):

@@ -1,4 +1,4 @@
-"""A contractor starts a project by submitting its PERT-CPM (project + member + baseline)."""
+"""A manager creates a project together with its PERT-CPM file (project + baseline, no member)."""
 
 import pytest
 from sqlalchemy import func, select
@@ -58,11 +58,11 @@ def stored(storage: DocumentStorage) -> list[bytes]:
     return [path.read_bytes() for path in storage.root.rglob("*") if path.is_file()] if storage.root.exists() else []
 
 
-async def test_contractor_creates_a_project_by_submitting_its_pert_cpm(client, people, storage, no_ai_pipeline, vector_store, session_factory) -> None:  # noqa: F811
+async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, storage, no_ai_pipeline, vector_store, session_factory) -> None:  # noqa: F811
     # No project and no assignment exist beforehand, and nobody approves the submission.
     assert await counts(session_factory) == (0, 0, 0)
 
-    response = await submit(client, people["headers"]["pedro"])
+    response = await submit(client, people["headers"]["ana"])
 
     assert response.status_code == 201, response.text
     body = response.json()
@@ -72,22 +72,25 @@ async def test_contractor_creates_a_project_by_submitting_its_pert_cpm(client, p
     assert (body["latitude"], body["longitude"]) == (17.6132, 121.727)
     assert body["status"] == "planning"
     assert body["pert_cpm"]["filename"] == "pert-cpm.pdf"
-    assert body["pert_cpm"]["uploaded_by"] == "pedro"
+    assert body["pert_cpm"]["uploaded_by"] == "ana"
 
     async with session_factory() as session:
         [project] = (await session.execute(select(Project))).scalars().all()
-        [member] = (await session.execute(select(ProjectMember))).scalars().all()
+        members = (await session.execute(select(ProjectMember))).scalars().all()
         [document] = (await session.execute(select(DocumentMetadata))).scalars().all()
     assert str(project.id) == body["id"]
-    assert str(member.user_id) == people["ids"]["pedro"] and member.project_id == project.id  # first member
+    assert members == []  # managers open every project; members are assigned afterwards
     assert document.project_id == project.id and document.document_type == "pert_cpm"
     assert stored(storage) == [PDF]  # original file, unchanged
     assert not vector_store.collection_exists()  # not indexed
 
 
-async def test_contractor_can_open_the_new_project_immediately(client, people, storage) -> None:  # noqa: F811
-    project_id = (await submit(client, people["headers"]["pedro"])).json()["id"]
+async def test_the_assigned_contractor_can_open_the_new_project(client, people, storage) -> None:  # noqa: F811
+    project_id = (await submit(client, people["headers"]["ana"])).json()["id"]
     pedro = people["headers"]["pedro"]
+    assert (await client.get(f"/api/v1/projects/{project_id}", headers=pedro)).status_code == 404  # not a member yet
+    added = await client.post(f"/api/v1/projects/{project_id}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["ana"])
+    assert added.status_code == 201, added.text
 
     assert [project["id"] for project in (await client.get("/api/v1/projects/me", headers=pedro)).json()] == [project_id]
     detail = (await client.get(f"/api/v1/projects/{project_id}", headers=pedro)).json()
@@ -97,43 +100,43 @@ async def test_contractor_can_open_the_new_project_immediately(client, people, s
 
 
 async def test_each_submission_creates_its_own_project(client, people, storage, session_factory) -> None:  # noqa: F811
-    pedro = people["headers"]["pedro"]
+    ana = people["headers"]["ana"]
     ids = []
     for index, content in enumerate([PDF, PDF + b"% B", PDF + b"% C"]):
-        response = await submit(client, pedro, {**DETAILS, "project_code": f"PRJ-{index}", "name": f"Project {index}"}, content=content)
+        response = await submit(client, ana, {**DETAILS, "project_code": f"PRJ-{index}", "name": f"Project {index}"}, content=content)
         assert response.status_code == 201, response.text
         ids.append(response.json()["id"])
 
     assert len(set(ids)) == 3
-    assert await counts(session_factory) == (3, 3, 3)
+    assert await counts(session_factory) == (3, 0, 3)
     for project_id, content in zip(ids, [PDF, PDF + b"% B", PDF + b"% C"]):
-        assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=pedro)).content == content
+        assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=ana)).content == content
 
 
 async def test_duplicate_project_code_is_rejected_without_changes(client, people, storage, session_factory) -> None:  # noqa: F811
-    first = await submit(client, people["headers"]["pedro"])
+    first = await submit(client, people["headers"]["ana"])
 
-    second = await submit(client, people["headers"]["pedro"], {**DETAILS, "name": "Other"}, content=PDF + b"% other")
+    second = await submit(client, people["headers"]["ana"], {**DETAILS, "name": "Other"}, content=PDF + b"% other")
 
     assert second.status_code == 409
     assert second.json()["detail"] == "A project with this project code already exists."
-    assert await counts(session_factory) == (1, 1, 1)
+    assert await counts(session_factory) == (1, 0, 1)
     assert stored(storage) == [PDF]
-    assert (await client.get(f"/api/v1/projects/{first.json()['id']}", headers=people["headers"]["pedro"])).json()["name"] == DETAILS["name"]
+    assert (await client.get(f"/api/v1/projects/{first.json()['id']}", headers=people["headers"]["ana"])).json()["name"] == DETAILS["name"]
 
 
 async def test_code_taken_at_the_last_moment_leaves_nothing_behind(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811
-    await submit(client, people["headers"]["pedro"])
+    await submit(client, people["headers"]["ana"])
 
     # Simulate another submission taking the code between the check and the save.
     async def not_found(self, project_code):
         return None
 
     monkeypatch.setattr(ProjectRepository, "get_project_by_code", not_found)
-    response = await submit(client, people["headers"]["pedro"], content=PDF + b"% race")
+    response = await submit(client, people["headers"]["ana"], content=PDF + b"% race")
 
     assert response.status_code == 409
-    assert await counts(session_factory) == (1, 1, 1)
+    assert await counts(session_factory) == (1, 0, 1)
     assert stored(storage) == [PDF]  # the second file was removed again
 
 
@@ -142,7 +145,7 @@ async def test_storage_failure_creates_no_project(client, people, storage, sessi
         raise OSError("disk full")
 
     monkeypatch.setattr(DocumentStorage, "save", broken)
-    response = await submit(client, people["headers"]["pedro"])
+    response = await submit(client, people["headers"]["ana"])
 
     assert response.status_code == 500
     assert await counts(session_factory) == (0, 0, 0)
@@ -157,7 +160,7 @@ async def test_storage_failure_creates_no_project(client, people, storage, sessi
     ids=["name", "code", "location", "start", "end", "end-before-start", "latitude", "longitude", "status"],
 )
 async def test_invalid_project_details_create_nothing(client, people, storage, session_factory, change) -> None:  # noqa: F811
-    response = await submit(client, people["headers"]["pedro"], {**DETAILS, **change})
+    response = await submit(client, people["headers"]["ana"], {**DETAILS, **change})
 
     assert response.status_code == 422
     assert isinstance(response.json()["detail"], list)
@@ -171,20 +174,20 @@ async def test_invalid_project_details_create_nothing(client, people, storage, s
     ids=["type-not-allowed", "content-mismatch", "empty"],
 )
 async def test_invalid_file_creates_nothing(client, people, storage, session_factory, filename, content, status) -> None:  # noqa: F811
-    response = await submit(client, people["headers"]["pedro"], filename=filename, content=content)
+    response = await submit(client, people["headers"]["ana"], filename=filename, content=content)
     assert response.status_code == status
     assert await counts(session_factory) == (0, 0, 0)
     assert stored(storage) == []
 
 
 async def test_file_is_required(client, people, storage, session_factory) -> None:  # noqa: F811
-    response = await submit(client, people["headers"]["pedro"], include_file=False)
+    response = await submit(client, people["headers"]["ana"], include_file=False)
     assert response.status_code == 422
     assert await counts(session_factory) == (0, 0, 0)
 
 
-@pytest.mark.parametrize("username", ["maria", "ana", "juan", "nobody"])
-async def test_only_contractors_submit_pert_cpm_projects(client, people, storage, session_factory, username) -> None:  # noqa: F811
+@pytest.mark.parametrize("username", ["maria", "pedro", "juan", "nobody"])
+async def test_only_managers_create_projects_with_a_pert_cpm(client, people, storage, session_factory, username) -> None:  # noqa: F811
     response = await submit(client, people["headers"][username])
     assert response.status_code == 403
     assert await counts(session_factory) == (0, 0, 0)
@@ -195,13 +198,14 @@ async def test_requires_sign_in(client, storage) -> None:
 
 
 async def test_project_access_after_submission(client, people, storage) -> None:  # noqa: F811
-    project_id = (await submit(client, people["headers"]["pedro"])).json()["id"]
+    project_id = (await submit(client, people["headers"]["ana"])).json()["id"]
     path = f"/api/v1/projects/{project_id}"
 
     # Admins and managers monitor every project; others need membership.
     for username in ("maria", "ana"):
         assert (await client.get(path, headers=people["headers"][username])).status_code == 200
-    assert (await client.get(path, headers=people["headers"]["juan"])).status_code == 404
+    for username in ("juan", "pedro"):
+        assert (await client.get(path, headers=people["headers"][username])).status_code == 404, username
     assert (await client.get(path, headers=people["headers"]["nobody"])).status_code == 403
 
     # Existing project assignment adds a site engineer, who can then monitor it.
@@ -218,7 +222,8 @@ async def test_another_contractor_cannot_open_the_project(client, people, storag
     async with session_factory() as session:
         await UserRepository(session).create_user("carlos", hash_password("contractor-two-pw"), role="contractor")
     carlos = await login(client, "carlos", "contractor-two-pw")
-    project_id = (await submit(client, people["headers"]["pedro"])).json()["id"]
+    project_id = (await submit(client, people["headers"]["ana"])).json()["id"]
+    await client.post(f"/api/v1/projects/{project_id}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["ana"])
 
     assert (await client.get(f"/api/v1/projects/{project_id}", headers=carlos)).status_code == 404
     assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=carlos)).status_code == 404
