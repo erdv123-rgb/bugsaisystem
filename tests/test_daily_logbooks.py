@@ -61,6 +61,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PNG = b"\x89PNG\r\n\x1a\n" + b"scanned logbook sheet" * 20
 PDF = b"%PDF-1.4\n% scanned logbook\n%%EOF\n"
 LOG_DATE = "2026-04-15"
+TOO_LARGE = b"<a scan just over the model's limit>"  # replaced inside the test
 
 
 def v(value: str, confidence: float = 0.95) -> LlmValue:
@@ -252,11 +253,14 @@ async def test_upload_requires_sign_in(client, project_id) -> None:
         ({"filename": "logbook.docx"}, 400),
         ({"filename": "logbook.txt", "content": b"plain text"}, 400),
         ({"content": b"not a png"}, 400),
-        ({"content": PNG + b"x" * MAX_SCAN_BYTES}, 413),
+        ({"content": TOO_LARGE}, 413),
     ],
     ids=["bad-date", "no-date", "word-file", "text-file", "content-mismatch", "too-large-for-the-model"],
 )
 async def test_upload_input_is_checked_before_the_model(client, people, project_id, storage, model, session_factory, changes, status) -> None:  # noqa: F811
+    if changes.get("content") is TOO_LARGE:
+        # Built here, not as a parameter: 18 MB kept at collection time can exhaust memory.
+        changes = {"content": PNG + b"x" * MAX_SCAN_BYTES}
     response = await upload(client, people["headers"]["juan"], project_id, **changes)
     assert response.status_code == status, response.text
     assert model.calls == []
