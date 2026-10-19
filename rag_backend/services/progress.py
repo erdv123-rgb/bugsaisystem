@@ -15,8 +15,9 @@ Definitions (the same as the official forms where they exist):
   the percent entered. Never above 100: a new value that would pass 100 is refused
   (check_new_entry); a total above 100 caused by a later change of the activity's quantity is
   shown as 100 with a warning.
-- Weight (SWA "Wt.%"): amount / total amount when EVERY activity has an amount above 0;
-  otherwise duration / total duration (milestones then weigh 0).
+- Weight (SWA "Wt.%"): amount / total amount when every activity that is NOT a milestone has
+  an amount above 0; otherwise duration / total duration. Milestones (0 days) weigh 0 either
+  way: they carry no work, and any amount on them is left out of the total.
 - Project planned % and actual % = sum of weight x activity %.
 - Slippage = actual % - planned % (negative = behind), as in src/lib/forms/monthly.ts.
 - Delay days: actual finish (or, when not finished, a forecast finish) - planned_finish, never
@@ -159,16 +160,17 @@ def entry_percent(activity: PlannedActivity, entry: ProgressEntry) -> float | No
 
 
 def weights(activities: list[PlannedActivity]) -> tuple[dict[str, float], str]:
-    """Each activity's weight (summing to 1) and the method used."""
+    """Each activity's weight (summing to 1) and the method used. Milestones weigh 0."""
     if not activities:
         return {}, WEIGHT_BY_DURATION
-    if all(activity.amount is not None and activity.amount > 0 for activity in activities):
-        total = sum(activity.amount for activity in activities)  # type: ignore[misc]
-        return {activity.code: activity.amount / total for activity in activities}, WEIGHT_BY_AMOUNT  # type: ignore[operator]
-    total_days = sum(max(activity.duration_days, 0) for activity in activities)
-    if total_days == 0:  # only milestones: each counts the same
+    work = [activity for activity in activities if activity.duration_days > 0]
+    if not work:  # only milestones: each counts the same
         return {activity.code: 1 / len(activities) for activity in activities}, WEIGHT_BY_DURATION
-    return {activity.code: max(activity.duration_days, 0) / total_days for activity in activities}, WEIGHT_BY_DURATION
+    if all(activity.amount is not None and activity.amount > 0 for activity in work):
+        total = sum(activity.amount for activity in work)  # type: ignore[misc]
+        return {a.code: (a.amount / total if a.duration_days > 0 else 0.0) for a in activities}, WEIGHT_BY_AMOUNT  # type: ignore[operator]
+    total_days = sum(activity.duration_days for activity in work)
+    return {a.code: (a.duration_days / total_days if a.duration_days > 0 else 0.0) for a in activities}, WEIGHT_BY_DURATION
 
 
 def recorded_percent(activity: PlannedActivity, entries: list[ProgressEntry], *, through: date | None = None) -> float:

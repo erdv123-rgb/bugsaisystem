@@ -64,7 +64,7 @@ def test_a_milestone_is_0_before_its_date_and_100_from_it() -> None:
 # --- Weights -------------------------------------------------------------------------------------
 
 
-def test_weights_use_amounts_only_when_every_activity_has_one() -> None:
+def test_weights_use_amounts_only_when_every_non_milestone_activity_has_one() -> None:
     by_amount, method = weights([act("A", 0, 10, amount=300_000), act("B", 0, 30, amount=100_000)])
     assert method == WEIGHT_BY_AMOUNT
     assert by_amount == {"A": 0.75, "B": 0.25}
@@ -73,11 +73,29 @@ def test_weights_use_amounts_only_when_every_activity_has_one() -> None:
     assert method == WEIGHT_BY_DURATION
     assert by_duration == {"A": 0.25, "B": 0.75, "M": 0.0}  # a milestone weighs nothing by duration
 
+    # A milestone with an amount still weighs 0, and its amount is left out of the total.
+    paid_milestone, method = weights([act("A", 0, 10, amount=300_000), act("B", 0, 30, amount=100_000), act("M", 30, 0, amount=50_000)])
+    assert method == WEIGHT_BY_AMOUNT
+    assert paid_milestone == {"A": 0.75, "B": 0.25, "M": 0.0}
+
     zero_amount, method = weights([act("A", 0, 10, amount=0), act("B", 0, 10, amount=5)])
     assert method == WEIGHT_BY_DURATION and zero_amount == {"A": 0.5, "B": 0.5}
 
     only_milestones, method = weights([act("M1", 0, 0), act("M2", 5, 0)])
     assert only_milestones == {"M1": 0.5, "M2": 0.5}
+
+
+def test_a_milestone_without_an_amount_does_not_block_amount_weighting() -> None:
+    activities = [
+        act("A", 0, 10, amount=400_000), act("B", 10, 10, amount=300_000), act("C", 20, 5, amount=200_000),
+        act("D", 25, 5, amount=100_000), act("M", 30, 0),  # milestone: no amount
+    ]
+    result, method = weights(activities)
+    assert method == WEIGHT_BY_AMOUNT
+    assert result == {"A": 0.4, "B": 0.3, "C": 0.2, "D": 0.1, "M": 0.0}
+    progress = project_progress(activities, [pct("A", 0, 50)], day(0))
+    assert progress is not None and progress.weighting == WEIGHT_BY_AMOUNT
+    assert progress.actual_percent == 20  # A: 50% x 0.4
 
 
 # --- Actual %, start, finish, cap ------------------------------------------------------------------
