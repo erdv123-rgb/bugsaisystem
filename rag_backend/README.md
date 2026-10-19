@@ -184,6 +184,14 @@ project, schedule, revisions, progress, weather and notifications; every write e
   in one place: `WORKSPACE_ROLES` in `rag_backend/services/roles.py` (every assigned role).
   The document workspace (`/documents`, `/documents/ingest`, `/query`, `DELETE /documents/{id}`)
   uses `DOCUMENT_WORKSPACE_ROLES`, which leaves out contractors.
+- Project files (documents with a `document_type`: the PERT-CPM baseline and revisions, Daily
+  Logbook scans) are not part of the document workspace: `GET /documents` does not list them,
+  and `DELETE /documents/{id}` and `DELETE /admin/documents/{id}` refuse them with 409 ("This
+  file belongs to a project and can only be managed from the project page."). The admin
+  documents page still lists them; they are removed only by deleting the project (an
+  unverified logbook's scan with that logbook).
+- The manager homepage lists every project (`GET /projects`); site engineers and contractors
+  see the projects they are members of.
 - An administrator cannot remove their own admin role or deactivate their own account.
 
 ### Sign in with Google

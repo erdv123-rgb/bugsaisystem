@@ -1034,7 +1034,7 @@ async def remove_project_member(
 # A project document (for now only the PERT-CPM baseline, uploaded by a manager) is stored
 # as the original file: it is not parsed, indexed or read in any way. Only a role allowed
 # for the document type may upload it (checked here, whatever the frontend sends), to a
-# project they may open. The file is also listed in its uploader's document workspace.
+# project they may open. It is a project file: not listed or deletable in the document workspace.
 
 
 @router.post(
