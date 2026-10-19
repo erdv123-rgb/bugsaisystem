@@ -5,6 +5,7 @@ import DashboardShell from "@/components/DashboardShell";
 import ProjectAssignment from "@/components/ProjectAssignment";
 import { getSignedInUser } from "@/lib/dashboard";
 import { assignmentAccess } from "@/lib/project-assignment";
+import { canDeleteProjects, deletedMessage } from "@/lib/project-deletion";
 import { loadAllProjects, loadMyProjects } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ export const metadata: Metadata = { title: "Project assignment" };
 // Project assignment / management. Admins and managers see every project and may create
 // projects; site engineers see their own projects. Contractors and pending users have no
 // assignment controls. The backend checks every request again, whatever this page shows.
-export default async function ProjectAssignmentPage() {
+export default async function ProjectAssignmentPage({ searchParams }: { searchParams: Promise<{ [key: string]: string | string[] | undefined }> }) {
   const user = await getSignedInUser();
   if (!user) redirect("/");
   if (user.role === "pending") redirect("/dashboard/pending");
@@ -33,6 +34,9 @@ export default async function ProjectAssignmentPage() {
   }
 
   const result = access === "all" ? await loadAllProjects() : await loadMyProjects();
+  // After a manager deleted a project: "Project <code> was deleted."
+  const deleted = (await searchParams).deleted;
+  const message = deletedMessage(deleted);
   return (
     <DashboardShell
       className="dash-projects"
@@ -42,7 +46,16 @@ export default async function ProjectAssignmentPage() {
       username={user.username}
       role={user.role}
     >
-      <ProjectAssignment access={access} username={user.username} initialProjects={result.ok ? result.projects : []} loadError={result.ok ? undefined : result.message} />
+      {message && <p className="assign-notice assign-notice--success" role="status">{message}</p>}
+      {/* Remounted after a deletion, so the deleted project leaves the list. */}
+      <ProjectAssignment
+        key={message ? String(deleted) : "projects"}
+        access={access}
+        username={user.username}
+        initialProjects={result.ok ? result.projects : []}
+        loadError={result.ok ? undefined : result.message}
+        canDelete={canDeleteProjects(user.role)}
+      />
     </DashboardShell>
   );
 }

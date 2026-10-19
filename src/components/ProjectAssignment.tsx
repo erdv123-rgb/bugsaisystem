@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import DeleteProjectButton from "@/components/DeleteProjectButton";
 import { requestJson } from "@/lib/api-client";
 import type { ApiResult } from "@/lib/api-client";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
@@ -19,6 +20,8 @@ type Props = {
   username: string;
   initialProjects: ProjectSummary[];
   loadError?: string;
+  /** Managers: "Delete project" in the selected project's panel (the backend checks again). */
+  canDelete?: boolean;
 };
 
 type Notice = { kind: "success" | "error"; text: string } | null;
@@ -34,7 +37,7 @@ function fetchProject(projectId: string): Promise<ProjectData> {
 // Project assignment: choose a project, see its members, add or remove members, and (admins
 // and managers) create projects. Every action is checked by the backend; the page only
 // offers what the signed-in role is expected to be allowed to do.
-export default function ProjectAssignment({ access, username, initialProjects, loadError }: Props) {
+export default function ProjectAssignment({ access, username, initialProjects, loadError, canDelete = false }: Props) {
   const router = useRouter();
   const [projects, setProjects] = useState(initialProjects);
   const [listError, setListError] = useState(loadError ?? "");
@@ -243,6 +246,7 @@ export default function ProjectAssignment({ access, username, initialProjects, l
                 <h2>{selected.name}</h2>
                 <p>{selected.project_code} · {projectStatusLabel(selected.status)} · {formatProjectDate(selected.start_date)} – {formatProjectDate(selected.end_date)}</p>
                 <p><Link href={`/dashboard/projects/${selected.id}`}>Open project page</Link></p>
+                {canDelete && <p><DeleteProjectButton key={selected.id} projectId={selected.id} projectCode={selected.project_code} projectName={selected.name} /></p>}
               </div>
               {notice && <p className={`assign-notice assign-notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
 

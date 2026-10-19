@@ -8,6 +8,7 @@ import ProjectActivities from "@/components/ProjectActivities";
 import ProjectLetters from "@/components/ProjectLetters";
 import ProjectLocation from "@/components/ProjectLocation";
 import ProjectRecommendations from "@/components/ProjectRecommendations";
+import DeleteProjectButton from "@/components/DeleteProjectButton";
 import ProjectProgress from "@/components/ProjectProgress";
 import ProjectWeather from "@/components/ProjectWeather";
 import WeatherNotes from "@/components/WeatherNotes";
@@ -17,6 +18,7 @@ import { canReviewRevision, canSendLetters, canUploadRevision } from "@/lib/dash
 import { loadProjectLetters, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
 import { isUuid } from "@/lib/ids";
 import { manilaToday } from "@/lib/local-date";
+import { canDeleteProjects } from "@/lib/project-deletion";
 import { projectCoordinates } from "@/lib/project-detail";
 import { canEditProjectLocation } from "@/lib/project-location";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
@@ -70,6 +72,9 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
             <div><dt>End</dt><dd>{formatProjectDate(project.end_date)}</dd></div>
             <div><dt>Baseline</dt><dd>{project.pert_cpm ? "PERT-CPM uploaded" : "No PERT-CPM yet"}</dd></div>
           </dl>
+          {canDeleteProjects(user.role) && (
+            <p className="pd-card-note"><DeleteProjectButton projectId={project.id} projectCode={project.project_code} projectName={project.name} /></p>
+          )}
         </section>
 
         <div className="pd-grid">
