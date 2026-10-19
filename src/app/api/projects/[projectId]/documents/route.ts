@@ -4,8 +4,8 @@ export const dynamic = "force-dynamic";
 
 const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Upload a project document (the contractor's PERT-CPM). The backend checks the role and
-// that the signed-in user is a member of the project, and stores the original file.
+// Upload a project document (the PERT-CPM baseline, by a manager). The backend checks the role
+// and the project, refuses a second baseline, and stores the original file.
 export async function POST(request: Request, { params }: { params: Promise<{ projectId: string }> }) {
   const { projectId } = await params;
   if (!PROJECT_ID.test(projectId)) {

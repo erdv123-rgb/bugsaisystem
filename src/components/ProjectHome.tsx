@@ -4,6 +4,8 @@ import { useState } from "react";
 import Link from "next/link";
 import { logbooksPagePath } from "@/lib/daily-logbooks";
 import { filterProjects, formatProjectDate, projectStatusLabel } from "@/lib/project-home";
+import { progressSummary } from "@/lib/progress";
+import type { ProjectProgress } from "@/lib/progress";
 import type { ProjectSummary } from "@/lib/types";
 import "@/styles/dashboards/home.css";
 
@@ -15,6 +17,8 @@ type Props =
       loadError?: string;
       /** Site engineers: a shortcut under each card to the project's Daily logbooks upload. */
       logbookUpload?: boolean;
+      /** Contractors: each project's progress as of today, by project ID (from the backend). */
+      progress?: Record<string, ProjectProgress | { error: string }>;
     }
   /** Pending users have no project access, so nothing is loaded for them. */
   | { access: "none" };
@@ -27,6 +31,7 @@ export default function ProjectHome(props: Props) {
   const projects = props.access === "projects" ? props.projects : [];
   const loadError = props.access === "projects" ? props.loadError : undefined;
   const logbookUpload = props.access === "projects" && props.logbookUpload === true;
+  const progress = props.access === "projects" ? props.progress : undefined;
   const visible = filterProjects(projects, query);
   const canSearch = props.access === "projects" && !loadError && projects.length > 0;
 
@@ -61,7 +66,7 @@ export default function ProjectHome(props: Props) {
             <ul className="project-grid">
               {visible.map((project) => (
                 <li key={project.id} className="project-grid-item">
-                  <ProjectCard project={project} />
+                  <ProjectCard project={project} progress={progress?.[project.id]} />
                   {/* Beside the card, not inside it: the card is already a link. */}
                   {logbookUpload && <Link href={logbooksPagePath(project.id)} className="project-card-action">Upload daily logbook</Link>}
                 </li>
@@ -75,7 +80,8 @@ export default function ProjectHome(props: Props) {
 }
 
 // Opens the project page (PERT-CPM baseline, weather and location of the project).
-function ProjectCard({ project }: { project: ProjectSummary }) {
+function ProjectCard({ project, progress }: { project: ProjectSummary; progress?: ProjectProgress | { error: string } }) {
+  const summary = progress ? progressSummary(progress) : { text: "Progress not available yet", status: null };
   return (
     <Link href={`/dashboard/projects/${project.id}`} className="project-card-link">
       <article className="project-card">
@@ -86,7 +92,7 @@ function ProjectCard({ project }: { project: ProjectSummary }) {
           <div><dt>Start</dt><dd>{formatProjectDate(project.start_date)}</dd></div>
           <div><dt>End</dt><dd>{formatProjectDate(project.end_date)}</dd></div>
         </dl>
-        <p className="project-card-progress">Progress not available yet</p>
+        <p className={`project-card-progress${summary.status ? ` project-card-progress--${summary.status}` : ""}`}>{summary.text}</p>
       </article>
     </Link>
   );

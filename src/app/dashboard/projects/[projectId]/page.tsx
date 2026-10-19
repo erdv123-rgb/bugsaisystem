@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import DashboardShell from "@/components/DashboardShell";
+import PertCpmBaselineUpload from "@/components/PertCpmBaselineUpload";
 import PertCpmRevisions from "@/components/PertCpmRevisions";
 import PertCpmViewer from "@/components/PertCpmViewer";
 import ProjectActivities from "@/components/ProjectActivities";
@@ -13,11 +14,13 @@ import ProjectProgress from "@/components/ProjectProgress";
 import ProjectWeather from "@/components/ProjectWeather";
 import WeatherNotes from "@/components/WeatherNotes";
 import { getSignedInUser } from "@/lib/dashboard";
-import { canEditLogbooks, logbooksPagePath } from "@/lib/daily-logbooks";
+import { canEditLogbooks, canViewLogbooks, logbooksPagePath } from "@/lib/daily-logbooks";
 import { canReviewRevision, canSendLetters, canUploadRevision } from "@/lib/dashboard-feeds";
 import { loadProjectLetters, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
 import { isUuid } from "@/lib/ids";
 import { manilaToday } from "@/lib/local-date";
+import { canUploadPertCpm } from "@/lib/pert-cpm-upload";
+import { canEditActivities } from "@/lib/project-activities";
 import { canDeleteProjects } from "@/lib/project-deletion";
 import { projectCoordinates } from "@/lib/project-detail";
 import { canEditProjectLocation } from "@/lib/project-location";
@@ -32,7 +35,8 @@ export const metadata: Metadata = { title: "Project" };
 // Project monitoring page: the PERT-CPM baseline as uploaded, with the 7-day forecast and the
 // map of the PROJECT's stored location beside it (never the user's device location).
 // Progress comes from the backend (verified logbooks vs. the PERT-CPM) and is shown as not
-// available until that data exists; site logs likewise.
+// available until that data exists; site logs likewise. Managers upload the PERT-CPM and enter
+// its activities; contractors only view (and see no daily logbooks).
 // Access is decided by the backend.
 export default async function ProjectPage({ params }: { params: Promise<{ projectId: string }> }) {
   const user = await getSignedInUser();
@@ -48,16 +52,17 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   const coordinates = projectCoordinates(project);
   const [weather, activities] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProjectActivities(project.id)]);
   const managing = canSendLetters(user.role);
+  const showLogbooks = canViewLogbooks(user.role);
   const today = manilaToday(); // the projects' local date, as the backend uses
   const [revisions, letters, members, logbooks, progress] = await Promise.all([
     loadProjectRevisions(project.id),
     managing ? loadProjectLetters(project.id) : null,
     managing ? loadProjectMembers(project.id) : null,
-    loadProjectLogbooks(project.id),
+    showLogbooks ? loadProjectLogbooks(project.id) : null,
     loadProjectProgress(project.id, today),
   ]);
   const revisionList = revisions.ok ? revisions.data : [];
-  const verifiedLogbooks = logbooks.ok ? logbooks.logbooks.filter((logbook) => logbook.status === "verified").length : 0;
+  const verifiedLogbooks = logbooks?.ok ? logbooks.logbooks.filter((logbook) => logbook.status === "verified").length : 0;
 
   return (
     <DashboardShell className="dash-project" kicker="Project" title={project.name} intro={`${project.project_code} · ${project.location}`} username={user.username} role={user.role}>
@@ -80,7 +85,9 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
         <div className="pd-grid">
           <section className="pd-card pd-main" aria-label="PERT-CPM baseline">
             <h2>PERT-CPM baseline</h2>
-            <PertCpmViewer projectId={project.id} baseline={project.pert_cpm} />
+            <PertCpmViewer projectId={project.id} baseline={project.pert_cpm}>
+              {canUploadPertCpm(user.role) && <PertCpmBaselineUpload projectId={project.id} />}
+            </PertCpmViewer>
           </section>
           <aside className="pd-side">
             <ProjectWeather weather={weather} location={project.location} />
@@ -88,7 +95,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
           </aside>
         </div>
 
-        <ProjectActivities projectId={project.id} data={activities} canEdit={user.role === "contractor"} />
+        <ProjectActivities projectId={project.id} data={activities} canEdit={canEditActivities(user.role)} />
 
         <PertCpmRevisions
           projectId={project.id}
@@ -118,7 +125,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
         {/* Planned vs. actual from the backend (verified logbooks vs. the PERT-CPM); nothing is computed here. */}
         <ProjectProgress progress={progress} />
 
-        <div>
+        {logbooks && (
           <section className="pd-card" aria-label="Site logs">
             <h2>Site logs</h2>
             {!logbooks.ok ? (
@@ -134,7 +141,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
               <Link href={logbooksPagePath(project.id)}>{canEditLogbooks(user.role) ? "Upload and review daily logbooks" : "Open the daily logbooks"}</Link> · The blank official forms are available under <Link href="/dashboard/forms">Forms</Link>.
             </p>
           </section>
-        </div>
+        )}
       </div>
     </DashboardShell>
   );

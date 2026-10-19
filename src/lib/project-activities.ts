@@ -1,8 +1,12 @@
-// Contractor-entered PERT-CPM activities (GET/PUT /api/v1/projects/{id}/activities).
-// The contractor types the activities from their own PERT-CPM; nothing is extracted from the
+// PERT-CPM activities (GET/PUT /api/v1/projects/{id}/activities). A manager types in the
+// activities of the contractor's PERT-CPM after verifying it; nothing is extracted from the
 // uploaded file. These rules give immediate feedback in the editor; the backend checks
 // everything again and computes the dates it stores. Type-only imports, so they are unit-tested.
 import type { CpmResult } from "./forms/schedule";
+
+/** Only managers are offered the activity editor; everyone else who can open the project views
+ *  the activities (the backend checks again, PROJECT_ACTIVITY_EDITOR_ROLES). */
+export const canEditActivities = (role: string) => role === "manager";
 
 export type WorkSetting = "outdoor" | "indoor" | "mixed";
 

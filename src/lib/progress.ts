@@ -186,6 +186,19 @@ export function formatSigned(value: number): string {
   return value > 0 ? `+${text}` : value < 0 ? `−${text}` : "0";
 }
 
+/** One line for a project card: "Behind schedule · planned 40% · actual 30% · slippage −10",
+ *  or why there is nothing to show (nothing is filled in). */
+export function progressSummary(progress: ProjectProgress | { error: string }): { text: string; status: ProgressStatus | null } {
+  if ("error" in progress) return { text: "Progress could not be loaded", status: null };
+  if (!progress.available || progress.actual_percent === null || progress.planned_percent === null || progress.slippage === null || progress.status === null) {
+    return { text: "Progress not available yet", status: null };
+  }
+  return {
+    text: `${PROGRESS_STATUS_LABELS[progress.status]} · planned ${formatPercent(progress.planned_percent)} · actual ${formatPercent(progress.actual_percent)} · slippage ${formatSigned(progress.slippage)}`,
+    status: progress.status,
+  };
+}
+
 // --- Match suggestions (never applied automatically) ----------------------------------------------
 
 export type MatchSuggestion = { code: string; reason: string; score: number };

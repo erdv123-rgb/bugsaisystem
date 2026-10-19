@@ -52,7 +52,10 @@ describe("main dashboard sections by role (the backend also refuses other roles)
   it("keeps the existing dashboard content", () => {
     assert.match(page("admin"), /<AdminConsole currentUsername=\{data\.username\} \/>/);
     assert.match(page("admin"), /<DocumentWorkspace/);
-    assert.match(page("contractor"), /<PertCpmUpload \/>\s*<ProjectHome access="projects"/);
+    // The contractor homepage is view only: no upload form, the project cards show progress.
+    assert.doesNotMatch(page("contractor"), /PertCpmUpload/);
+    assert.match(page("contractor"), /<ProjectHome access="projects" projects=\{projects\} loadError=\{result\.ok \? undefined : result\.message\} progress=\{progress\} \/>/);
+    assert.match(page("contractor"), /loadProjectProgress\(project\.id, today\)/);
     for (const role of ["manager", "site-engineer", "contractor"]) assert.match(page(role), /<ProjectHome access="projects"/, role);
   });
 
@@ -80,11 +83,11 @@ describe("manager alerts", () => {
     assert.equal(alertSourceLabel(ALERTS[1].source), "plan.pdf");
   });
 
-  it("shows project, date, source and status, and says a new file is not a plan change", () => {
+  it("shows project, date, source and status of confirmed plan changes", () => {
     const card = source("src/components/ManagerAlerts.tsx");
     for (const label of ["Project", "Source", "Status"]) assert.match(card, new RegExp(`<dt>${label}</dt>`));
     assert.match(card, /formatProjectDate\(alert\.event_date\.slice\(0, 10\)\)/);
-    assert.match(card, /A new file alone does not mean the plan changed\./);
+    assert.match(card, /PERT-CPM revisions confirmed as significant plan changes after review/);
   });
 });
 
@@ -152,9 +155,9 @@ describe("PERT-CPM revisions and review", () => {
     assert.deepEqual(validateReview({ decision: "not_significant", note: " Title block only. " }), { ok: true, payload: { decision: "not_significant", note: "Title block only." } });
   });
 
-  it("offers upload to contractors and review to managers and site engineers", () => {
-    assert.equal(canUploadRevision("contractor"), true);
-    for (const role of ["admin", "manager", "site_engineer"]) assert.equal(canUploadRevision(role), false, role);
+  it("offers upload to managers and review to managers and site engineers", () => {
+    assert.equal(canUploadRevision("manager"), true);
+    for (const role of ["admin", "contractor", "site_engineer", "pending"]) assert.equal(canUploadRevision(role), false, role);
     assert.equal(canReviewRevision("manager"), true);
     assert.equal(canReviewRevision("site_engineer"), true);
     for (const role of ["admin", "contractor", "pending"]) assert.equal(canReviewRevision(role), false, role);
@@ -162,9 +165,10 @@ describe("PERT-CPM revisions and review", () => {
 
   it("says an upload is not a plan change until it is reviewed, and keeps the baseline", () => {
     const card = source("src/components/PertCpmRevisions.tsx");
-    assert.match(card, /it is not a confirmed plan change until it is reviewed/);
+    assert.match(card, /It is not a confirmed plan change until it is reviewed below\./);
     assert.match(card, /The original baseline above is never replaced\./);
-    assert.match(card, /Contractor&apos;s summary:/);
+    assert.match(card, /the contractor is then notified/);
+    assert.match(card, /Summary of changes:/);
     assert.equal(revisionsUrl(ID), `/api/projects/${ID}/pert-cpm/revisions`);
     assert.equal(revisionFileUrl(ID, ID), `/api/projects/${ID}/pert-cpm/revisions/${ID}/file`);
     assert.equal(revisionReviewUrl(ID, ID), `/api/projects/${ID}/pert-cpm/revisions/${ID}/review`);

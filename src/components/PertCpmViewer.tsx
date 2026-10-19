@@ -1,16 +1,18 @@
+import type { ReactNode } from "react";
 import { formatFileSize } from "@/lib/pert-cpm-upload";
 import { formatProjectDate } from "@/lib/project-home";
 import { pertCpmFileUrl, pertCpmPreviewKind } from "@/lib/project-detail";
 import type { PertCpmBaseline } from "@/lib/project-detail";
 
-// The project's PERT-CPM baseline exactly as the contractor uploaded it: PDFs and images
-// are shown in the page, other file types are offered as a download. Nothing is redrawn.
-export default function PertCpmViewer({ projectId, baseline }: { projectId: string; baseline: PertCpmBaseline | null }) {
+// The project's PERT-CPM baseline exactly as it was uploaded: PDFs and images are shown in the
+// page, other file types are offered as a download. Nothing is redrawn. Without a baseline, a
+// manager is offered the upload (children); everyone else sees that it is still missing.
+export default function PertCpmViewer({ projectId, baseline, children }: { projectId: string; baseline: PertCpmBaseline | null; children?: ReactNode }) {
   if (!baseline) {
     return (
       <div className="pd-empty" role="status">
         <p><strong>No PERT-CPM baseline yet.</strong></p>
-        <p>The contractor assigned to this project uploads the PERT-CPM from their homepage. It will appear here unchanged.</p>
+        {children ?? <p>The manager uploads the contractor&apos;s PERT-CPM after verifying it. It will appear here unchanged.</p>}
       </div>
     );
   }

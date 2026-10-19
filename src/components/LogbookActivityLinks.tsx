@@ -88,7 +88,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
         Each activity line of this verified logbook, linked to the contractor&apos;s PERT-CPM activity with that day&apos;s accomplishment. Suggestions are only
         suggestions{canEdit ? ": choose and save every link yourself" : ""}. The logbook itself is not changed.
       </p>
-      {links.activities.length === 0 && <p className="pd-card-empty">The contractor has not entered the PERT-CPM activities yet, so lines cannot be linked.</p>}
+      {links.activities.length === 0 && <p className="pd-card-empty">The manager has not entered the PERT-CPM activities yet, so lines cannot be linked.</p>}
       {links.lines.length === 0 ? (
         <p className="pd-card-empty">This logbook has no construction activity lines.</p>
       ) : (

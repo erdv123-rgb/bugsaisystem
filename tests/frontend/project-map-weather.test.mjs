@@ -112,12 +112,10 @@ describe("project location map (OpenStreetMap + Leaflet)", () => {
     assert.match(source("src/components/ProjectMapCanvas.tsx"), /^"use client";/);
   });
 
-  it("offers location editing to admins, managers and contractors only (the backend checks again)", () => {
-    assert.equal(canEditProjectLocation("admin"), true);
+  it("offers location editing to managers only (the backend checks again)", () => {
     assert.equal(canEditProjectLocation("manager"), true);
-    assert.equal(canEditProjectLocation("contractor"), true);
-    assert.equal(canEditProjectLocation("site_engineer"), false);
-    assert.equal(canEditProjectLocation("pending"), false);
+    for (const role of ["admin", "contractor", "site_engineer", "pending"]) assert.equal(canEditProjectLocation(role), false, role);
+    assert.match(source("src/components/ProjectLocation.tsx"), /" A manager can set it\."/);
   });
 
   it("accepts only real coordinates and rounds them like the backend", () => {

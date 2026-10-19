@@ -6,6 +6,7 @@ import { computeCpm } from "../../src/lib/forms/schedule.ts";
 import {
   activitiesUrl,
   buildActivityPayload,
+  canEditActivities,
   emptyRow,
   parsePredecessors,
   parseProjectActivities,
@@ -111,22 +112,24 @@ describe("activities on the project page and the editor", () => {
     for (const odd of [null, {}, { project_id: PROJECT_ID }, "text"]) assert.equal(parseProjectActivities(odd), null);
   });
 
-  it("labels the data as contractor-entered, never extracted from the file", () => {
+  it("labels the data as typed in, never extracted from the file", () => {
     const card = source("src/components/ProjectActivities.tsx");
-    assert.match(card, /Contractor-entered data, not extracted from the uploaded PERT-CPM file\./);
+    assert.match(card, /Typed in from the contractor&apos;s PERT-CPM, not extracted from the uploaded file\./);
     assert.match(card, /summary\.exceeds_end_date && summary\.planned_finish &&/);
     const editor = source("src/components/ActivityEditor.tsx");
     assert.match(editor, /are not extracted from the uploaded file, which stays unchanged/);
     assert.doesNotMatch(editor + card, /ocr|extracted from the file automatically|llama/i);
   });
 
-  it("offers editing to contractors only, with the original file uploaded first", () => {
+  it("offers editing to managers only, with the original file uploaded first", () => {
+    assert.equal(canEditActivities("manager"), true);
+    for (const role of ["admin", "site_engineer", "contractor", "pending"]) assert.equal(canEditActivities(role), false, role);
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /<ProjectActivities projectId=\{project\.id\} data=\{activities\} canEdit=\{user\.role === "contractor"\} \/>/);
+    assert.match(page, /<ProjectActivities projectId=\{project\.id\} data=\{activities\} canEdit=\{canEditActivities\(user\.role\)\} \/>/);
     assert.match(source("src/components/ProjectActivities.tsx"), /\{canEdit && data\.has_pert_cpm_file && \(/);
     const editorPage = source("src/app/dashboard/projects/[projectId]/activities/page.tsx");
     assert.match(editorPage, /if \(user\.role === "pending"\) redirect\("\/dashboard\/pending"\)/);
-    assert.match(editorPage, /if \(user\.role !== "contractor"\) redirect\(`\/dashboard\/projects\/\$\{project\.id\}`\)/);
+    assert.match(editorPage, /if \(!canEditActivities\(user\.role\)\) redirect\(`\/dashboard\/projects\/\$\{project\.id\}`\)/);
     assert.match(editorPage, /project\.pert_cpm \? \(/);
   });
 

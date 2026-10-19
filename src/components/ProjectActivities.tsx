@@ -7,13 +7,14 @@ import "@/styles/dashboards/project-activities.css";
 type Props = {
   projectId: string;
   data: Activities | { error: string };
-  /** The signed-in user is a contractor (the backend allows only the project's member contractors). */
+  /** The signed-in user is a manager (the backend allows only managers to save). */
   canEdit: boolean;
 };
 
-// The project's PERT-CPM activities as typed in by its contractor. They are labelled as
-// contractor-entered data: nothing here was extracted from the uploaded PERT-CPM file. The
-// planned dates are computed by the backend (CPM) from the project start date.
+// The project's PERT-CPM activities as typed in by a manager from the contractor's PERT-CPM.
+// They are labelled as typed-in data: nothing here was extracted from the uploaded file. The
+// planned dates are computed by the backend (CPM) from the project start date. Everyone else
+// (contractors too) views them read-only.
 export default function ProjectActivities({ projectId, data, canEdit }: Props) {
   const editUrl = `/dashboard/projects/${projectId}/activities`;
   if ("error" in data) {
@@ -40,13 +41,13 @@ export default function ProjectActivities({ projectId, data, canEdit }: Props) {
           {!data.has_pert_cpm_file
             ? "The original PERT-CPM file must be uploaded before its activities can be entered."
             : canEdit
-              ? "Use “Enter activities” to type in the activities of your PERT-CPM."
-              : "The project's contractor enters them from their PERT-CPM."}
+              ? "Use “Enter activities” to type in the activities of the contractor's PERT-CPM."
+              : "The manager enters them from the contractor's PERT-CPM."}
         </p>
       ) : (
         <>
           <p className="pa-source">
-            Entered by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(data.saved_at.slice(0, 10))}` : ""}. Contractor-entered data, not extracted from the uploaded PERT-CPM file. Planned dates are calculated from the project start date (CPM).
+            Entered by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(data.saved_at.slice(0, 10))}` : ""}. Typed in from the contractor&apos;s PERT-CPM, not extracted from the uploaded file. Planned dates are calculated from the project start date (CPM).
           </p>
           {summary.exceeds_end_date && summary.planned_finish && (
             <p className="pa-warning" role="alert">

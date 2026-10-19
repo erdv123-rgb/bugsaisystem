@@ -121,7 +121,7 @@ export default function ProjectLocation({ projectId, name, location, coordinates
       ) : (
         <p className="pd-card-empty">
           No map location has been set for this project yet.
-          {canEdit ? " Use “Set location” to find the address or place the marker on the map." : " An admin, a manager or the project's contractor can set it."}
+          {canEdit ? " Use “Set location” to find the address or place the marker on the map." : " A manager can set it."}
         </p>
       )}
 

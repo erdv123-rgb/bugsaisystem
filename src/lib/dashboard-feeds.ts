@@ -186,8 +186,9 @@ export function revisionReviewUrl(projectId: string, revisionId: string): string
   return `${revisionsUrl(projectId)}/${encodeURIComponent(revisionId)}/review`;
 }
 
-/** Who is offered each action; the backend checks again (with project membership). */
-export const canUploadRevision = (role: string) => role === "contractor";
+/** Who is offered each action; the backend checks again (a site engineer only as a member).
+ *  A manager uploads revisions and may also confirm their own upload. */
+export const canUploadRevision = (role: string) => role === "manager";
 export const canReviewRevision = (role: string) => role === "manager" || role === "site_engineer";
 export const canSendLetters = (role: string) => role === "manager";
 

@@ -13,6 +13,7 @@
 /* Create project form. */
 .assign-create { border-top: 1px solid var(--line); display: grid; gap: 14px 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 16px; padding-top: 16px; }
 .assign-create .assign-wide { grid-column: 1 / -1; }
+.assign-create small { color: var(--muted); display: block; font-size: .8rem; margin-top: 4px; }
 .assign-actions { align-items: end; display: flex; }
 
 .assign-body { align-items: start; display: grid; gap: 20px; grid-template-columns: 300px minmax(0, 1fr); }

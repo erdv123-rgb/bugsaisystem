@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import DeleteProjectButton from "@/components/DeleteProjectButton";
 import { requestJson } from "@/lib/api-client";
 import type { ApiResult } from "@/lib/api-client";
+import { createProjectRequest, PERT_CPM_ACCEPT } from "@/lib/pert-cpm-upload";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
 import { EMPTY_PROJECT_FORM, PROJECT_STATUSES, userLabel, validateNewProject } from "@/lib/project-assignment";
 import type { AssignableUser, NewProjectForm, ProjectMember } from "@/lib/project-assignment";
@@ -22,6 +23,9 @@ type Props = {
   loadError?: string;
   /** Managers: "Delete project" in the selected project's panel (the backend checks again). */
   canDelete?: boolean;
+  /** Managers: the optional PERT-CPM file and the coordinates in "Create project". */
+  canUploadPertCpm?: boolean;
+  canSetLocation?: boolean;
 };
 
 type Notice = { kind: "success" | "error"; text: string } | null;
@@ -35,9 +39,10 @@ function fetchProject(projectId: string): Promise<ProjectData> {
 }
 
 // Project assignment: choose a project, see its members, add or remove members, and (admins
-// and managers) create projects. Every action is checked by the backend; the page only
-// offers what the signed-in role is expected to be allowed to do.
-export default function ProjectAssignment({ access, username, initialProjects, loadError, canDelete = false }: Props) {
+// and managers) create projects; a manager may attach the PERT-CPM file and the coordinates.
+// Every action is checked by the backend; the page only offers what the signed-in role is
+// expected to be allowed to do.
+export default function ProjectAssignment({ access, username, initialProjects, loadError, canDelete = false, canUploadPertCpm = false, canSetLocation = false }: Props) {
   const router = useRouter();
   const [projects, setProjects] = useState(initialProjects);
   const [listError, setListError] = useState(loadError ?? "");
@@ -52,6 +57,7 @@ export default function ProjectAssignment({ access, username, initialProjects, l
   const [notice, setNotice] = useState<Notice>(null);
   const [creating, setCreating] = useState(false);
   const [form, setForm] = useState<NewProjectForm>(EMPTY_PROJECT_FORM);
+  const [file, setFile] = useState<File | null>(null);
   const [createNotice, setCreateNotice] = useState<Notice>(null);
   const selected = projects.find((project) => project.id === selectedId) ?? null;
 
@@ -164,19 +170,21 @@ export default function ProjectAssignment({ access, username, initialProjects, l
       setCreateNotice({ kind: "error", text: checked.message });
       return;
     }
+    const element = event.currentTarget;
+    const withFile = canUploadPertCpm ? file : null;
+    const request = createProjectRequest(checked.payload, withFile);
     setBusy(true);
-    const response = await requestJson<ProjectSummary>(
-      "/api/projects",
-      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(checked.payload) },
-      "The project could not be created.",
-    );
+    const response = await requestJson<ProjectSummary>(request.url, request.init, "The project could not be created.");
     setBusy(false);
     if (!response.ok) {
       if (!signedOut(response.status)) setCreateNotice({ kind: "error", text: response.message });
       return;
     }
-    setCreateNotice({ kind: "success", text: `Project ${response.data.project_code} was created.` });
+    const baseline = withFile ? " with its PERT-CPM baseline" : canUploadPertCpm ? ". Upload its PERT-CPM on the project page" : "";
+    setCreateNotice({ kind: "success", text: `Project ${response.data.project_code} was created${baseline}.` });
     setForm(EMPTY_PROJECT_FORM);
+    setFile(null);
+    element.reset();
     setNotice(null);
     await refreshProjects(response.data.id);
   }
@@ -200,8 +208,12 @@ export default function ProjectAssignment({ access, username, initialProjects, l
               <label>Project code *<input {...field("project_code")} maxLength={50} required /></label>
               <label>Project name *<input {...field("name")} maxLength={255} required /></label>
               <label className="assign-wide">Location *<input {...field("location")} maxLength={500} required /></label>
-              <label>Latitude<input {...field("latitude")} inputMode="decimal" placeholder="Optional" /></label>
-              <label>Longitude<input {...field("longitude")} inputMode="decimal" placeholder="Optional" /></label>
+              {canSetLocation && (
+                <>
+                  <label>Latitude<input {...field("latitude")} inputMode="decimal" placeholder="Optional" /></label>
+                  <label>Longitude<input {...field("longitude")} inputMode="decimal" placeholder="Optional" /></label>
+                </>
+              )}
               <label>Start date *<input type="date" {...field("start_date")} required /></label>
               <label>End date *<input type="date" {...field("end_date")} required /></label>
               <label>Status
@@ -209,7 +221,13 @@ export default function ProjectAssignment({ access, username, initialProjects, l
                   {PROJECT_STATUSES.map((status) => <option key={status} value={status}>{projectStatusLabel(status)}</option>)}
                 </select>
               </label>
-              <div className="assign-actions"><button type="submit" disabled={busy}>Create project</button></div>
+              {canUploadPertCpm && (
+                <label className="assign-wide">PERT-CPM file (optional)
+                  <input type="file" accept={PERT_CPM_ACCEPT} onChange={(event) => setFile(event.target.files?.[0] ?? null)} disabled={busy} />
+                  <small>The contractor&apos;s PERT-CPM, verified by you. It is stored unchanged as the project&apos;s baseline; without it, upload it later on the project page.</small>
+                </label>
+              )}
+              <div className="assign-actions"><button type="submit" disabled={busy}>{busy ? "Creating…" : "Create project"}</button></div>
             </form>
           )}
           {createNotice && <p className={`assign-notice assign-notice--${createNotice.kind}`} role={createNotice.kind === "error" ? "alert" : "status"}>{createNotice.text}</p>}

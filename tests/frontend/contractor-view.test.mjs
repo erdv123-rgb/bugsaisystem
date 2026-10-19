@@ -1,0 +1,63 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+
+import { canEditLogbooks, canViewLogbooks } from "../../src/lib/daily-logbooks.ts";
+import { canUploadRevision } from "../../src/lib/dashboard-feeds.ts";
+import { canUploadPertCpm } from "../../src/lib/pert-cpm-upload.ts";
+import { progressSummary } from "../../src/lib/progress.ts";
+import { canEditActivities } from "../../src/lib/project-activities.ts";
+import { canDeleteProjects } from "../../src/lib/project-deletion.ts";
+import { canEditProjectLocation } from "../../src/lib/project-location.ts";
+
+const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+const PROGRESS = {
+  available: true, as_of: "2026-10-20", weighting: "duration", planned_percent: 40, actual_percent: 30, slippage: -10, status: "behind",
+  thresholds: { far_ahead: 15, ahead: 5, behind: -5, critical: -15 }, verified_logbooks: 3, last_verified_date: "2026-10-19", activities: [], curve: [],
+};
+
+describe("contractors only view (the backend refuses every write)", () => {
+  it("are offered no upload, edit, location, delete or logbook action", () => {
+    for (const can of [canUploadPertCpm, canUploadRevision, canEditActivities, canEditProjectLocation, canDeleteProjects, canEditLogbooks, canViewLogbooks]) {
+      assert.equal(can("contractor"), false, can.name);
+    }
+    // Daily logbooks stay visible to the roles that saw them before.
+    for (const role of ["admin", "manager", "site_engineer"]) assert.equal(canViewLogbooks(role), true, role);
+  });
+
+  it("see no daily logbooks: the project page hides the section and the logbook pages send them back", () => {
+    const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
+    assert.match(page, /const showLogbooks = canViewLogbooks\(user\.role\);/);
+    assert.match(page, /showLogbooks \? loadProjectLogbooks\(project\.id\) : null/);
+    assert.match(page, /\{logbooks && \(\s*<section className="pd-card" aria-label="Site logs">/);
+    for (const path of ["src/app/dashboard/projects/[projectId]/logbooks/page.tsx", "src/app/dashboard/projects/[projectId]/logbooks/[logbookId]/page.tsx"]) {
+      assert.match(source(path), /if \(!canViewLogbooks\(user\.role\)\) redirect\(`\/dashboard\/projects\/\$\{projectId\}`\);/, path);
+    }
+  });
+
+  it("still see the progress card, the schedule, the revisions and the weather on the project page", () => {
+    const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
+    for (const part of [/<ProjectProgress progress=\{progress\} \/>/, /<ProjectActivities projectId/, /<PertCpmRevisions/, /<ProjectWeather weather=\{weather\}/, /<PertCpmViewer projectId/]) {
+      assert.match(page, part);
+    }
+  });
+});
+
+describe("progress on the contractor's project cards", () => {
+  it("summarizes the status, planned, actual and slippage", () => {
+    assert.deepEqual(progressSummary(PROGRESS), { text: "Behind schedule · planned 40% · actual 30% · slippage −10", status: "behind" });
+  });
+
+  it("says when there is nothing to show instead of filling it in", () => {
+    assert.deepEqual(progressSummary({ ...PROGRESS, available: false, actual_percent: null, slippage: null, status: null }), { text: "Progress not available yet", status: null });
+    assert.deepEqual(progressSummary({ error: "x" }), { text: "Progress could not be loaded", status: null });
+  });
+
+  it("is loaded per project on the contractor dashboard only", () => {
+    const home = source("src/components/ProjectHome.tsx");
+    assert.match(home, /<ProjectCard project=\{project\} progress=\{progress\?\.\[project\.id\]\} \/>/);
+    assert.match(home, /const summary = progress \? progressSummary\(progress\) : \{ text: "Progress not available yet", status: null \};/);
+    assert.match(source("src/app/dashboard/contractor/page.tsx"), /progress=\{progress\}/);
+    for (const page of ["manager", "site-engineer"]) assert.doesNotMatch(source(`src/app/dashboard/${page}/page.tsx`), /progress=\{/, page);
+  });
+});

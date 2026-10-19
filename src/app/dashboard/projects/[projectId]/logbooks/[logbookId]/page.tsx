@@ -5,7 +5,7 @@ import DashboardShell from "@/components/DashboardShell";
 import LogbookActivityLinks from "@/components/LogbookActivityLinks";
 import LogbookReview from "@/components/LogbookReview";
 import { getSignedInUser } from "@/lib/dashboard";
-import { canEditLogbooks, logbookFormProject, logbooksPagePath } from "@/lib/daily-logbooks";
+import { canEditLogbooks, canViewLogbooks, logbookFormProject, logbooksPagePath } from "@/lib/daily-logbooks";
 import { isUuid } from "@/lib/ids";
 import { canRecordProgress } from "@/lib/progress";
 import { loadLogbook, loadLogbookLinks, loadProjectDetail } from "@/lib/projects";
@@ -15,7 +15,8 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Daily logbook" };
 
 // One Daily Logbook: the original scan beside the values read from it, and the official form.
-// Site engineers review and verify; everyone else who can open the project only views.
+// Site engineers review and verify; admins and managers only view. Contractors see no logbooks
+// (sent back to the project page; the backend refuses them too).
 export default async function LogbookPage({ params }: { params: Promise<{ projectId: string; logbookId: string }> }) {
   const user = await getSignedInUser();
   if (!user) redirect("/");
@@ -23,6 +24,7 @@ export default async function LogbookPage({ params }: { params: Promise<{ projec
 
   const { projectId, logbookId } = await params;
   if (!isUuid(projectId) || !isUuid(logbookId)) notFound();
+  if (!canViewLogbooks(user.role)) redirect(`/dashboard/projects/${projectId}`);
   const project = await loadProjectDetail(projectId);
   if (project === "not-found") notFound();
   if ("error" in project) throw new Error(project.error);

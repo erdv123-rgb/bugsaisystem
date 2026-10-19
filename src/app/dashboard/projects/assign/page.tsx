@@ -5,7 +5,9 @@ import DashboardShell from "@/components/DashboardShell";
 import ProjectAssignment from "@/components/ProjectAssignment";
 import { getSignedInUser } from "@/lib/dashboard";
 import { assignmentAccess } from "@/lib/project-assignment";
+import { canUploadPertCpm } from "@/lib/pert-cpm-upload";
 import { canDeleteProjects, deletedMessage } from "@/lib/project-deletion";
+import { canEditProjectLocation } from "@/lib/project-location";
 import { loadAllProjects, loadMyProjects } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
@@ -55,6 +57,8 @@ export default async function ProjectAssignmentPage({ searchParams }: { searchPa
         initialProjects={result.ok ? result.projects : []}
         loadError={result.ok ? undefined : result.message}
         canDelete={canDeleteProjects(user.role)}
+        canUploadPertCpm={canUploadPertCpm(user.role)}
+        canSetLocation={canEditProjectLocation(user.role)}
       />
     </DashboardShell>
   );

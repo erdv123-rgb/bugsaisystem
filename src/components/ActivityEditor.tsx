@@ -20,7 +20,7 @@ type Props = {
 
 type Field = Exclude<keyof ActivityRow, "key">;
 
-// The contractor types in the activities of their PERT-CPM (the original file is shown only
+// A manager types in the activities of the contractor's PERT-CPM (the original file is shown only
 // for reference and is never read or changed). The schedule is reviewed live with the same
 // CPM as the official form; on Save the backend validates the list again, computes the dates
 // it stores and replaces the saved list in one transaction.
@@ -77,7 +77,7 @@ export default function ActivityEditor({ projectId, projectStart, projectEnd, in
   return (
     <div className="pa-editor">
       <p className="pa-source">
-        You are typing in the activities of your PERT-CPM yourself; they are saved as contractor-entered data and are not extracted from the uploaded file, which stays unchanged.{" "}
+        You are typing in the activities of the contractor&apos;s verified PERT-CPM; they are saved as typed-in data and are not extracted from the uploaded file, which stays unchanged.{" "}
         <a href={originalFileUrl} target="_blank" rel="noopener">Open the original PERT-CPM file</a> to copy from it.
       </p>
       <p className="pd-card-note">

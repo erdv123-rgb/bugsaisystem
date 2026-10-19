@@ -5,7 +5,7 @@ import ActivityEditor from "@/components/ActivityEditor";
 import DashboardShell from "@/components/DashboardShell";
 import { getSignedInUser } from "@/lib/dashboard";
 import { isUuid } from "@/lib/ids";
-import { rowsFromSaved } from "@/lib/project-activities";
+import { canEditActivities, rowsFromSaved } from "@/lib/project-activities";
 import { pertCpmFileUrl } from "@/lib/project-detail";
 import { loadProjectActivities, loadProjectDetail } from "@/lib/projects";
 import "@/styles/dashboards/project-detail.css";
@@ -13,9 +13,9 @@ import "@/styles/dashboards/project-detail.css";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "PERT-CPM activities" };
 
-// The contractor enters or edits the project's PERT-CPM activities. Only contractors are
-// offered this page; the backend also requires them to be a member of the project and the
-// original PERT-CPM file to be uploaded, and it validates and schedules every save.
+// A manager enters or edits the project's PERT-CPM activities from the contractor's verified
+// schedule. Only managers are offered this page; the backend also requires the original
+// PERT-CPM file to be uploaded, and it validates and schedules every save.
 export default async function ProjectActivitiesPage({ params }: { params: Promise<{ projectId: string }> }) {
   const user = await getSignedInUser();
   if (!user) redirect("/");
@@ -26,7 +26,7 @@ export default async function ProjectActivitiesPage({ params }: { params: Promis
   const project = await loadProjectDetail(projectId);
   if (project === "not-found") notFound();
   if ("error" in project) throw new Error(project.error);
-  if (user.role !== "contractor") redirect(`/dashboard/projects/${project.id}`);
+  if (!canEditActivities(user.role)) redirect(`/dashboard/projects/${project.id}`);
 
   const saved = await loadProjectActivities(project.id);
   if ("error" in saved) throw new Error(saved.error);

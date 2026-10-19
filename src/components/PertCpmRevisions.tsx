@@ -14,16 +14,17 @@ type Props = {
   projectId: string;
   revisions: PertCpmRevision[];
   hasBaseline: boolean;
-  /** The project's contractor may upload (the backend checks membership). */
+  /** Managers upload revisions (the backend checks again). */
   canUpload: boolean;
   /** Managers and the project's site engineers may review (the backend checks again). */
   canReview: boolean;
   error?: string;
 };
 
-// Revised PERT-CPM files. A revision is a new file next to the original baseline (which is
-// never replaced). It counts as a plan change only after a manager or site engineer reviews
-// it and explicitly confirms the change is significant; nothing is compared automatically.
+// Revised PERT-CPM files, uploaded by a manager. A revision is a new file next to the original
+// baseline (which is never replaced). It counts as a plan change only after a manager (also the
+// uploader) or the project's site engineer reviews it and explicitly confirms the change is
+// significant; nothing is compared automatically. Contractors view the list and the files.
 export default function PertCpmRevisions({ projectId, revisions, hasBaseline, canUpload, canReview, error }: Props) {
   const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
@@ -53,7 +54,7 @@ export default function PertCpmRevisions({ projectId, revisions, hasBaseline, ca
     setFile(null);
     setSummary("");
     form.reset();
-    setMessage(`Revision ${response.data.revision_number} uploaded. The manager is alerted that a new file was uploaded; it is not a confirmed plan change until it is reviewed.`);
+    setMessage(`Revision ${response.data.revision_number} uploaded. It is not a confirmed plan change until it is reviewed below.`);
     router.refresh();
   }
 
@@ -75,7 +76,7 @@ export default function PertCpmRevisions({ projectId, revisions, hasBaseline, ca
       return;
     }
     setMessage(checked.payload.decision === "confirmed_significant"
-      ? `Revision ${revision.revision_number} confirmed as a significant plan change. The manager is alerted.`
+      ? `Revision ${revision.revision_number} confirmed as a significant plan change. The managers are alerted and the project's contractors are notified.`
       : `Revision ${revision.revision_number} recorded as not a significant change.`);
     router.refresh();
   }
@@ -87,7 +88,7 @@ export default function PertCpmRevisions({ projectId, revisions, hasBaseline, ca
     <section className="pd-card" aria-label="PERT-CPM revisions">
       <h2>PERT-CPM revisions</h2>
       <p className="pd-card-sub">
-        Revised PERT-CPM files from the contractor. The original baseline above is never replaced. A revision is a plan change only after a manager or site engineer reviews it and confirms it.
+        Revised PERT-CPM files, uploaded by the manager after verifying the contractor&apos;s schedule. The original baseline above is never replaced. A revision is a plan change only after a manager or the project&apos;s site engineer reviews it and confirms it; the contractor is then notified.
       </p>
       {error && <p className="pd-card-empty">{error}</p>}
 
@@ -112,7 +113,7 @@ export default function PertCpmRevisions({ projectId, revisions, hasBaseline, ca
                 <p>
                   <a href={revisionFileUrl(projectId, revision.id)} target="_blank" rel="noopener">{revision.filename}</a> ({formatFileSize(revision.size_bytes)})
                 </p>
-                {revision.change_summary && <p className="pr-text"><span>Contractor&apos;s summary:</span> {revision.change_summary}</p>}
+                {revision.change_summary && <p className="pr-text"><span>Summary of changes:</span> {revision.change_summary}</p>}
                 {revision.review_status !== "pending_review" && (
                   <p className="pr-text"><span>Review by {revision.reviewed_by}{revision.reviewed_at ? ` on ${formatProjectDate(revision.reviewed_at.slice(0, 10))}` : ""}:</span> {revision.review_note}</p>
                 )}

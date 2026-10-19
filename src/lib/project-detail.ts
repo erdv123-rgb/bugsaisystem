@@ -1,7 +1,7 @@
 // Project page helpers (no framework imports, so they are unit-tested).
 import type { ProjectSummary } from "./types";
 
-/** The project's PERT-CPM baseline: the contractor's original file (GET /projects/{id}). */
+/** The project's PERT-CPM baseline: the original file a manager uploaded (GET /projects/{id}). */
 export type PertCpmBaseline = {
   file_id: string;
   filename: string;

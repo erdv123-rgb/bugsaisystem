@@ -13,9 +13,10 @@ export const PROJECT_ZOOM = 16;
 
 export type GeocodePlace = { display_name: string; latitude: number; longitude: number };
 
-/** Who is offered "Set location"; the backend checks again (a contractor only on their own project). */
+/** Who is offered "Set location" (and the coordinates when creating a project): managers only.
+ *  The backend checks again (PROJECT_LOCATION_EDITOR_ROLES). */
 export function canEditProjectLocation(role: string): boolean {
-  return role === "admin" || role === "manager" || role === "contractor";
+  return role === "manager";
 }
 
 export function isValidCoordinates(value: { latitude: unknown; longitude: unknown } | null): value is Coordinates {

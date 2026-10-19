@@ -103,7 +103,8 @@ describe("project assignment page", () => {
 
   it("offers project creation to admins and managers only", () => {
     assert.match(component, /\{access === "all" && \(\s*<section className="assign-panel" aria-label="Create project">/);
-    assert.match(component, /"\/api\/projects",\s*\{ method: "POST"/);
+    // With or without the manager's PERT-CPM file (see pert-cpm-upload.test.mjs).
+    assert.match(component, /const request = createProjectRequest\(checked\.payload, withFile\);/);
   });
 
   it("never shows user IDs as text", () => {
@@ -122,9 +123,9 @@ describe("project assignment page", () => {
 });
 
 describe("unchanged pages", () => {
-  it("keeps the project homepage and the contractor PERT-CPM upload", () => {
+  it("keeps the project homepage, without the former contractor PERT-CPM upload", () => {
     const contractor = source("src/app/dashboard/contractor/page.tsx");
-    assert.match(contractor, /<PertCpmUpload \/>/);
+    assert.doesNotMatch(contractor, /PertCpmUpload/);
     assert.match(contractor, /<ProjectHome access="projects"/);
     assert.doesNotMatch(source("src/components/ProjectHome.tsx"), /ProjectAssignment|projects\/assign/);
   });

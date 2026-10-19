@@ -13,8 +13,8 @@ export async function GET(_: Request, { params }: Context) {
   return proxyToBackend(`/api/v1/projects/${projectId}/pert-cpm/revisions`);
 }
 
-// Upload a revised PERT-CPM (the backend allows only the project's member contractor and
-// stores the file unchanged as a new file; the baseline is never replaced).
+// Upload a revised PERT-CPM (the backend allows only managers and stores the file unchanged
+// as a new file; the baseline is never replaced).
 export async function POST(request: Request, { params }: Context) {
   const { projectId } = await params;
   if (!isUuid(projectId)) return notFound();

@@ -26,7 +26,7 @@ export default function ProjectProgress({ progress }: Props) {
       <section className="pd-card" aria-label="Progress">
         <h2>Progress</h2>
         <p className="pd-card-empty">
-          Progress is not available yet. It needs the contractor&apos;s PERT-CPM activities, and accomplishment recorded by the site engineer on the activity lines of verified daily logbooks.
+          Progress is not available yet. It needs the PERT-CPM activities (entered by the manager), and accomplishment recorded by the site engineer on the activity lines of verified daily logbooks.
         </p>
       </section>
     );

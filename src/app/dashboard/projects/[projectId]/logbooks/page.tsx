@@ -4,7 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import DashboardShell from "@/components/DashboardShell";
 import ProjectLogbooks from "@/components/ProjectLogbooks";
 import { getSignedInUser } from "@/lib/dashboard";
-import { canEditLogbooks } from "@/lib/daily-logbooks";
+import { canEditLogbooks, canViewLogbooks } from "@/lib/daily-logbooks";
 import { isUuid } from "@/lib/ids";
 import { manilaToday } from "@/lib/local-date";
 import { loadProjectDetail, loadProjectLogbooks } from "@/lib/projects";
@@ -13,8 +13,10 @@ import "@/styles/dashboards/project-detail.css";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Daily logbooks" };
 
-// The project's Daily Construction Logbook Sheets. Everyone who can open the project sees the
-// list; only site engineers are offered the upload (the backend also requires membership).
+// The project's Daily Construction Logbook Sheets. Admins, managers and site engineers who can
+// open the project see the list (contractors are sent back to the project page; the backend
+// refuses them too); only site engineers are offered the upload (the backend also requires
+// membership).
 export default async function ProjectLogbooksPage({ params }: { params: Promise<{ projectId: string }> }) {
   const user = await getSignedInUser();
   if (!user) redirect("/");
@@ -22,6 +24,7 @@ export default async function ProjectLogbooksPage({ params }: { params: Promise<
 
   const { projectId } = await params;
   if (!isUuid(projectId)) notFound();
+  if (!canViewLogbooks(user.role)) redirect(`/dashboard/projects/${projectId}`);
   const project = await loadProjectDetail(projectId);
   if (project === "not-found") notFound();
   if ("error" in project) throw new Error(project.error);
