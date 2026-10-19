@@ -7,6 +7,8 @@ import type { LogbookDetail, LogbookSummary } from "./daily-logbooks";
 import { parseProjectActivities } from "./project-activities";
 import type { ProjectActivities } from "./project-activities";
 import type { ProjectDetail } from "./project-detail";
+import { parseLogbookLinks, parseProjectProgress } from "./progress";
+import type { LogbookLinks, ProjectProgress } from "./progress";
 import type { ProjectSummary } from "./types";
 import { parseProjectWeather, WEATHER_UNAVAILABLE } from "./weather";
 import type { ProjectWeather } from "./weather";
@@ -90,6 +92,32 @@ export async function loadLogbook(projectId: string, logbookId: string): Promise
   if (!response.ok) return failed;
   try {
     return parseLogbookDetail(await response.json()) ?? failed;
+  } catch {
+    return failed;
+  }
+}
+
+/** A verified logbook's activity lines and their PERT-CPM links (GET .../logbooks/{id}/links). */
+export async function loadLogbookLinks(projectId: string, logbookId: string): Promise<LogbookLinks | { error: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/logbooks/${logbookId}/links`);
+  if (response.status === 401) redirect("/");
+  const failed = { error: "The links to the PERT-CPM could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    return parseLogbookLinks(await response.json()) ?? failed;
+  } catch {
+    return failed;
+  }
+}
+
+/** Planned vs. actual progress as of a date (GET /api/v1/projects/{id}/progress?as_of=...). */
+export async function loadProjectProgress(projectId: string, asOf: string): Promise<ProjectProgress | { error: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/progress?as_of=${encodeURIComponent(asOf)}`);
+  if (response.status === 401) redirect("/");
+  const failed = { error: "The progress could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    return parseProjectProgress(await response.json()) ?? failed;
   } catch {
     return failed;
   }

@@ -2,11 +2,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import DashboardShell from "@/components/DashboardShell";
+import LogbookActivityLinks from "@/components/LogbookActivityLinks";
 import LogbookReview from "@/components/LogbookReview";
 import { getSignedInUser } from "@/lib/dashboard";
 import { canEditLogbooks, logbookFormProject, logbooksPagePath } from "@/lib/daily-logbooks";
 import { isUuid } from "@/lib/ids";
-import { loadLogbook, loadProjectDetail } from "@/lib/projects";
+import { canRecordProgress } from "@/lib/progress";
+import { loadLogbook, loadLogbookLinks, loadProjectDetail } from "@/lib/projects";
 import "@/styles/dashboards/project-detail.css";
 
 export const dynamic = "force-dynamic";
@@ -27,12 +29,17 @@ export default async function LogbookPage({ params }: { params: Promise<{ projec
   const logbook = await loadLogbook(project.id, logbookId);
   if (logbook === "not-found") notFound();
   if ("error" in logbook) throw new Error(logbook.error);
+  // Only a verified logbook is linked to the PERT-CPM (the backend refuses the others).
+  const links = logbook.status === "verified" ? await loadLogbookLinks(project.id, logbook.id) : null;
 
   return (
     <DashboardShell className="dash-project" kicker="Daily logbook" title={project.name} intro={`${project.project_code} · ${project.location}`} username={user.username} role={user.role}>
       <div className="pd">
         <p className="pd-card-note"><Link href={logbooksPagePath(project.id)}>Back to the daily logbooks</Link></p>
         <LogbookReview projectId={project.id} project={logbookFormProject(project)} logbook={logbook} canEdit={canEditLogbooks(user.role)} />
+        {links && ("error" in links
+          ? <p className="pd-card-empty">{links.error}</p>
+          : <LogbookActivityLinks projectId={project.id} initial={links} canEdit={canRecordProgress(user.role)} />)}
       </div>
     </DashboardShell>
   );

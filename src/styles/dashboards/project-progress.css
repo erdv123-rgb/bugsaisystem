@@ -1,0 +1,77 @@
+/* Actual progress (Stage 2): the project's Progress card with its S-curve and activity table,
+   and the "Link to PERT-CPM" panel on a verified logbook. Series colors are the validated
+   two-slot categorical palette (blue planned, orange actual); status colors are reserved and
+   always come with an icon and a label. Text never wears a series color. */
+
+.pg { --pg-planned: #2a78d6; --pg-actual: #eb6834; --pg-grid: #e1e0d9; --pg-axis: #898781; --pg-good: #0ca30c; --pg-warning: #fab219; --pg-critical: #d03b3b; }
+
+.pg-status { align-items: center; border: 1px solid var(--line); border-radius: 999px; display: inline-flex; font-size: .8rem; gap: 6px; padding: 3px 10px; }
+.pg-status span { font-size: .75rem; }
+.pg-on_track span { color: var(--pg-good); }
+.pg-behind span { color: var(--pg-warning); }
+.pg-critical span { color: var(--pg-critical); }
+.pg-behind { background: #fff6e0; }
+.pg-critical { background: #fbe9e7; }
+
+.pg-figures { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 12px 0; }
+.pg-figures div { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.pg-figures dt { color: var(--muted); font-size: .78rem; }
+.pg-figures dd { font-size: 1.4rem; font-variant-numeric: tabular-nums; margin: 2px 0 0; }
+.pg-figures small { color: var(--muted); font-size: .72rem; }
+
+/* S-curve */
+.pg-curve { margin: 14px 0 0; }
+.pg-curve figcaption { display: flex; flex-wrap: wrap; font-size: .8rem; gap: 6px 18px; margin-bottom: 6px; }
+.pg-legend { align-items: center; display: inline-flex; gap: 6px; }
+.pg-key { border-radius: 2px; display: inline-block; height: 2px; width: 16px; }
+.pg-key-planned { background: var(--pg-planned); }
+.pg-key-actual { background: var(--pg-actual); }
+.pg-curve-box { position: relative; }
+.pg-curve svg { background: #fff; display: block; height: auto; width: 100%; }
+.pg-curve svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pg-grid { stroke: var(--pg-grid); stroke-width: 1; }
+.pg-axis, .pg-end-label { fill: var(--pg-axis); font-size: 11px; font-variant-numeric: tabular-nums; }
+.pg-end-label { fill: #52514e; }
+.pg-line-planned, .pg-line-actual { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.pg-line-planned { stroke: var(--pg-planned); }
+.pg-line-actual { stroke: var(--pg-actual); }
+.pg-today { stroke: #c3c2b7; stroke-width: 1; }
+.pg-crosshair { stroke: #52514e; stroke-width: 1; }
+.pg-dot { stroke: #fff; stroke-width: 2; }
+.pg-dot-planned { fill: var(--pg-planned); }
+.pg-dot-actual { fill: var(--pg-actual); }
+.pg-hit { cursor: crosshair; fill: transparent; }
+.pg-tooltip { background: #fff; border: 1px solid rgba(11, 11, 11, .1); border-radius: 6px; box-shadow: 0 2px 10px rgba(0, 0, 0, .12); display: grid; font-size: .78rem; gap: 2px; padding: 6px 8px; pointer-events: none; position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.pg-tooltip span { align-items: center; display: inline-flex; gap: 6px; }
+
+/* Activity table (also the chart's table view) */
+.pg-table-wrap { margin-top: 14px; overflow-x: auto; }
+.pg-table { border-collapse: collapse; font-size: .82rem; min-width: 760px; width: 100%; }
+.pg-table caption { font-size: .85rem; font-weight: 600; margin-bottom: 6px; text-align: left; }
+.pg-table th, .pg-table td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.pg-table thead th { color: var(--muted); font-weight: 600; }
+.pg-num { font-variant-numeric: tabular-nums; text-align: right !important; }
+.pg-row-late { background: #fbe9e7; }
+.pg-late { color: #7a1f1f; }
+.pg-late::first-letter { color: var(--pg-critical); }
+.pg-warn { color: #7a5310; display: block; }
+
+/* Link to PERT-CPM (verified logbook page) */
+.pg-lines { display: grid; gap: 10px; list-style: none; margin: 10px 0 0; padding: 0; }
+.pg-line { border: 1px solid var(--line); border-left: 4px solid #6b8f7b; border-radius: 8px; padding: 10px 12px; }
+.pg-line.pg-unlinked { border-left-color: #c58a2b; }
+.pg-line p { margin: 0; }
+.pg-line-text { font-size: .9rem; overflow-wrap: anywhere; }
+.pg-line-text span { color: var(--muted); display: block; font-size: .75rem; }
+.pg-line-state { font-size: .8rem; margin-top: 4px !important; }
+.pg-line-state span { color: var(--muted); }
+.pg-link-form { align-items: end; display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; }
+.pg-link-form label { display: grid; flex: 1 1 220px; font-size: .76rem; gap: 3px; }
+.pg-link-form label span, .pg-link-form small { color: var(--muted); }
+.pg-link-form select, .pg-link-form input { border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; padding: 6px 8px; width: 100%; }
+.pg-suggest { align-items: center; display: flex; flex: 1 1 100%; flex-wrap: wrap; font-size: .78rem; gap: 6px; }
+.pg-link-actions { display: flex; gap: 8px; }
+
+@media (max-width: 700px) {
+  .pg-figures { grid-template-columns: 1fr; }
+}
