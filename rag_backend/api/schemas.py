@@ -683,6 +683,23 @@ class DeletedLogbookResponse(BaseModel):
     deleted: str
 
 
+class ProjectDeletionSummaryResponse(BaseModel):
+    """What deleting the project removes (shown in the manager's confirmation dialog)."""
+
+    project_id: str
+    project_code: str
+    project_name: str
+    # Rows per kind: members, activities, PERT-CPM revisions, documents, daily logbooks, logbook
+    # links, logbook link history, alerts, letters, notifications, progress status.
+    counts: dict[str, int]
+
+
+class DeletedProjectResponse(BaseModel):
+    deleted: str
+    project_code: str
+    counts: dict[str, int]
+
+
 # --- Actual progress (Stage 2) ------------------------------------------------------------------
 
 LineLinkType = Literal["activity", "not_activity"]

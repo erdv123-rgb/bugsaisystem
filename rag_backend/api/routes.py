@@ -30,6 +30,8 @@ from rag_backend.api.schemas import (
     CurvePointResponse,
     DailyLogbookResponse,
     DailyLogbookSummaryResponse,
+    DeletedProjectResponse,
+    ProjectDeletionSummaryResponse,
     LinkableActivityResponse,
     LineLinkResponse,
     LogbookLineResponse,
@@ -88,6 +90,7 @@ from rag_backend.database.repositories import (
     LogbookLineLinkRepository,
     ManagerAlertRepository,
     ProgressStatusRepository,
+    ProjectDeletionRepository,
     PertCpmRevisionRepository,
     ProjectActivityRepository,
     ProjectRepository,
@@ -167,6 +170,7 @@ from rag_backend.services.roles import (
     PROJECT_ADMIN_ROLES,
     PROJECT_DOCUMENT_UPLOADERS,
     PROJECT_LOCATION_EDITOR_ROLES,
+    PROJECT_DELETER_ROLES,
     PROJECT_MEMBER_MANAGER_ROLES,
     PROGRESS_EDITOR_ROLES,
     RECOMMENDATION_ROLES,
@@ -753,6 +757,66 @@ async def list_all_projects(
     response = [_project_response(project) for project in projects]
     await refresh_progress_statuses([project.id for project in projects], db_session)  # see record_progress_status
     return response
+
+
+require_project_deleter = require_roles(*PROJECT_DELETER_ROLES)
+
+
+async def _project_to_delete(project_id: uuid.UUID, db_session: AsyncSession) -> Project:
+    project = await ProjectRepository(db_session).get_project(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    return project
+
+
+@router.get("/projects/{project_id}/deletion-summary", response_model=ProjectDeletionSummaryResponse)
+async def get_project_deletion_summary(
+    project_id: uuid.UUID,
+    _: CurrentUser = Depends(require_project_deleter),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProjectDeletionSummaryResponse:
+    """What deleting the project would remove (managers only)."""
+    project = await _project_to_delete(project_id, db_session)
+    counts = await ProjectDeletionRepository(db_session).summary(project.id)
+    return ProjectDeletionSummaryResponse(project_id=str(project.id), project_code=project.project_code, project_name=project.name, counts=counts)
+
+
+@router.delete("/projects/{project_id}", response_model=DeletedProjectResponse)
+async def delete_project(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_project_deleter),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+    vector_store: QdrantVectorStoreService = Depends(get_vector_store_service),
+) -> DeletedProjectResponse:
+    """Delete the project and ALL its data in one transaction (managers only). The stored files
+    and the documents' vectors are removed only after the commit; a failure there is logged."""
+    project = await _project_to_delete(project_id, db_session)
+    code, deleted_id = project.project_code, str(project.id)
+    try:
+        counts, documents = await ProjectDeletionRepository(db_session).delete(project.id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Project not found.") from None
+    except Exception:
+        logger.exception("Deleting project %s (%s) failed; nothing was removed", code, deleted_id)
+        raise HTTPException(status_code=500, detail="The project could not be deleted. Nothing was removed; please try again.") from None
+
+    for document in documents:
+        if document.storage_key:
+            try:
+                await asyncio.to_thread(document_storage.delete, document.storage_key)
+            except Exception as error:
+                logger.warning("Stored file %s of deleted project %s could not be removed: %s", document.storage_key, code, error)
+        try:
+            await asyncio.to_thread(vector_store.delete_file, str(document.file_id))
+        except Exception as error:
+            logger.warning("Vectors of document %s of deleted project %s could not be removed: %s", document.file_id, code, error)
+    # Stage 7 turns this into a proper audit log.
+    logger.info(
+        "Project %s (%s) deleted by %s at %s: %s", code, deleted_id, current_user.username,
+        datetime.now(timezone.utc).isoformat(), ", ".join(f"{name} {count}" for name, count in counts.items()),
+    )
+    return DeletedProjectResponse(deleted=deleted_id, project_code=code, counts=counts)
 
 
 @router.post("/projects", response_model=ProjectResponse, status_code=201)

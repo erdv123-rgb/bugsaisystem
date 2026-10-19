@@ -20,6 +20,9 @@ WORKSPACE_ROLES: tuple[str, ...] = ASSIGNED_ROLES
 
 # Roles that may see and manage the members of every project.
 PROJECT_ADMIN_ROLES: tuple[str, ...] = (ADMIN, MANAGER)
+# Roles that may delete a whole project with ALL its data (members, PERT-CPM, revisions,
+# activities, daily logbooks, progress, alerts, letters, notifications and stored files).
+PROJECT_DELETER_ROLES: tuple[str, ...] = (MANAGER,)
 # Roles that may add or remove project members. A site engineer may only do this on
 # projects they are a member of. Contractors never manage members.
 PROJECT_MEMBER_MANAGER_ROLES: tuple[str, ...] = (ADMIN, MANAGER, SITE_ENGINEER)

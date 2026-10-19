@@ -663,6 +663,83 @@ class DailyLogbookRepository:
         return int(count or 0), latest
 
 
+class ProjectDeletionRepository:
+    """Deletes a project and ALL its data in ONE transaction (all or nothing).
+
+    Several foreign keys are ON DELETE RESTRICT, so the children are deleted explicitly, children
+    before their parents, instead of relying on cascades. The stored files and the documents'
+    vectors are outside the database: the caller removes them only after the commit.
+    """
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def documents(self, project_id: uuid.UUID) -> list[DocumentMetadata]:
+        """Every document row of the project: PERT-CPM baseline and revisions, logbook scans."""
+        revision_files = select(PertCpmRevision.document_id).where(PertCpmRevision.project_id == project_id)
+        logbook_files = select(DailyLogbook.document_id).where(DailyLogbook.project_id == project_id)
+        result = await self.session.execute(
+            select(DocumentMetadata).where(
+                or_(
+                    DocumentMetadata.project_id == project_id,
+                    DocumentMetadata.file_id.in_(revision_files),
+                    DocumentMetadata.file_id.in_(logbook_files),
+                )
+            )
+        )
+        return list(result.scalars().all())
+
+    def _letters(self, project_id: uuid.UUID):
+        return select(ProjectLetter.id).where(ProjectLetter.project_id == project_id)
+
+    def _scopes(self, project_id: uuid.UUID, document_ids: list[uuid.UUID]) -> list[tuple[str, type, object]]:
+        """(name, table, condition) in deletion order: every child before the rows it refers to."""
+        return [
+            ("logbook link history", LogbookLineLinkHistory, LogbookLineLinkHistory.project_id == project_id),
+            ("logbook links", LogbookLineLink, LogbookLineLink.project_id == project_id),
+            ("daily logbooks", DailyLogbook, DailyLogbook.project_id == project_id),
+            (
+                "notifications", ContractorNotification,
+                or_(ContractorNotification.project_id == project_id, ContractorNotification.letter_id.in_(self._letters(project_id))),
+            ),
+            ("alerts", ManagerAlert, or_(ManagerAlert.project_id == project_id, ManagerAlert.document_id.in_(document_ids))),
+            ("letters", ProjectLetter, ProjectLetter.project_id == project_id),
+            ("PERT-CPM revisions", PertCpmRevision, PertCpmRevision.project_id == project_id),
+            ("activities", ProjectActivity, ProjectActivity.project_id == project_id),
+            ("progress status", ProjectProgressStatus, ProjectProgressStatus.project_id == project_id),
+            ("members", ProjectMember, ProjectMember.project_id == project_id),
+            ("documents", DocumentMetadata, DocumentMetadata.file_id.in_(document_ids)),
+            ("project", Project, Project.id == project_id),
+        ]
+
+    async def summary(self, project_id: uuid.UUID) -> dict[str, int]:
+        """How many rows of each kind deleting the project removes (shown before confirming)."""
+        document_ids = [document.file_id for document in await self.documents(project_id)]
+        counts = {}
+        for name, table, condition in self._scopes(project_id, document_ids):
+            if table is Project:
+                continue
+            counts[name] = int((await self.session.execute(select(func.count()).select_from(table).where(condition))).scalar_one())
+        return counts
+
+    async def delete(self, project_id: uuid.UUID) -> tuple[dict[str, int], list[DocumentMetadata]]:
+        """Delete everything in one commit. Returns the deleted counts and document rows (for the
+        files and vectors to remove afterwards). Any failure rolls everything back and re-raises."""
+        try:
+            documents = await self.documents(project_id)
+            counts: dict[str, int] = {}
+            for name, table, condition in self._scopes(project_id, [document.file_id for document in documents]):
+                result = await self.session.execute(delete(table).where(condition).execution_options(synchronize_session=False))
+                counts[name] = result.rowcount
+            if counts.get("project") != 1:
+                raise LookupError("The project was deleted at the same time.")
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        return counts, documents
+
+
 class ProgressStatusRepository:
     """The last progress status of each project, and the contractors' notices when it changes."""
 
