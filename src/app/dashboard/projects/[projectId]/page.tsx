@@ -8,6 +8,7 @@ import ProjectActivities from "@/components/ProjectActivities";
 import ProjectLetters from "@/components/ProjectLetters";
 import ProjectLocation from "@/components/ProjectLocation";
 import ProjectRecommendations from "@/components/ProjectRecommendations";
+import ProjectProgress from "@/components/ProjectProgress";
 import ProjectWeather from "@/components/ProjectWeather";
 import WeatherNotes from "@/components/WeatherNotes";
 import { getSignedInUser } from "@/lib/dashboard";
@@ -18,7 +19,7 @@ import { isUuid } from "@/lib/ids";
 import { projectCoordinates } from "@/lib/project-detail";
 import { canEditProjectLocation } from "@/lib/project-location";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
-import { loadProjectActivities, loadProjectDetail, loadProjectLogbooks, loadProjectWeather } from "@/lib/projects";
+import { loadProjectActivities, loadProjectDetail, loadProjectLogbooks, loadProjectProgress, loadProjectWeather } from "@/lib/projects";
 import { canRequestRecommendations } from "@/lib/recommendations";
 import "@/styles/dashboards/project-detail.css";
 
@@ -27,7 +28,8 @@ export const metadata: Metadata = { title: "Project" };
 
 // Project monitoring page: the PERT-CPM baseline as uploaded, with the 7-day forecast and the
 // map of the PROJECT's stored location beside it (never the user's device location).
-// Progress and site logs are shown honestly as not available until real data exists.
+// Progress comes from the backend (verified logbooks vs. the PERT-CPM) and is shown as not
+// available until that data exists; site logs likewise.
 // Access is decided by the backend.
 export default async function ProjectPage({ params }: { params: Promise<{ projectId: string }> }) {
   const user = await getSignedInUser();
@@ -43,11 +45,13 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   const coordinates = projectCoordinates(project);
   const [weather, activities] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProjectActivities(project.id)]);
   const managing = canSendLetters(user.role);
-  const [revisions, letters, members, logbooks] = await Promise.all([
+  const today = new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD in the server's local time zone
+  const [revisions, letters, members, logbooks, progress] = await Promise.all([
     loadProjectRevisions(project.id),
     managing ? loadProjectLetters(project.id) : null,
     managing ? loadProjectMembers(project.id) : null,
     loadProjectLogbooks(project.id),
+    loadProjectProgress(project.id, today),
   ]);
   const revisionList = revisions.ok ? revisions.data : [];
   const verifiedLogbooks = logbooks.ok ? logbooks.logbooks.filter((logbook) => logbook.status === "verified").length : 0;
@@ -105,11 +109,10 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
 
         {canRequestRecommendations(user.role) && <ProjectRecommendations projectId={project.id} />}
 
-        <div className="pd-lower">
-          <section className="pd-card" aria-label="Progress monitoring">
-            <h2>Progress monitoring</h2>
-            <p className="pd-card-empty">Progress monitoring not available yet. Actual progress from the Daily Log Book and the weekly and monthly reports will be compared with the PERT-CPM baseline here.</p>
-          </section>
+        {/* Planned vs. actual from the backend (verified logbooks vs. the PERT-CPM); nothing is computed here. */}
+        <ProjectProgress progress={progress} />
+
+        <div>
           <section className="pd-card" aria-label="Site logs">
             <h2>Site logs</h2>
             {!logbooks.ok ? (

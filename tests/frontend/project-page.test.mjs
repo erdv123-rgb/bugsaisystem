@@ -83,8 +83,12 @@ describe("project page", () => {
     assert.match(page, /<aside className="pd-side">\s*<ProjectWeather weather=\{weather\} location=\{project\.location\} \/>\s*<ProjectLocation projectId=\{project\.id\} name=\{project\.name\} location=\{project\.location\} coordinates=\{coordinates\} canEdit=\{canEditProjectLocation\(user\.role\)\} \/>/);
   });
 
-  it("shows no invented progress or site logs", () => {
-    assert.match(page, /Progress monitoring not available yet\./);
+  it("shows no invented progress or site logs: progress comes from the backend only", () => {
+    // Stage 2: the page loads the backend's progress and passes it on; it computes and writes no
+    // percentages itself (ProjectProgress shows "not available" until real data exists).
+    assert.match(page, /loadProjectProgress\(project\.id, today\)/);
+    assert.match(page, /<ProjectProgress progress=\{progress\} \/>/);
+    assert.match(source("src/components/ProjectProgress.tsx"), /Progress is not available yet\./);
     assert.match(page, /No site logs yet\./);
     assert.doesNotMatch(page, /%<|S-curve|delay/i);
   });
