@@ -120,6 +120,19 @@ describe("contractor notifications and manager letters", () => {
     assert.match(card, /<p className="md-letter-body">\{item\.progress\.message\}<\/p>/);
   });
 
+  it("reads confirmed plan change notices", () => {
+    const planChange = { project_id: ID, project_name: "Gents Dormitory", project_code: "PRJ-1", revision_id: ID, revision_number: 2, reviewed_by: "juan", message: "PERT-CPM revision 2 was confirmed as a significant plan change." };
+    const parsed = parseNotifications({ notifications: [
+      { id: "n1", kind: "plan_change", read: false, read_at: null, created_at: "2026-10-20T08:00:00Z", letter: null, progress: null, plan_change: planChange },
+      { id: "n2", kind: "plan_change", read: false, letter: null, progress: null, plan_change: { revision_number: 3 } }, // no message: dropped
+    ] });
+    assert.deepEqual(parsed.notifications.map((item) => [item.id, item.kind]), [["n1", "plan_change"]]);
+    assert.deepEqual(parsed.notifications[0].plan_change, planChange);
+    const card = source("src/components/ContractorNotifications.tsx");
+    assert.match(card, /<strong>PERT-CPM revision \{item\.plan_change\.revision_number\} confirmed<\/strong>/);
+    assert.match(card, /<p className="md-letter-body">\{item\.plan_change\.message\}<\/p>/);
+  });
+
   it("marks a letter read when the contractor opens it", () => {
     const card = source("src/components/ContractorNotifications.tsx");
     assert.match(card, /onToggle=\{\(event\) => \(event\.currentTarget\.open \? void markRead\(item\) : undefined\)\}/);

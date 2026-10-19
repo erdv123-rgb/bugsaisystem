@@ -11,9 +11,9 @@ import "@/styles/dashboards/project-detail.css";
 import "@/styles/dashboards/main-dashboard.css";
 
 // The contractor's Notifications (contractor dashboard only; the backend returns only the
-// signed-in contractor's own): letters a manager sent them, and notices when one of their
-// projects' progress status changes (far ahead, ahead, behind, critical). Opening one marks it
-// as read.
+// signed-in contractor's own): letters a manager sent them, notices when one of their
+// projects' progress status changes (far ahead, ahead, behind, critical), and confirmed plan
+// changes (a PERT-CPM revision confirmed as significant). Opening one marks it as read.
 export default function ContractorNotifications({ initial, error }: { initial: ContractorNotification[]; error?: string }) {
   const router = useRouter();
   const [items, setItems] = useState(initial);
@@ -37,7 +37,7 @@ export default function ContractorNotifications({ initial, error }: { initial: C
         <h2>Notifications</h2>
         {unread > 0 && <span className="md-badge">{unread} unread</span>}
       </div>
-      <p className="pd-card-sub">Letters from the manager about your projects, and notices when a project&apos;s progress moves ahead of or behind schedule.</p>
+      <p className="pd-card-sub">Letters from the manager about your projects, notices when a project&apos;s progress moves ahead of or behind schedule, and confirmed changes to the PERT-CPM.</p>
       {error ? (
         <p className="pd-card-empty">{error}</p>
       ) : items.length === 0 ? (
@@ -74,6 +74,22 @@ export default function ContractorNotifications({ initial, error }: { initial: C
                     <div className="md-letter">
                       <p className="md-letter-body">{item.progress.message}</p>
                       <p className="pd-card-note"><Link href={`/dashboard/projects/${item.progress.project_id}`}>Open the project&apos;s progress</Link></p>
+                    </div>
+                  </>
+                ) : item.plan_change ? (
+                  <>
+                    <summary>
+                      <span className="md-feed-meta">
+                        {item.read ? "Read" : "Unread"} · Plan change · {formatProjectDate(item.created_at.slice(0, 10))}
+                      </span>
+                      <span className="md-feed-title"><strong>PERT-CPM revision {item.plan_change.revision_number} confirmed</strong></span>
+                      <span className="md-feed-project">
+                        {item.plan_change.project_name} ({item.plan_change.project_code}){item.plan_change.reviewed_by ? ` · confirmed by ${item.plan_change.reviewed_by}` : ""}
+                      </span>
+                    </summary>
+                    <div className="md-letter">
+                      <p className="md-letter-body">{item.plan_change.message}</p>
+                      <p className="pd-card-note"><Link href={`/dashboard/projects/${item.plan_change.project_id}`}>Open the project&apos;s PERT-CPM and revisions</Link></p>
                     </div>
                   </>
                 ) : null}

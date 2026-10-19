@@ -70,9 +70,20 @@ export type NotificationProgress = {
   message: string;
 };
 
+/** A PERT-CPM revision a manager or site engineer confirmed as a significant plan change. */
+export type NotificationPlanChange = {
+  project_id: string;
+  project_name: string;
+  project_code: string;
+  revision_id: string;
+  revision_number: number;
+  reviewed_by: string | null;
+  message: string;
+};
+
 export type ContractorNotification = {
   id: string;
-  kind: "letter" | "progress_status";
+  kind: "letter" | "progress_status" | "plan_change";
   read: boolean;
   read_at: string | null;
   created_at: string;
@@ -80,6 +91,8 @@ export type ContractorNotification = {
   letter: NotificationLetter | null;
   /** Set for a progress status notice. */
   progress: NotificationProgress | null;
+  /** Set for a confirmed plan change. */
+  plan_change: NotificationPlanChange | null;
 };
 export type ContractorNotifications = { unread_count: number; notifications: ContractorNotification[] };
 
@@ -91,10 +104,11 @@ export function parseNotifications(data: unknown): ContractorNotifications | nul
     if (typeof raw?.id !== "string") continue;
     const letter = typeof raw.letter?.subject === "string" ? raw.letter : null;
     const progress = !letter && typeof raw.progress?.message === "string" ? raw.progress : null;
-    if (!letter && !progress) continue;
+    const planChange = !letter && !progress && typeof raw.plan_change?.message === "string" ? raw.plan_change : null;
+    if (!letter && !progress && !planChange) continue;
     notifications.push({
       id: raw.id, read: raw.read === true, read_at: raw.read_at ?? null, created_at: raw.created_at ?? "",
-      kind: letter ? "letter" : "progress_status", letter, progress,
+      kind: letter ? "letter" : progress ? "progress_status" : "plan_change", letter, progress, plan_change: planChange,
     });
   }
   return { unread_count: notifications.filter((item) => !item.read).length, notifications };
