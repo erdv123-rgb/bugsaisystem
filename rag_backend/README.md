@@ -543,18 +543,19 @@ contractor member of that project gets a notification in **Notifications** on th
 dashboard (the same list as the managers' letters), for example *"As of 2026-10-20 the project
 is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
-- The status is evaluated (as of today in Manila) after a link is saved, corrected or removed, and
-  after the contractor saves the PERT-CPM activities. It is not evaluated before any
-  accomplishment has been recorded, since without site data the status would only reflect
-  missing links.
+- The status is evaluated (as of today in Manila) after a link is saved, corrected or removed,
+  after the contractor saves the PERT-CPM activities, when today's progress is read (the
+  project page, `GET /projects/{id}/progress` without a past or future `as_of`), and when a
+  dashboard lists the project (`GET /projects/me`, `GET /projects`). So a project that slips
+  only because days pass is noticed the next time anyone looks at it; there is no timer or
+  background job. It is not evaluated before any accomplishment has been recorded, since
+  without site data the status would only reflect missing links.
 - Only a **change** notifies: the same status again sends nothing, and returning to on track
   sends nothing (but a later change away from on track notifies again). A project without a
   stored status counts as on track.
 - The last status is stored per project (`project_progress_status`, migration `0011`), so this
   survives restarts. Notices are `contractor_notifications` rows of kind `progress_status`
   (letters are kind `letter`).
-- A status that changes only because time passes (the planned % rises every day) is noticed
-  at the next link or PERT-CPM change; nothing runs on a timer.
 
 ### AI recommendations
 

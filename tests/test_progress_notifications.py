@@ -183,6 +183,45 @@ async def test_the_notice_shows_the_manila_date_at_23_30_utc(client, people, pro
     assert body["as_of"] == "2026-01-07"
 
 
+# --- Slipping only because days pass: re-checked when progress is read or projects are listed -----------
+
+
+async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+    juan = people["headers"]["juan"]
+    progress_url = f"/api/v1/projects/{project_id}/progress"
+    at_utc(monkeypatch, 2026, 1, 6, 3, 0)  # 2026-01-06 in Manila
+    await save_activities(client, people, project_id)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
+    await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=7)
+    # A1 planned 20% (day 2 of 10) x 2/3 = 13.33%; actual 14% x 2/3 = 9.33%: slippage -4, on track.
+    assert (await client.get(progress_url, headers=juan)).json()["status"] == "on_track"
+    assert await contractor_notices(client, people) == []
+
+    # No new links; a day later the plan is ahead of the work: planned 20% vs. actual 9.33% -> behind.
+    at_utc(monkeypatch, 2026, 1, 7, 3, 0)
+    assert (await client.get(progress_url, headers=juan)).json()["status"] == "behind"
+    (notice,) = await contractor_notices(client, people)
+    assert notice["progress"]["message"] == "As of 2026-01-07 the project is behind schedule: planned 20%, actual 9.33%, slippage -10.67%."
+    # Reading again (the project page, the progress card) creates nothing new.
+    await client.get(progress_url, headers=juan)
+    await client.get(progress_url, headers=people["headers"]["ana"])
+    assert len(await contractor_notices(client, people)) == 1
+
+    # Reading another date is only a view: it never records a status.
+    await client.get(f"{progress_url}?as_of=2026-01-14", headers=juan)
+    assert len(await contractor_notices(client, people)) == 1
+
+    # One more day: a dashboard listing the project re-checks it (planned 26.67% vs. 9.33% -> critical).
+    at_utc(monkeypatch, 2026, 1, 8, 3, 0)
+    assert (await client.get("/api/v1/projects/me", headers=juan)).status_code == 200
+    assert [item["progress"]["status"] for item in await contractor_notices(client, people)] == ["critical", "behind"]
+    # Every dashboard that lists it (manager, contractor, site engineer) only re-checks: no repeat.
+    assert (await client.get("/api/v1/projects", headers=people["headers"]["ana"])).status_code == 200
+    assert (await client.get("/api/v1/projects/me", headers=people["headers"]["pedro"])).status_code == 200
+    assert (await client.get("/api/v1/projects/me", headers=juan)).status_code == 200
+    assert len(await contractor_notices(client, people)) == 2
+
+
 async def test_letters_still_appear_beside_progress_notices(client, people, project_id, model) -> None:  # noqa: F811
     await save_activities(client, people, project_id)
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]

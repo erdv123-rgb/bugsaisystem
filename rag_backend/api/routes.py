@@ -749,7 +749,10 @@ async def list_all_projects(
     _: CurrentUser = Depends(require_project_admin),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> list[ProjectResponse]:
-    return [_project_response(project) for project in await ProjectRepository(db_session).list_projects()]
+    projects = await ProjectRepository(db_session).list_projects()
+    response = [_project_response(project) for project in projects]
+    await refresh_progress_statuses([project.id for project in projects], db_session)  # see record_progress_status
+    return response
 
 
 @router.post("/projects", response_model=ProjectResponse, status_code=201)
@@ -850,7 +853,9 @@ async def list_my_projects(
 ) -> list[ProjectResponse]:
     user = await _signed_in_account(current_user, db_session)
     projects = await ProjectRepository(db_session).list_projects_for_user(user.id)
-    return [_project_response(project) for project in projects]
+    response = [_project_response(project) for project in projects]
+    await refresh_progress_statuses([project.id for project in projects], db_session)  # see record_progress_status
+    return response
 
 
 @router.get("/projects/{project_id}/members", response_model=list[ProjectMemberResponse])
@@ -1577,9 +1582,10 @@ async def replace_project_activities(
             )
         )
     await ProjectActivityRepository(db_session).replace(project.id, rows)
+    response = await _activities_response(project, db_session)
     # A changed plan changes the planned % and so the progress status.
     await update_progress_status(project.id, db_session)
-    return await _activities_response(project, db_session)
+    return response
 
 
 # --- Construction recommendations --------------------------------------------------------
@@ -2154,8 +2160,9 @@ async def save_logbook_line_link(
         await repository.save(link, before=before, changed_by=current_user.username)
     except IntegrityError:
         raise HTTPException(status_code=409, detail="This line was linked at the same time by someone else. Reload the page and try again.") from None
+    response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
-    return await _links_response(logbook, db_session)
+    return response
 
 
 @router.delete("/projects/{project_id}/logbooks/{logbook_id}/links/{link_id}", response_model=LogbookLinksResponse)
@@ -2175,30 +2182,52 @@ async def remove_logbook_line_link(
     if link is None:
         raise HTTPException(status_code=404, detail="Link not found.")
     await repository.remove(link, changed_by=current_user.username)
+    response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
-    return await _links_response(logbook, db_session)
+    return response
 
 
-async def update_progress_status(project_id: uuid.UUID, db_session: AsyncSession) -> None:
-    """After a link is saved, corrected or removed, or the PERT-CPM changes: store the project's
-    status as of today in Manila (local_time) and notify its contractors when it changed to far ahead, ahead,
-    behind or critical. Nothing is evaluated before any accomplishment is recorded (a status
-    without site data would only reflect missing logbook links). A failure here never undoes the
-    change that triggered it; it is logged."""
+# The project's progress status is re-checked (and its contractors notified when it CHANGED to
+# far ahead, ahead, behind or critical) whenever it may have changed or is looked at: after a
+# link is saved, corrected or removed or the PERT-CPM changes, and when the progress is read or
+# a dashboard lists the project, so slipping only because days pass is noticed too. There is no
+# timer or background job. Always called AFTER the route's response is built: a failure here is
+# logged, never shown, and never undoes the change that triggered it.
+
+
+async def record_progress_status(project_id: uuid.UUID, progress: ProjectProgress | None, db_session: AsyncSession) -> None:
+    """Store the status of progress computed as of TODAY (Manila). Nothing is evaluated before any
+    accomplishment is recorded (a status without site data would only reflect missing links)."""
+    if progress is None or progress.entries_counted == 0:
+        return
     try:
-        project = await db_session.get(Project, project_id)
-        if project is None:
-            return
-        progress, _, _ = await load_project_progress(project, db_session, local_time.today())
-        if progress is None or progress.entries_counted == 0:
-            return
         await ProgressStatusRepository(db_session).record(
-            project.id, status=progress.status, as_of=progress.as_of, planned=progress.planned_percent,
+            project_id, status=progress.status, as_of=progress.as_of, planned=progress.planned_percent,
             actual=progress.actual_percent, slippage=progress.slippage, message=status_message(progress),
         )
     except Exception as error:
         await db_session.rollback()
         logger.warning("Progress status of project %s could not be updated: %s", project_id, error)
+
+
+async def update_progress_status(project_id: uuid.UUID, db_session: AsyncSession) -> None:
+    """Compute the project's progress as of today (Manila) and record its status."""
+    try:
+        project = await db_session.get(Project, project_id)
+        if project is None:
+            return
+        progress, _, _ = await load_project_progress(project, db_session, local_time.today())
+    except Exception as error:
+        await db_session.rollback()
+        logger.warning("Progress of project %s could not be computed for its status: %s", project_id, error)
+        return
+    await record_progress_status(project_id, progress, db_session)
+
+
+async def refresh_progress_statuses(project_ids: list[uuid.UUID], db_session: AsyncSession) -> None:
+    """Re-check the status of each listed project (dashboards)."""
+    for project_id in project_ids:
+        await update_progress_status(project_id, db_session)
 
 
 async def load_project_progress(project: Project, db_session: AsyncSession, as_of: date) -> tuple[ProjectProgress | None, int, date | None]:
@@ -2230,7 +2259,7 @@ async def get_project_progress(
             available=False, as_of=day, weighting=None, planned_percent=None, actual_percent=None, slippage=None, status=None,
             thresholds=thresholds, verified_logbooks=verified, last_verified_date=latest, activities=[], curve=[], orphaned=[],
         )
-    return ProjectProgressResponse(
+    response = ProjectProgressResponse(
         available=True, as_of=day, weighting=progress.weighting, planned_percent=progress.planned_percent,
         actual_percent=progress.actual_percent, slippage=progress.slippage, status=progress.status, thresholds=thresholds,
         verified_logbooks=verified, last_verified_date=latest,
@@ -2241,3 +2270,7 @@ async def get_project_progress(
         curve=[CurvePointResponse(day=point.day, planned=point.planned, actual=point.actual) for point in progress.curve],
         orphaned=[OrphanedProgressResponse(code=item.code, entries=item.entries, last_date=item.last_date) for item in progress.orphaned],
     )
+    # Reading today's progress re-checks the status (only today's: a past or future as_of is a view).
+    if day == local_time.today():
+        await record_progress_status(project.id, progress, db_session)
+    return response
