@@ -579,6 +579,38 @@ every number in a recommendation must appear in a cited fact.
   The project page's **Progress** card then shows planned vs. actual, the S-curve and the
   activity table.
 
+## Deleting a project (managers only)
+
+A manager can delete a project with **all** its data: **Delete project** on the project page
+and in the selected project's panel of the project list (Projects). The confirmation dialog
+lists what will be removed (members, PERT-CPM and logbook files, revisions, activities, daily
+logbooks, logbook links and their history, the stored progress status, alerts, letters and
+contractor notifications) and enables **Delete** only when the exact project code is typed.
+Afterwards the manager is sent to the project list with "Project <code> was deleted." User
+accounts are never deleted.
+
+| Method and path | Who | Purpose |
+|-----------------|-----|---------|
+| `GET /projects/{id}/deletion-summary` | manager | How many rows of each kind deleting the project removes |
+| `DELETE /projects/{id}` | manager | Delete the project and all its data; other roles 403, unknown project 404 |
+
+- **One transaction.** Several foreign keys are `ON DELETE RESTRICT`, so the children are
+  deleted explicitly, children before their parents (logbook link history, logbook links, daily
+  logbooks, notifications, alerts, letters, PERT-CPM revisions, activities, progress status,
+  members, document rows, the project). Any failure rolls everything back and nothing is
+  removed. `PROJECT_DELETER_ROLES = (MANAGER,)` in `roles.py`.
+- **Files after the commit.** The stored files (`DocumentStorage`) and the documents' Qdrant
+  vectors, if any, are removed only after the database commit; a file that cannot be removed
+  is logged and does not fail the request.
+- **Logged.** Who deleted which project, when and the counts are written to the backend log
+  (`logger.info`); a proper audit log follows in a later stage.
+- **Tests:** `python -m pytest tests/test_project_deletion.py` (a project with members,
+  activities, baseline, revision, a verified logbook with links, letters and notices is fully
+  removed with its files; another project is untouched; site engineers, contractors, admins
+  and pending users get 403; unknown is 404; a failure in the middle rolls back; the deletion
+  order is checked against every foreign key) and `npm test`
+  (`tests/frontend/project-deletion.test.mjs`).
+
 ## Running the tests
 
 ```bash
