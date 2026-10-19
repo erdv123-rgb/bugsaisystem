@@ -5,21 +5,22 @@ import ManagerAlerts from "@/components/ManagerAlerts";
 import ProjectHome from "@/components/ProjectHome";
 import { loadDashboard } from "@/lib/dashboard";
 import { loadManagerAlerts } from "@/lib/feeds";
-import { loadMyProjects } from "@/lib/projects";
+import { loadAllProjects } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Manager dashboard" };
 
 export default async function ManagerDashboard() {
   const data = await loadDashboard("manager");
-  const [result, alerts] = await Promise.all([loadMyProjects(), loadManagerAlerts()]);
+  // Managers open every project, so their homepage lists all of them, not only memberships.
+  const [result, alerts] = await Promise.all([loadAllProjects(), loadManagerAlerts()]);
 
   return (
     <DashboardShell
       className="dash-manager"
       kicker="Manager dashboard"
       title="Your projects."
-      intro="The projects you are assigned to."
+      intro="Every project. Managers can open and manage all projects."
       username={data.username}
       role={data.role}
     >

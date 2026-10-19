@@ -44,7 +44,16 @@ describe("project card values", () => {
 });
 
 describe("project homepage pages", () => {
-  for (const role of ["site-engineer", "manager", "contractor"]) {
+  it("manager home shows every project from GET /projects (managers open all projects)", () => {
+    const page = source("src/app/dashboard/manager/page.tsx");
+    assert.match(page, /loadDashboard\("manager"\)/, "role check kept");
+    assert.match(page, /loadAllProjects\(\)/);
+    assert.doesNotMatch(page, /loadMyProjects/);
+    assert.match(page, /<ProjectHome access="projects"/);
+    assert.doesNotMatch(page, /DocumentWorkspace/);
+  });
+
+  for (const role of ["site-engineer", "contractor"]) {
     it(`${role} home shows its own projects from GET /projects/me`, () => {
       const page = source(`src/app/dashboard/${role}/page.tsx`);
       assert.match(page, new RegExp(`loadDashboard\\("${role}"\\)`), "role check kept");

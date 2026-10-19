@@ -59,6 +59,14 @@ describe("main dashboard sections by role (the backend also refuses other roles)
     for (const role of ["manager", "site-engineer", "contractor"]) assert.match(page(role), /<ProjectHome access="projects"/, role);
   });
 
+  it("lists every project on the manager homepage (managers open all projects)", () => {
+    assert.match(page("manager"), /Promise\.all\(\[loadAllProjects\(\), loadManagerAlerts\(\)\]\)/);
+    assert.doesNotMatch(page("manager"), /loadMyProjects/);
+    assert.match(page("manager"), /<ProjectHome access="projects" projects=\{result\.ok \? result\.projects : \[\]\}/);
+    // Site engineers and contractors keep their own projects.
+    for (const role of ["site-engineer", "contractor"]) assert.match(page(role), /loadMyProjects\(\)/, role);
+  });
+
   it("loads alerts and notifications from their own backend endpoints", () => {
     const feeds = source("src/lib/feeds.ts");
     assert.match(feeds, /load\("\/api\/v1\/alerts"/);
