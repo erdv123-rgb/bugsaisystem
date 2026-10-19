@@ -14,9 +14,12 @@ PENDING = "pending"
 ASSIGNED_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, CONTRACTOR, MANAGER)
 ALL_ROLES: tuple[str, ...] = (PENDING, *ASSIGNED_ROLES)
 
-# Roles that may use the document workspace (upload, list, query their own documents).
-# Every assigned role keeps the existing workspace features; "pending" has none.
+# Roles that may open the workspace: their projects (as the project rules allow), the
+# schedule, progress and weather. Every assigned role; "pending" has none.
 WORKSPACE_ROLES: tuple[str, ...] = ASSIGNED_ROLES
+# Roles that may use the document workspace (upload, list, ask about and delete their own
+# documents). Contractors only view their projects, so they have none.
+DOCUMENT_WORKSPACE_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, MANAGER)
 
 # Roles that may see and manage the members of every project.
 PROJECT_ADMIN_ROLES: tuple[str, ...] = (ADMIN, MANAGER)

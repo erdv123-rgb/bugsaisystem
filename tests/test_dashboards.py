@@ -44,7 +44,7 @@ async def test_each_role_opens_its_own_dashboard(client, people, username, role)
     assert response.status_code == 200
     body = response.json()
     assert body["dashboard"] == slug and body["role"] == role and body["username"] == username
-    if role == "pending":
+    if role in ("pending", "contractor"):  # contractors have no document workspace
         assert body["documents"] is None
     else:
         assert body["documents"] == []
@@ -71,7 +71,7 @@ async def test_unknown_dashboard_is_404(client, people) -> None:
 
 async def test_admin_overview(client, people) -> None:
     await upload(client, people["juan"], "juan.txt", b"juan site diary")
-    await upload(client, people["pedro"], "pedro.txt", b"pedro work order")
+    await upload(client, people["ana"], "ana.txt", b"ana work order")
     response = await client.get("/api/v1/dashboards/admin", headers=people["maria"])
     overview = response.json()["admin"]
     assert overview["users_total"] == 5
@@ -84,19 +84,33 @@ async def test_admin_overview(client, people) -> None:
 
 async def test_dashboard_documents_are_only_the_users_own(client, people) -> None:
     await upload(client, people["juan"], "juan.txt", b"juan site diary")
-    await upload(client, people["pedro"], "pedro.txt", b"pedro work order")
+    await upload(client, people["ana"], "ana.txt", b"ana work order")
     juan = (await client.get("/api/v1/dashboards/site-engineer", headers=people["juan"])).json()
-    pedro = (await client.get("/api/v1/dashboards/contractor", headers=people["pedro"])).json()
     ana = (await client.get("/api/v1/dashboards/manager", headers=people["ana"])).json()
+    maria = (await client.get("/api/v1/dashboards/admin", headers=people["maria"])).json()
     assert [d["filename"] for d in juan["documents"]] == ["juan.txt"]
-    assert [d["filename"] for d in pedro["documents"]] == ["pedro.txt"]
-    assert ana["documents"] == []  # managers do not see other users' documents
+    assert [d["filename"] for d in ana["documents"]] == ["ana.txt"]
+    assert maria["documents"] == []  # admins do not see other users' documents here
 
 
 async def test_role_change_moves_the_user_to_the_new_dashboard(client, people) -> None:
     await client.patch("/api/v1/admin/users/nobody", headers=people["maria"], json={"role": "contractor"})
     assert (await client.get("/api/v1/dashboards/pending", headers=people["nobody"])).status_code == 403
     assert (await client.get("/api/v1/dashboards/contractor", headers=people["nobody"])).status_code == 200
+
+
+async def test_contractors_have_no_document_workspace(client, people, vector_store) -> None:
+    """Contractors only view their projects: no upload, no list, no questions, no delete."""
+    file_id = (await upload(client, people["juan"], "juan.txt", b"juan site diary")).json()["file_id"]
+    pedro = people["pedro"]
+    assert (await upload(client, pedro, "pedro.txt", b"pedro work order")).status_code == 403
+    assert (await client.get("/api/v1/documents", headers=pedro)).status_code == 403
+    assert (await client.post("/api/v1/query", headers=pedro, json={"query": "site diary"})).status_code == 403
+    assert (await client.post("/api/v1/query", headers=pedro, json={"query": "site diary", "file_id": file_id})).status_code == 403
+    assert (await client.delete(f"/api/v1/documents/{file_id}", headers=pedro)).status_code == 403
+    overview = (await client.get("/api/v1/dashboards/admin", headers=people["maria"])).json()["admin"]
+    assert overview["documents_total"] == 1  # nothing was stored for the contractor
+    assert await chunks_for(vector_store, file_id) == 1
 
 
 # --- Deleting documents --------------------------------------------------------------
@@ -119,10 +133,11 @@ async def test_users_can_delete_their_own_documents(client, people, vector_store
 
 async def test_users_cannot_delete_other_users_documents(client, people, vector_store) -> None:
     file_id = (await upload(client, people["juan"], "juan.txt", b"juan site diary")).json()["file_id"]
-    for other in ("pedro", "ana", "maria"):
+    for other in ("ana", "maria"):
         response = await client.delete(f"/api/v1/documents/{file_id}", headers=people[other])
         assert response.status_code == 404, other
-    assert (await client.delete(f"/api/v1/documents/{file_id}", headers=people["nobody"])).status_code == 403
+    for refused in ("pedro", "nobody"):  # no document workspace
+        assert (await client.delete(f"/api/v1/documents/{file_id}", headers=people[refused])).status_code == 403, refused
     assert (await client.delete(f"/api/v1/documents/{file_id}")).status_code == 401
     assert [d["file_id"] for d in (await client.get("/api/v1/documents", headers=people["juan"])).json()] == [file_id]
     assert await chunks_for(vector_store, file_id) == 1
@@ -134,11 +149,11 @@ async def test_invalid_document_id_is_rejected(client, people) -> None:
 
 async def test_admin_document_management(client, people, vector_store) -> None:
     juan_file = (await upload(client, people["juan"], "juan.txt", b"juan site diary")).json()["file_id"]
-    await upload(client, people["pedro"], "pedro.txt", b"pedro work order")
+    await upload(client, people["ana"], "ana.txt", b"ana work order")
 
     listing = await client.get("/api/v1/admin/documents", headers=people["maria"])
     assert listing.status_code == 200
-    assert {(d["filename"], d["owner"]) for d in listing.json()} == {("juan.txt", "juan"), ("pedro.txt", "pedro")}
+    assert {(d["filename"], d["owner"]) for d in listing.json()} == {("juan.txt", "juan"), ("ana.txt", "ana")}
     assert all(set(d) == {"file_id", "filename", "owner", "upload_date"} for d in listing.json())  # metadata only
 
     response = await client.delete(f"/api/v1/admin/documents/{juan_file}", headers=people["maria"])

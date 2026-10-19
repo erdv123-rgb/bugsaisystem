@@ -263,8 +263,8 @@ async def test_isolation_between_google_registered_users(client, google, session
     await register(client, google, sub="sub-pedro", email="pedro@gmail.com", name="Pedro")
     async with session_factory() as session:
         users = UserRepository(session)
-        for name in ("juan", "pedro"):
-            await users.update_user(await users.get_by_username(name), role="contractor")
+        for name in ("juan", "pedro"):  # a role with a document workspace (contractors have none)
+            await users.update_user(await users.get_by_username(name), role="site_engineer")
 
     juan = bearer(await password_login(client, "juan@gmail.com"))
     pedro = bearer(await password_login(client, "pedro@gmail.com"))

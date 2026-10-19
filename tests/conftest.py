@@ -44,7 +44,8 @@ from rag_backend.services.errors import EmptyDocumentError  # noqa: E402
 from rag_backend.services.vector_store_service import QdrantVectorStoreService  # noqa: E402
 
 PASSWORDS = {"alice": "alice-password-123", "bob": "bob-password-456"}
-ROLES = {"alice": "site_engineer", "bob": "contractor"}
+# Two roles with a document workspace (contractors have none).
+ROLES = {"alice": "site_engineer", "bob": "manager"}
 
 
 class FakeParser:
@@ -107,7 +108,7 @@ async def session_factory(tmp_path):
 
 @pytest.fixture
 async def users(session_factory):
-    """Create the accounts used in tests: alice (site_engineer) and bob (contractor)."""
+    """Create the accounts used in tests: alice (site_engineer) and bob (manager)."""
     async with session_factory() as session:
         repository = UserRepository(session)
         for username, password in PASSWORDS.items():

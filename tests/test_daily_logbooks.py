@@ -290,7 +290,7 @@ async def test_an_unreadable_field_stays_empty_and_is_flagged(client, people, pr
 
 async def test_members_managers_and_admins_can_view(client, people, project_id, storage) -> None:  # noqa: F811
     logbook = (await upload(client, people["headers"]["juan"], project_id)).json()
-    for username in ("juan", "pedro", "ana", "maria"):
+    for username in ("juan", "ana", "maria"):
         headers = people["headers"][username]
         listed = await client.get(url(project_id), headers=headers)
         assert listed.status_code == 200, (username, listed.text)
@@ -303,6 +303,15 @@ async def test_members_managers_and_admins_can_view(client, people, project_id, 
         assert scan.status_code == 200
         assert scan.content == PNG
         assert scan.headers["content-type"] == "image/png"
+
+
+async def test_contractors_see_no_logbooks_even_as_members(client, people, project_id, storage) -> None:  # noqa: F811
+    # pedro is a member of the project: he sees its progress, but no logbook, scan or link.
+    logbook = (await upload(client, people["headers"]["juan"], project_id)).json()
+    pedro = people["headers"]["pedro"]
+    for path in (url(project_id), url(project_id, logbook["id"]), url(project_id, logbook["id"], "file"), url(project_id, logbook["id"], "links")):
+        assert (await client.get(path, headers=pedro)).status_code == 403, path
+    assert (await client.get(f"/api/v1/projects/{project_id}", headers=pedro)).status_code == 200
 
 
 async def test_non_members_cannot_view(client, people, project_id, storage) -> None:  # noqa: F811
@@ -413,7 +422,7 @@ async def test_only_site_engineers_review_verify_and_delete(client, people, proj
     assert (await client.put(url(project_id, logbook["id"]), headers=headers, json=data)).status_code == 403
     assert (await client.post(url(project_id, logbook["id"], "verify"), headers=headers, json=data)).status_code == 403
     assert (await client.delete(url(project_id, logbook["id"]), headers=headers)).status_code == 403
-    assert (await client.get(url(project_id, logbook["id"]), headers=headers)).json()["status"] == "needs_review"
+    assert (await client.get(url(project_id, logbook["id"]), headers=people["headers"]["juan"])).json()["status"] == "needs_review"
 
 
 async def test_site_engineer_who_is_not_a_member_cannot_verify(client, people, project_id, storage) -> None:  # noqa: F811

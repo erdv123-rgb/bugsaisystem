@@ -198,8 +198,10 @@ async def test_only_site_engineers_link_and_record(client, people, setup, userna
     project, logbook = setup
     response = await link(client, people["headers"][username], project, logbook, 0, link_type="activity", activity_code="A1", quantity=5)
     assert response.status_code == 403
-    # Everyone who can open the project may view the links and the progress.
-    assert (await client.get(links_url(project, logbook), headers=people["headers"][username])).status_code == 200
+    # Everyone who can open the project may view the progress; the links are part of the
+    # logbooks, which contractors do not see.
+    links = await client.get(links_url(project, logbook), headers=people["headers"][username])
+    assert links.status_code == (403 if username == "pedro" else 200)
     assert (await client.get(progress_url(project), headers=people["headers"][username])).status_code == 200
 
 

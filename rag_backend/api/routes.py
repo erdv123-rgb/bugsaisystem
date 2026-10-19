@@ -158,9 +158,11 @@ from rag_backend.services.roles import (
     CONTRACTOR,
     DAILY_LOGBOOK,
     DASHBOARD_ROLES,
+    DOCUMENT_WORKSPACE_ROLES,
     LETTER_SENDER_ROLES,
     LOGBOOK_EDITOR_ROLES,
     LOGBOOK_UPLOADER_ROLES,
+    LOGBOOK_VIEWER_ROLES,
     NOTIFICATION_ROLES,
     PLAN_REVIEWER_ROLES,
     REVISION_UPLOADER_ROLES,
@@ -494,9 +496,16 @@ async def admin_update_user(
     return _admin_summary(updated)
 
 
+# --- Document workspace -----------------------------------------------------------------
+# Each user's own uploaded documents and the questions about them. Contractors only view
+# their projects, so they have no document workspace (refused before any query runs).
+
+require_document_workspace_user = require_roles(*DOCUMENT_WORKSPACE_ROLES)
+
+
 @router.get("/documents", response_model=list[DocumentSummary])
 async def list_documents(
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_document_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> list[DocumentSummary]:
     documents = await DocumentMetadataRepository(db_session).list_documents(current_user.username)
@@ -543,7 +552,7 @@ async def _read_valid_upload(file: UploadFile) -> tuple[str, str, bytes]:
 @router.post("/documents/ingest", response_model=IngestResponse)
 async def ingest_document(
     file: UploadFile = File(...),
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_document_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     parser_service: LlamaParseService = Depends(get_parser_service),
     embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
@@ -575,7 +584,7 @@ async def ingest_document(
 @router.post("/query", response_model=QueryResponseModel)
 async def query_documents(
     payload: QueryRequest,
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_document_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
     vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
@@ -648,7 +657,7 @@ def _dashboard_endpoint(slug: str, role: str):
         vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
     ) -> DashboardResponse:
         documents = None
-        if role != PENDING:
+        if role in DOCUMENT_WORKSPACE_ROLES:
             documents = _document_summaries(
                 await DocumentMetadataRepository(db_session).list_documents(current_user.username)
             )
@@ -699,7 +708,7 @@ async def _delete_document(
 @router.delete("/documents/{file_id}", response_model=DeletedDocumentResponse)
 async def delete_own_document(
     file_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_document_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
     document_storage: DocumentStorage = Depends(get_document_storage),
@@ -1826,10 +1835,12 @@ async def create_project_from_pert_cpm(
 # checks the answer and keeps every value with a confidence, and free-text values with a
 # suggested correction beside them. Nothing is saved unless the reading succeeds. Values below
 # the review threshold must be corrected or confirmed by the site engineer before the logbook
-# can be verified; a verified logbook is never replaced or edited. Everyone who can open the
-# project may view its logbooks. Logbooks are stored as monitoring data only: they are not
+# can be verified; a verified logbook is never replaced or edited. Admins, managers and site
+# engineers who can open the project may view its logbooks (LOGBOOK_VIEWER_ROLES); contractors
+# see only the progress computed from them. Logbooks are stored as monitoring data only: they are not
 # used by the recommendations yet.
 
+require_logbook_viewer = require_roles(*LOGBOOK_VIEWER_ROLES)
 require_logbook_uploader = require_roles(*LOGBOOK_UPLOADER_ROLES)
 require_logbook_editor = require_roles(*LOGBOOK_EDITOR_ROLES)
 LOGBOOK_SCAN_TYPES = ("pdf", "jpg", "jpeg", "png")
@@ -1881,7 +1892,7 @@ def _cl_no(data: dict) -> str | None:
 @router.get("/projects/{project_id}/logbooks", response_model=list[DailyLogbookSummaryResponse])
 async def list_daily_logbooks(
     project_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_logbook_viewer),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> list[DailyLogbookSummaryResponse]:
     project = await _accessible_project(project_id, current_user, db_session)
@@ -1977,7 +1988,7 @@ async def _project_logbook(
 async def get_daily_logbook(
     project_id: uuid.UUID,
     logbook_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_logbook_viewer),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> DailyLogbookResponse:
     return _logbook_response(*await _project_logbook(project_id, logbook_id, current_user, db_session))
@@ -1987,7 +1998,7 @@ async def get_daily_logbook(
 async def get_daily_logbook_file(
     project_id: uuid.UUID,
     logbook_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_logbook_viewer),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> FileResponse:
@@ -2157,7 +2168,7 @@ async def _links_response(logbook: DailyLogbook, db_session: AsyncSession) -> Lo
 async def get_logbook_links(
     project_id: uuid.UUID,
     logbook_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_workspace_user),
+    current_user: CurrentUser = Depends(require_logbook_viewer),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> LogbookLinksResponse:
     """The verified logbook's activity lines and their links (everyone who can open the project)."""
