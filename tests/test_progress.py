@@ -224,6 +224,16 @@ def test_a_late_critical_activity_is_flagged() -> None:
     not_critical = activity_progress(act("B", 0, 10), [pct("B", 0, 10)], 1.0, day(4))
     assert not_critical.late_critical is False
 
+    # Planned 50% on day 4. Done on day 0, so the forecast is on time (delay 0): only the slippage counts.
+    slightly_behind = activity_progress(critical, [pct("A", 0, 45.1)], 1.0, day(4))
+    assert (slightly_behind.slippage, slightly_behind.delay_days, slightly_behind.late_critical) == (-4.9, 0, False)
+    behind_at_threshold = activity_progress(critical, [pct("A", 0, 45)], 1.0, day(4))
+    assert (behind_at_threshold.slippage, behind_at_threshold.delay_days, behind_at_threshold.late_critical) == (-5, 0, True)
+    # Delayed (forecast after the planned finish) is flagged whatever the slippage.
+    # 18% over days 0..1 = 9% a day: 82% left needs 10 more days -> day 11, 2 days after day 9.
+    delayed = activity_progress(critical, [pct("A", 0, 9), pct("A", 1, 9)], 1.0, day(1))
+    assert (delayed.slippage, delayed.delay_days, delayed.late_critical) == (-2, 2, True)
+
 
 # --- Project totals and the S-curve ----------------------------------------------------------------------
 

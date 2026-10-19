@@ -23,6 +23,8 @@ Definitions (the same as the official forms where they exist):
 - Delay days: actual finish (or, when not finished, a forecast finish) - planned_finish, never
   below 0. Forecast: from the current rate (actual % / days from actual start to the last
   progress date); an activity not started after its planned start is assumed to start today.
+- Late critical activity: on the critical path and delayed (delay days > 0), or with an
+  activity slippage of SLIPPAGE_BEHIND or worse; one only slightly behind is not flagged.
 """
 
 import math
@@ -246,7 +248,8 @@ def activity_progress(activity: PlannedActivity, entries: list[ProgressEntry], w
             forecast = as_of + timedelta(days=max(activity.duration_days - 1, 0))
     finish = actual_finish or forecast
     delay = max((finish - activity.planned_finish).days, 0) if finish is not None else 0
-    late_critical = activity.is_critical and (delay > 0 or actual + _EPSILON < planned)
+    # Only a critical activity that is delayed, or at least "behind" (slippage <= -5), is flagged.
+    late_critical = activity.is_critical and (delay > 0 or _round(actual - planned) <= SLIPPAGE_BEHIND)
     return ActivityProgress(
         code=activity.code,
         description=activity.description,
