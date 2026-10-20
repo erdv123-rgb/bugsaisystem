@@ -83,6 +83,7 @@ from rag_backend.api.schemas import (
     UpdateProjectLocationRequest,
 )
 from rag_backend.config.settings import get_settings
+from rag_backend.database.errors import violates_unique
 from rag_backend.database.postgres import get_db_session
 from rag_backend.database.repositories import (
     DailyLogbookRepository,
@@ -639,6 +640,7 @@ async def _admin_overview(
         await asyncio.to_thread(vector_store_service.ping)
         vector_store = "ok"
     except Exception:
+        logger.warning("Admin overview: Qdrant is unavailable", exc_info=True)
         vector_store = "unavailable"
     return AdminOverview(
         users_total=sum(by_role.values()),
@@ -855,15 +857,22 @@ async def create_project(
             longitude=payload.longitude,
             status=payload.status,
         )
-    except IntegrityError:
-        # The request is already validated, so the only constraint left to fail is
-        # the unique project code.
+    except IntegrityError as error:
         await db_session.rollback()
-        raise HTTPException(
-            status_code=409, detail="A project with this project code already exists."
-        ) from None
+        raise _project_create_error(error) from None
 
     return _project_response(project)
+
+
+DUPLICATE_PROJECT_CODE = "A project with this project code already exists."
+
+
+def _project_create_error(error: IntegrityError) -> HTTPException:
+    """409 only for a duplicate project code; any other constraint is logged and is a 500."""
+    if violates_unique(error, "uq_projects_project_code", "projects.project_code"):
+        return HTTPException(status_code=409, detail=DUPLICATE_PROJECT_CODE)
+    logger.error("Project could not be created: %s", error.orig)
+    return HTTPException(status_code=500, detail="The project could not be created.")
 
 
 def _check_location_editor(current_user: CurrentUser, latitude: float | None, longitude: float | None) -> None:
@@ -1004,10 +1013,12 @@ async def add_project_member(
         raise duplicate
     try:
         member = await projects.add_member(project.id, user.id)
-    except IntegrityError:
-        # The same user was added by another request at the same moment.
+    except IntegrityError as error:
         await db_session.rollback()
-        raise duplicate from None
+        if violates_unique(error, "uq_project_members_project_user", "project_members.project_id", "project_members.user_id"):
+            raise duplicate from None  # the same user was added by another request at the same moment
+        logger.error("Member could not be added to project %s: %s", project.id, error.orig)
+        raise HTTPException(status_code=500, detail="The member could not be added.") from None
     return _member_response(member, user)
 
 
@@ -1309,10 +1320,13 @@ async def upload_pert_cpm_revision(
     )
     try:
         revision = await revisions.create(document, revision)
-    except IntegrityError:
-        # Another revision took this number at the same moment: nothing was saved.
+    except IntegrityError as error:
+        # Nothing was saved, so the stored file goes too.
         await asyncio.to_thread(document_storage.delete, storage_key)
-        raise HTTPException(status_code=409, detail="Another revision was uploaded at the same time. Please try again.") from None
+        if violates_unique(error, "uq_pert_cpm_revisions_project_number", "pert_cpm_revisions.project_id", "pert_cpm_revisions.revision_number"):
+            raise HTTPException(status_code=409, detail="Another revision was uploaded at the same time. Please try again.") from None
+        logger.error("Revision could not be saved for project %s: %s", project.id, error.orig)
+        raise HTTPException(status_code=500, detail="The revision could not be uploaded.") from None
     except Exception:
         await asyncio.to_thread(document_storage.delete, storage_key)
         raise
@@ -1366,8 +1380,16 @@ async def review_pert_cpm_revision(
         raise already
     try:
         reviewed = await revisions.record_review(revision, decision=payload.decision, note=payload.note, reviewer=current_user.username)
-    except IntegrityError:
-        raise already from None
+    except IntegrityError as error:
+        # The plan-change alert or a contractor's notice already exists: the revision was
+        # reviewed by another request at the same moment.
+        if violates_unique(error, "uq_manager_alerts_dedupe_key", "manager_alerts.dedupe_key") or violates_unique(
+            error, "uq_contractor_notifications_revision_recipient",
+            "contractor_notifications.revision_id", "contractor_notifications.recipient_id",
+        ):
+            raise already from None
+        logger.error("Review of revision %s could not be saved: %s", revision.id, error.orig)
+        raise HTTPException(status_code=500, detail="The review could not be saved.") from None
     if reviewed is None:
         raise already
     return _revision_response(reviewed, document)
@@ -1794,9 +1816,8 @@ async def create_project_from_pert_cpm(
     _check_location_editor(current_user, details.latitude, details.longitude)
 
     projects = ProjectRepository(db_session)
-    duplicate = HTTPException(status_code=409, detail="A project with this project code already exists.")
     if await projects.get_project_by_code(details.project_code) is not None:
-        raise duplicate
+        raise HTTPException(status_code=409, detail=DUPLICATE_PROJECT_CODE)
 
     filename, file_ext, content = await _read_valid_upload(file)
 
@@ -1823,11 +1844,11 @@ async def create_project_from_pert_cpm(
             status=details.status,
             document=document,
         )
-    except IntegrityError:
-        # Another project took the code meanwhile: nothing was saved, so drop the file too.
+    except IntegrityError as error:
+        # Nothing was saved (for example another project took the code meanwhile), so drop the file too.
         await db_session.rollback()
         await asyncio.to_thread(document_storage.delete, storage_key)
-        raise duplicate from None
+        raise _project_create_error(error) from None
     except Exception:
         await db_session.rollback()
         await asyncio.to_thread(document_storage.delete, storage_key)
@@ -1970,9 +1991,15 @@ async def upload_daily_logbook(
     )
     try:
         logbook = await logbooks.create(document, logbook, replacing=existing)
-    except (IntegrityError, LookupError):
+    except (IntegrityError, LookupError) as error:
         await asyncio.to_thread(document_storage.delete, storage_key)
-        raise HTTPException(status_code=409, detail=f"Another logbook for {day.isoformat()} was saved at the same time. Reload the page and try again.") from None
+        same_day = isinstance(error, LookupError) or violates_unique(
+            error, "uq_daily_logbooks_project_date", "daily_logbooks.project_id", "daily_logbooks.log_date"
+        )
+        if same_day:
+            raise HTTPException(status_code=409, detail=f"Another logbook for {day.isoformat()} was saved at the same time. Reload the page and try again.") from None
+        logger.error("Logbook for project %s on %s could not be saved: %s", project.id, day, error.orig)
+        raise HTTPException(status_code=500, detail="The logbook could not be saved.") from None
     except Exception:
         await asyncio.to_thread(document_storage.delete, storage_key)
         raise
@@ -2247,8 +2274,14 @@ async def save_logbook_line_link(
         link.updated_by = current_user.username
     try:
         await repository.save(link, before=before, changed_by=current_user.username)
-    except IntegrityError:
-        raise HTTPException(status_code=409, detail="This line was linked at the same time by someone else. Reload the page and try again.") from None
+    except IntegrityError as error:
+        if violates_unique(
+            error, "uq_logbook_line_links_line",
+            "logbook_line_links.logbook_id", "logbook_line_links.category", "logbook_line_links.line_index",
+        ):
+            raise HTTPException(status_code=409, detail="This line was linked at the same time by someone else. Reload the page and try again.") from None
+        logger.error("Link of logbook %s could not be saved: %s", logbook.id, error.orig)
+        raise HTTPException(status_code=500, detail="The link could not be saved.") from None
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
     return response

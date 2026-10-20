@@ -284,7 +284,8 @@ class ProjectRepository:
         """Create a project and its baseline document in ONE commit.
 
         Either both exist afterwards or neither does (a duplicate project code raises
-        IntegrityError and nothing is saved).
+        IntegrityError and nothing is saved). The project row is inserted first: the document
+        refers to it, and the models have no relationship() that would order the inserts.
         """
         project = Project(
             id=uuid.uuid4(),
@@ -298,8 +299,14 @@ class ProjectRepository:
             status=status,
         )
         document.project_id = project.id
-        self.session.add_all([project, document])
-        await self.session.commit()
+        try:
+            self.session.add(project)
+            await self.session.flush()  # the project row first, in the same transaction
+            self.session.add(document)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
         await self.session.refresh(project)
         return project
 
