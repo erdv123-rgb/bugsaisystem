@@ -39,6 +39,7 @@ from rag_backend.api.schemas import (
     OrphanedProgressResponse,
     ProjectProgressResponse,
     SaveLineLinkRequest,
+    SaveLineLinksRequest,
     DashboardResponse,
     DeletedDocumentResponse,
     DeletedLogbookResponse,
@@ -2255,6 +2256,90 @@ def _not_verified() -> HTTPException:
     return HTTPException(status_code=409, detail="Only verified logbooks can be linked to the PERT-CPM. Verify the logbook first.")
 
 
+async def _prepare_line_links(
+    logbook: DailyLogbook, payloads: list[SaveLineLinkRequest], current_user: CurrentUser, db_session: AsyncSession, *, name_lines: bool
+) -> list[tuple[LogbookLineLink, dict | None]]:
+    """Check every line link before anything changes, and return the links to save with their
+    previous values (None for a new link). Each accomplishment is checked against the activity's
+    saved entries and those of the lines before it in the same request, without the links being
+    replaced. With name_lines, an error names its line (several lines saved together)."""
+    if logbook.status != "verified":
+        raise _not_verified()
+    lines = {(category, index): text for category, index, text in _logbook_lines(logbook)}
+    repository = LogbookLineLinkRepository(db_session)
+    existing = {(link.category, link.line_index): link for link in await repository.list_for_logbook(logbook.id)}
+    replaced = {existing[key].id for key in ((p.category, p.line_index) for p in payloads) if key in existing}
+    entries: dict[str, list[ProgressEntry]] = {}
+    for link in await repository.list_activity_links(logbook.project_id):
+        if link.id not in replaced:
+            entries.setdefault(link.activity_code or "", []).append(_entry(link))
+    activities = await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
+
+    checked: list[tuple[tuple[str, int], dict]] = []
+    for payload in payloads:
+        key = (payload.category, payload.line_index)
+
+        def refuse(status: int, detail: str) -> HTTPException:
+            return HTTPException(status_code=status, detail=f"{key[0]}, line {key[1] + 1}: {detail}" if name_lines else detail)
+
+        if key not in lines:
+            raise refuse(404, "This activity line is not on the verified logbook.")
+        if any(key == done for done, _ in checked):
+            raise refuse(422, "This line is listed more than once.")
+        values: dict = {"link_type": payload.link_type, "activity_code": None, "quantity": None, "unit": None, "percent": None}
+        if payload.link_type == "not_activity":
+            if payload.activity_code or payload.quantity is not None or payload.percent is not None:
+                raise refuse(422, "A line that is not a PERT-CPM activity has no activity code or accomplishment.")
+        else:
+            code = (payload.activity_code or "").strip()
+            activity = next((a for a in activities if a.code == code), None) or next((a for a in activities if a.code.lower() == code.lower()), None)
+            if activity is None:
+                raise refuse(422, f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
+            planned = _planned(activity)
+            try:
+                check_new_entry(planned, entries.get(activity.code, []), quantity=payload.quantity, percent=payload.percent)
+            except ProgressError as error:
+                raise refuse(422, str(error)) from None
+            values.update(
+                activity_code=activity.code,
+                quantity=payload.quantity if uses_quantity(planned) else None,
+                unit=activity.unit if uses_quantity(planned) else None,
+                percent=None if uses_quantity(planned) else payload.percent,
+            )
+            entries.setdefault(activity.code, []).append(
+                ProgressEntry(activity_code=activity.code, log_date=logbook.log_date, quantity=values["quantity"], percent=values["percent"])
+            )
+        checked.append((key, values))
+
+    # Everything is valid: only now are links created or changed.
+    changes: list[tuple[LogbookLineLink, dict | None]] = []
+    for key, values in checked:
+        link = existing.get(key)
+        if link is None:
+            link = LogbookLineLink(
+                project_id=logbook.project_id, logbook_id=logbook.id, category=key[0], line_index=key[1], line_text=lines[key][:500],
+                log_date=logbook.log_date, entered_by=current_user.username, updated_by=current_user.username, **values,
+            )
+            changes.append((link, None))
+        else:
+            before = link_values(link)
+            for name, value in values.items():
+                setattr(link, name, value)
+            link.updated_by = current_user.username
+            changes.append((link, before))
+    return changes
+
+
+def _concurrent_link_error(error: IntegrityError, logbook: DailyLogbook) -> HTTPException:
+    if violates_unique(
+        error, "uq_logbook_line_links_line",
+        "logbook_line_links.logbook_id", "logbook_line_links.category", "logbook_line_links.line_index",
+    ):
+        return HTTPException(status_code=409, detail="This line was linked at the same time by someone else. Reload the page and try again.")
+    logger.error("Link of logbook %s could not be saved: %s", logbook.id, error.orig)
+    return HTTPException(status_code=500, detail="The link could not be saved.")
+
+
 @router.put("/projects/{project_id}/logbooks/{logbook_id}/links", response_model=LogbookLinksResponse)
 async def save_logbook_line_link(
     project_id: uuid.UUID,
@@ -2265,63 +2350,33 @@ async def save_logbook_line_link(
 ) -> LogbookLinksResponse:
     """Link one line (or correct its link) with that day's accomplishment (member site engineer)."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
-    if logbook.status != "verified":
-        raise _not_verified()
-    line = next(((c, i, t) for c, i, t in _logbook_lines(logbook) if c == payload.category and i == payload.line_index), None)
-    if line is None:
-        raise HTTPException(status_code=404, detail="This activity line is not on the verified logbook.")
-
-    repository = LogbookLineLinkRepository(db_session)
-    existing = next(
-        (link for link in await repository.list_for_logbook(logbook.id) if (link.category, link.line_index) == (line[0], line[1])), None
-    )
-    values: dict = {"link_type": payload.link_type, "activity_code": None, "quantity": None, "unit": None, "percent": None}
-    if payload.link_type == "not_activity":
-        if payload.activity_code or payload.quantity is not None or payload.percent is not None:
-            raise HTTPException(status_code=422, detail="A line that is not a PERT-CPM activity has no activity code or accomplishment.")
-    else:
-        code = (payload.activity_code or "").strip()
-        activities = await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
-        activity = next((a for a in activities if a.code == code), None) or next((a for a in activities if a.code.lower() == code.lower()), None)
-        if activity is None:
-            raise HTTPException(status_code=422, detail=f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
-        planned = _planned(activity)
-        others = [
-            _entry(link) for link in await repository.list_activity_links(logbook.project_id)
-            if link.activity_code == activity.code and (existing is None or link.id != existing.id)
-        ]
-        try:
-            check_new_entry(planned, others, quantity=payload.quantity, percent=payload.percent)
-        except ProgressError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from None
-        values.update(
-            activity_code=activity.code,
-            quantity=payload.quantity if uses_quantity(planned) else None,
-            unit=activity.unit if uses_quantity(planned) else None,
-            percent=None if uses_quantity(planned) else payload.percent,
-        )
-
-    if existing is None:
-        link = LogbookLineLink(
-            project_id=logbook.project_id, logbook_id=logbook.id, category=line[0], line_index=line[1], line_text=line[2][:500],
-            log_date=logbook.log_date, entered_by=current_user.username, updated_by=current_user.username, **values,
-        )
-        before = None
-    else:
-        link, before = existing, link_values(existing)
-        for key, value in values.items():
-            setattr(link, key, value)
-        link.updated_by = current_user.username
+    [(link, before)] = await _prepare_line_links(logbook, [payload], current_user, db_session, name_lines=False)
     try:
-        await repository.save(link, before=before, changed_by=current_user.username)
+        await LogbookLineLinkRepository(db_session).save(link, before=before, changed_by=current_user.username)
     except IntegrityError as error:
-        if violates_unique(
-            error, "uq_logbook_line_links_line",
-            "logbook_line_links.logbook_id", "logbook_line_links.category", "logbook_line_links.line_index",
-        ):
-            raise HTTPException(status_code=409, detail="This line was linked at the same time by someone else. Reload the page and try again.") from None
-        logger.error("Link of logbook %s could not be saved: %s", logbook.id, error.orig)
-        raise HTTPException(status_code=500, detail="The link could not be saved.") from None
+        raise _concurrent_link_error(error, logbook) from None
+    response = await _links_response(logbook, db_session)
+    await update_progress_status(logbook.project_id, db_session)
+    return response
+
+
+@router.put("/projects/{project_id}/logbooks/{logbook_id}/links/batch", response_model=LogbookLinksResponse)
+async def save_logbook_line_links(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    payload: SaveLineLinksRequest,
+    current_user: CurrentUser = Depends(require_progress_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> LogbookLinksResponse:
+    """Save several lines' links with their accomplishment together ("Save all matched lines"):
+    all are checked first and saved in one commit, or none is, and the progress status (with its
+    notices) is updated once."""
+    logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    changes = await _prepare_line_links(logbook, payload.links, current_user, db_session, name_lines=True)
+    try:
+        await LogbookLineLinkRepository(db_session).save_many(changes, changed_by=current_user.username)
+    except IntegrityError as error:
+        raise _concurrent_link_error(error, logbook) from None
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
     return response

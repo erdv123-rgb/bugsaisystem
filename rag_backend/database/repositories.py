@@ -865,6 +865,26 @@ class LogbookLineLinkRepository:
         await self.session.refresh(link)
         return link
 
+    async def save_many(self, changes: list[tuple[LogbookLineLink, dict | None]], *, changed_by: str) -> None:
+        """Create or update several links (each with its previous values, None when new) and
+        their history rows in one commit: all of them are saved, or none."""
+        try:
+            for link, _ in changes:
+                self.session.add(link)
+            await self.session.flush()
+            for link, before in changes:
+                self.session.add(
+                    LogbookLineLinkHistory(
+                        project_id=link.project_id, logbook_id=link.logbook_id, link_id=link.id, category=link.category,
+                        line_index=link.line_index, action="created" if before is None else "updated",
+                        before=before, after=link_values(link), changed_by=changed_by,
+                    )
+                )
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
     async def remove(self, link: LogbookLineLink, *, changed_by: str) -> None:
         """Remove a link (the line becomes "not linked"); the history keeps what it was."""
         try:

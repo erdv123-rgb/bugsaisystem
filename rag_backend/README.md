@@ -545,6 +545,7 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
 |-----------------|-----|---------|
 | `GET /projects/{id}/logbooks/{logbook_id}/links` | admin, manager, member site engineer | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "quantity" \| "percent" }`: link a line or correct its link (409 for a logbook still under review) |
+| `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines saved together ("Save all matched lines"). Every line is checked first (totals include the batch's own lines); all are saved in one commit or none, and the progress status is updated once |
 | `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Remove a link; the line becomes "not linked" |
 | `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, the activity table and the S-curve points (default date: today in Manila) |
 

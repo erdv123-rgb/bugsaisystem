@@ -816,6 +816,14 @@ class SaveLineLinkRequest(BaseModel):
     percent: float | None = None
 
 
+class SaveLineLinksRequest(BaseModel):
+    """Several lines of one verified logbook, saved together (all or none)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    links: list[SaveLineLinkRequest] = Field(min_length=1, max_length=100)
+
+
 class ActivityProgressResponse(BaseModel):
     code: str
     description: str
