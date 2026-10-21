@@ -1,11 +1,15 @@
-// Importing the item table of the PERT-CPM Excel/CSV file into the Schedule setup editor
-// (POST /api/v1/projects/{id}/activities/import). The backend only reads the file; these helpers
-// turn its rows into editor rows and list what the manager should check. Nothing is saved until
-// the manager clicks Save. Type-only imports, so they are unit-tested.
-import type { ActivityRow } from "./project-activities";
+// Importing the schedule from the PERT-CPM Excel/CSV file on Schedule setup. The backend reads
+// the file (POST /api/v1/projects/{id}/activities/import) and returns the schedule exactly as it
+// will be saved; nothing can be edited. Save sends the preview's import_hash (and the chosen file
+// again) to PUT /api/v1/projects/{id}/activities, which reads the same file again. Type-only
+// imports, so they are unit-tested.
+import type { WorkSetting } from "./project-activities";
 
-export type ImportedActivityRow = {
+export type ScheduleBasis = "dependencies" | "dates" | "bar_chart";
+
+export type ImportedActivity = {
   row_number: number;
+  code: string;
   item_no: string | null;
   work_group: string | null;
   description: string;
@@ -14,31 +18,50 @@ export type ImportedActivityRow = {
   unit_cost: number | null;
   amount: number | null;
   weight_percent: number | null;
-  duration_days: number | null;
+  duration_days: number;
   predecessors: string[];
-  notes: string[];
+  work_setting: WorkSetting | null;
+  planned_start: string;
+  planned_finish: string;
+  total_float: number | null;
+  is_critical: boolean;
+  warnings: string[];
 };
 
 export type ScheduleImport = {
   source: "baseline" | "upload";
   filename: string;
+  import_hash: string;
   sheet: string | null;
   header_row: number;
-  columns: string[];
-  has_predecessors: boolean;
-  rows: ImportedActivityRow[];
+  basis: ScheduleBasis;
+  activities: ImportedActivity[];
+  renamed_codes: string[];
+  ambiguous_predecessors: string[];
+  critical_path: string[] | null;
+  planned_start: string;
+  planned_finish: string;
+  project_end_date: string;
+  days_beyond_end: number;
   skipped: { row_number: number; reason: string; text: string }[];
   warnings: string[];
 };
 
-/** What the editor keeps from an import besides the rows: the file's wt% and notes per row key. */
-export type ImportInfo = Omit<ScheduleImport, "rows"> & { weights: Record<string, number | null>; notes: Record<string, string[]> };
-
 export const IMPORTABLE_EXTENSIONS = [".xlsx", ".csv"];
 export const IMPORT_ACCEPT = IMPORTABLE_EXTENSIONS.join(",");
 
+export const BASIS_LABELS: Record<ScheduleBasis, string> = {
+  dependencies: "Planned dates calculated with CPM from the file's Predecessor column and No. of Days, from the project start date.",
+  dates: "Planned dates from the file's Start and Finish columns. The file has no dependencies, so float and the critical path are not available.",
+  bar_chart: "Planned dates from the file's bar chart (the filled cells under each period). The file has no dependencies, so float and the critical path are not available.",
+};
+
 export function scheduleImportUrl(projectId: string): string {
   return `/api/projects/${encodeURIComponent(projectId)}/activities/import`;
+}
+
+export function scheduleSaveUrl(projectId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/activities`;
 }
 
 /** Whether a file can be imported, from its name (the backend checks again). */
@@ -47,141 +70,72 @@ export function isImportable(filename: string): boolean {
   return IMPORTABLE_EXTENSIONS.some((extension) => name.endsWith(extension));
 }
 
+/** The preview request: the chosen file, or nothing for the stored baseline. */
+export function importBody(file: File | null): FormData {
+  const body = new FormData();
+  if (file) body.append("file", file, file.name);
+  return body;
+}
+
+/** The save request: the previewed file's hash, and the same chosen file again (none for the baseline). */
+export function saveBody(preview: Pick<ScheduleImport, "import_hash" | "source">, file: File | null): FormData {
+  const body = new FormData();
+  body.append("import_hash", preview.import_hash);
+  if (preview.source === "upload" && file) body.append("file", file, file.name);
+  return body;
+}
+
 const isNumberOrNull = (value: unknown) => value === null || (typeof value === "number" && Number.isFinite(value));
 const isStringOrNull = (value: unknown) => value === null || typeof value === "string";
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+const BASES: ScheduleBasis[] = ["dependencies", "dates", "bar_chart"];
+
+function isActivity(row: unknown): row is ImportedActivity {
+  const item = row as Partial<ImportedActivity> | null;
+  return (
+    !!item && typeof item.code === "string" && typeof item.description === "string" && typeof item.row_number === "number"
+    && typeof item.duration_days === "number" && typeof item.planned_start === "string" && typeof item.planned_finish === "string"
+    && typeof item.is_critical === "boolean" && Array.isArray(item.predecessors) && Array.isArray(item.warnings)
+    && [item.item_no, item.work_group, item.unit].every(isStringOrNull)
+    && [item.quantity, item.unit_cost, item.amount, item.weight_percent, item.total_float].every(isNumberOrNull)
+  );
+}
 
 /** The backend's preview, or null when the answer is not what was expected. */
 export function parseScheduleImport(raw: unknown): ScheduleImport | null {
   const body = raw as Partial<ScheduleImport> | null;
-  if (!body || typeof body.filename !== "string" || !Array.isArray(body.rows) || typeof body.header_row !== "number") return null;
-  const rows = body.rows.filter(
-    (row): row is ImportedActivityRow =>
-      !!row && typeof row.description === "string" && typeof row.row_number === "number" && isStringOrNull(row.item_no) && isStringOrNull(row.work_group)
-      && isStringOrNull(row.unit) && Array.isArray(row.predecessors) && Array.isArray(row.notes)
-      && [row.quantity, row.unit_cost, row.amount, row.weight_percent, row.duration_days].every(isNumberOrNull),
-  );
-  if (rows.length !== body.rows.length) return null;
+  if (
+    !body || typeof body.filename !== "string" || typeof body.import_hash !== "string" || !Array.isArray(body.activities)
+    || !BASES.includes(body.basis as ScheduleBasis) || typeof body.planned_start !== "string" || typeof body.planned_finish !== "string"
+  ) return null;
+  if (!body.activities.every(isActivity)) return null;
   return {
     source: body.source === "upload" ? "upload" : "baseline",
     filename: body.filename,
+    import_hash: body.import_hash,
     sheet: typeof body.sheet === "string" ? body.sheet : null,
-    header_row: body.header_row,
-    columns: Array.isArray(body.columns) ? body.columns.filter((column) => typeof column === "string") : [],
-    has_predecessors: body.has_predecessors === true,
-    rows,
+    header_row: typeof body.header_row === "number" ? body.header_row : 0,
+    basis: body.basis as ScheduleBasis,
+    activities: body.activities,
+    renamed_codes: strings(body.renamed_codes),
+    ambiguous_predecessors: strings(body.ambiguous_predecessors),
+    critical_path: Array.isArray(body.critical_path) ? strings(body.critical_path) : null,
+    planned_start: body.planned_start,
+    planned_finish: body.planned_finish,
+    project_end_date: typeof body.project_end_date === "string" ? body.project_end_date : body.planned_finish,
+    days_beyond_end: typeof body.days_beyond_end === "number" ? body.days_beyond_end : 0,
     skipped: Array.isArray(body.skipped) ? body.skipped.filter((item) => typeof item?.row_number === "number" && typeof item.reason === "string") : [],
-    warnings: Array.isArray(body.warnings) ? body.warnings.filter((item) => typeof item === "string") : [],
+    warnings: strings(body.warnings),
   };
 }
 
-/** An activity code from an item number: "1.1" stays, "(a)" -> "a", "Item 3" -> "Item3"; "" when nothing usable. */
-export function codeFromItemNo(itemNo: string | null): string {
-  return (itemNo ?? "").replace(/[^A-Za-z0-9._-]/g, "").replace(/^[^A-Za-z0-9]+/, "").slice(0, 20);
+/** Rows of the preview that have something to check. */
+export function flaggedCount(preview: Pick<ScheduleImport, "activities">): number {
+  return preview.activities.filter((activity) => activity.warnings.length > 0).length;
 }
 
-/** A, B, ... Z, AA, AB, ... for rows without an item number. */
-export function letterCode(index: number): string {
-  let code = "";
-  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) code = String.fromCharCode(65 + ((n - 1) % 26)) + code;
-  return code;
-}
-
-const numberText = (value: number | null) => (value === null ? "" : String(Math.round(value * 1e6) / 1e6));
-
-/** Editor rows for the imported table, plus the file's wt% and notes per row key. Codes come from
- *  the item numbers (A, B, C... when missing); predecessors given as item numbers become codes. */
-export function rowsFromImport(imported: ScheduleImport, keyPrefix: string): { rows: ActivityRow[]; info: ImportInfo } {
-  const codes = imported.rows.map((row) => codeFromItemNo(row.item_no));
-  const used = new Set(codes.filter(Boolean));
-  let next = 0;
-  for (const [index, code] of codes.entries()) {
-    if (code) continue;
-    while (used.has(letterCode(next))) next += 1;
-    codes[index] = letterCode(next);
-    used.add(codes[index]);
-  }
-  const codeByItem = new Map<string, string>();
-  imported.rows.forEach((row, index) => {
-    if (row.item_no && !codeByItem.has(row.item_no)) codeByItem.set(row.item_no, codes[index]);
-  });
-
-  const weights: Record<string, number | null> = {};
-  const notes: Record<string, string[]> = {};
-  const rows = imported.rows.map((row, index) => {
-    const key = `${keyPrefix}-${index}`;
-    weights[key] = row.weight_percent;
-    notes[key] = row.notes;
-    const predecessors = row.predecessors.map((item) => codeByItem.get(item) ?? (codeFromItemNo(item) || item));
-    return {
-      key,
-      code: codes[index],
-      item_no: row.item_no ?? "",
-      work_group: row.work_group ?? "",
-      description: row.description,
-      duration_days: numberText(row.duration_days),
-      predecessors: [...new Set(predecessors)].join(", "),
-      unit: row.unit ?? "",
-      quantity: numberText(row.quantity),
-      unit_cost: numberText(row.unit_cost),
-      amount: numberText(row.amount),
-      work_setting: "",
-    };
-  });
-  const { source, filename, sheet, header_row, columns, has_predecessors, skipped, warnings } = imported;
-  return { rows, info: { source, filename, sheet, header_row, columns, has_predecessors, skipped, warnings, weights, notes } };
-}
-
-const toNumber = (value: string): number | null => {
-  const text = value.trim().replace(/,/g, "");
-  if (!text) return null;
-  const number = Number(text);
-  return Number.isFinite(number) ? number : null;
-};
-const money = (value: number) => value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-/** wt% must add up to 100% within this many percentage points. */
-export const WEIGHT_TOLERANCE = 0.5;
-
-/** What the manager should check before saving, per row key and for the whole table. Recomputed
- *  as the rows are edited (the file's wt% stays as imported). */
-export function importWarnings(rows: ActivityRow[], info: ImportInfo): { byKey: Record<string, string[]>; summary: string[] } {
-  const byKey: Record<string, string[]> = {};
-  const add = (key: string, message: string) => (byKey[key] ??= []).push(message);
-  const counts = new Map<string, number>();
-  for (const row of rows) if (row.code.trim()) counts.set(row.code.trim(), (counts.get(row.code.trim()) ?? 0) + 1);
-
-  for (const row of rows) {
-    for (const note of info.notes[row.key] ?? []) add(row.key, note);
-    const days = row.duration_days.trim();
-    if (!days) add(row.key, "No. of days is missing.");
-    else if (!/^\d+$/.test(days)) add(row.key, "No. of days must be whole days.");
-    const quantity = toNumber(row.quantity);
-    const unitCost = toNumber(row.unit_cost);
-    const amount = toNumber(row.amount);
-    if (quantity !== null && unitCost !== null && amount !== null) {
-      const computed = Math.round(quantity * unitCost * 100) / 100;
-      if (Math.abs(amount - computed) > 0.01) {
-        add(row.key, `Amount ${money(amount)} is not quantity × unit cost (${money(computed)}). Correct one of them, or clear the unit cost to keep the amount as a lump sum.`);
-      }
-    }
-    if ((counts.get(row.code.trim()) ?? 0) > 1) add(row.key, `Code ${row.code.trim()} is used by more than one row.`);
-  }
-
-  const summary: string[] = [];
-  const present = rows.filter((row) => row.key in info.weights);
-  const weights = present.map((row) => info.weights[row.key]).filter((weight): weight is number => weight !== null);
-  if (weights.length > 0) {
-    const total = Math.round(weights.reduce((sum, weight) => sum + weight, 0) * 100) / 100;
-    const missing = present.length - weights.length;
-    if (Math.abs(total - 100) > WEIGHT_TOLERANCE) summary.push(`The wt% of the imported rows adds up to ${total}%, not 100%.`);
-    if (missing > 0) summary.push(`${missing} imported ${missing === 1 ? "row has" : "rows have"} no wt%.`);
-  }
-  const flagged = Object.keys(byKey).length;
-  if (flagged > 0) summary.push(`${flagged} ${flagged === 1 ? "row needs" : "rows need"} checking (see the Check column).`);
-  return { byKey, summary };
-}
-
-/** Rows that already hold something (the import replaces them after the manager confirms). */
-export function filledRowCount(rows: ActivityRow[]): number {
-  return rows.filter((row) => row.code.trim() || row.description.trim() || row.predecessors.trim()).length;
+/** "Replace the 12 saved activities…" before a save over an existing schedule; null for a first save. */
+export function replaceQuestion(savedCount: number, importedCount: number): string | null {
+  if (savedCount === 0) return null;
+  return `Replace the ${savedCount} saved ${savedCount === 1 ? "activity" : "activities"} with the ${importedCount} imported ${importedCount === 1 ? "activity" : "activities"}? The whole schedule is replaced; progress already recorded stays linked to the activity codes.`;
 }

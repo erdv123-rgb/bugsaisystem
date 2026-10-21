@@ -1,5 +1,5 @@
-/* PERT-CPM activities: the card on the project page and the contractor's editor
-   on Schedule setup (/dashboard/projects/[projectId]/schedule). Wide tables scroll inside their card. */
+/* PERT-CPM activities: the card on the project page and the read-only import on Schedule setup
+   (/dashboard/projects/[projectId]/schedule). Wide tables scroll inside their card. */
 
 .pa-source { background: #eef1ea; border-radius: 8px; color: var(--ink); font-size: .85rem; line-height: 1.45; margin: 12px 0 0; padding: 8px 12px; }
 .pa-warning { background: #fbefe6; border: 1px solid #e3b48f; border-radius: 8px; color: #7a3412; font-size: .88rem; line-height: 1.45; margin: 12px 0 0; padding: 8px 12px; }
@@ -17,28 +17,18 @@
 .pa-critical th:first-child, .pa-critical td:first-child { box-shadow: inset 3px 0 0 #a23b1d; }
 .pa-muted { color: var(--muted); display: block; font-size: .74rem; margin-top: 2px; }
 
-/* Editor. */
-.pa-edit-table { min-width: 1280px; }
-.pa-edit-table td { padding: 5px 4px; }
-.pa-edit-table input, .pa-edit-table select { border: 1px solid var(--line); border-radius: 6px; font-family: ui-sans-serif, system-ui, sans-serif; font-size: .82rem; padding: 6px 7px; width: 100%; }
-.pa-edit-table .pa-narrow { min-width: 70px; }
-.pa-edit-table .pa-wide { min-width: 240px; }
-.pa-planned { color: var(--muted); font-size: .76rem; white-space: nowrap; }
-.pa-add { margin-top: 10px; width: auto; }
-
-/* Import from the PERT-CPM Excel/CSV file: a preview under review until Save. */
+/* Import from the PERT-CPM Excel/CSV file: a read-only preview until Save schedule. */
 .pa-import { border: 1px solid var(--line); border-radius: 8px; margin-top: 14px; padding: 10px 12px; }
 .pa-import h3 { font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; margin: 0; }
 .pa-import-actions { align-items: end; display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; }
 .pa-import-actions label { display: grid; font-size: .8rem; gap: 4px; }
 .pa-import-actions button { width: auto; }
-.pa-imported { background: #eef1ea; border-radius: 8px; display: grid; font-size: .85rem; gap: 6px; line-height: 1.45; margin-top: 12px; padding: 10px 12px; }
+.pa-preview { margin-top: 14px; }
+.pa-imported { background: #eef1ea; border-radius: 8px; display: grid; font-size: .85rem; gap: 6px; line-height: 1.45; padding: 10px 12px; }
 .pa-imported p { margin: 0; }
+.pa-imported ul { margin: 2px 0 0; padding-left: 18px; }
 .pa-imported .pa-warning { margin: 0; }
-.pa-imported button { justify-self: start; width: auto; }
 .pa-check { color: #7a3412; font-size: .76rem; min-width: 200px; }
 .pa-check ul { margin: 0; padding-left: 16px; }
-.pa-review { border-top: 1px solid var(--line); display: grid; gap: 10px; margin-top: 18px; padding-top: 14px; }
-.pa-review h2 { font-size: .95rem; }
-.pa-problem { color: #a23b1d; font-size: .88rem; margin: 0; }
-.pa-cancel { align-items: center; display: inline-flex; text-decoration: none; width: auto; }
+.pa-preview .pd-location-actions { margin-top: 14px; }
+.pa-preview .pd-location-actions button { width: auto; }

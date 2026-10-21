@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatAmount, scheduleSetupUrl, WORK_SETTING_LABELS } from "@/lib/project-activities";
+import { CRITICAL_PATH_NOT_AVAILABLE, floatLabel, formatAmount, SCHEDULE_SOURCE_LABELS, scheduleSetupUrl, WORK_SETTING_LABELS } from "@/lib/project-activities";
 import type { ProjectActivities as Activities } from "@/lib/project-activities";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-activities.css";
@@ -12,11 +12,11 @@ type Props = {
   canEdit: boolean;
 };
 
-// The project's PERT-CPM activities as entered by a manager from the contractor's PERT-CPM (typed
-// in, or imported from its Excel/CSV item table and reviewed before saving). The
-// planned dates are computed by the backend (CPM) from the project start date. Everyone else
-// (contractors too) views them read-only. This card never edits: managers set up and edit the
-// schedule on its own page (Schedule setup).
+// The project's PERT-CPM activities, imported by a manager from the item table of the
+// contractor's PERT-CPM Excel/CSV file. The planned dates come from the file (CPM from its
+// predecessors, its Start/Finish columns or its bar chart); without dependencies, float and the
+// critical path are not available. Everyone (contractors too) views them read-only; managers
+// import the schedule on its own page (Schedule setup).
 export default function ProjectActivities({ projectId, data, canEdit }: Props) {
   const editUrl = scheduleSetupUrl(projectId);
   if ("error" in data) {
@@ -33,34 +33,34 @@ export default function ProjectActivities({ projectId, data, canEdit }: Props) {
       <div className="pd-card-head">
         <h2>PERT-CPM activities</h2>
         {canEdit && data.has_pert_cpm_file && (
-          <Link className="pa-button-link" href={editUrl}>{activities.length ? "Edit schedule" : "Set up schedule"}</Link>
+          <Link className="pa-button-link" href={editUrl}>{activities.length ? "Re-import schedule" : "Set up schedule"}</Link>
         )}
       </div>
 
       {activities.length === 0 || !summary ? (
         <p className="pd-card-empty">
-          No activities have been entered yet.{" "}
+          No schedule has been imported yet.{" "}
           {!data.has_pert_cpm_file
-            ? "The original PERT-CPM file must be uploaded before its activities can be entered."
+            ? "The original PERT-CPM file must be uploaded before its schedule can be imported."
             : canEdit
-              ? "Use “Set up schedule” to enter the activities of the contractor's PERT-CPM."
-              : "The manager enters them from the contractor's PERT-CPM."}
+              ? "Use “Set up schedule” to import the schedule from the contractor's PERT-CPM Excel or CSV file."
+              : "The manager imports it from the contractor's PERT-CPM file."}
         </p>
       ) : (
         <>
           <p className="pa-source">
-            Entered by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(manilaDate(data.saved_at))}` : ""} from the contractor&apos;s PERT-CPM (typed in, or imported from its Excel/CSV item table and reviewed before saving). The uploaded file is not changed. Planned dates are calculated from the project start date (CPM).
+            Saved by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(manilaDate(data.saved_at))}` : ""}. {data.source ? SCHEDULE_SOURCE_LABELS[data.source] : ""} The uploaded file is not changed.
           </p>
           {summary.exceeds_end_date && summary.planned_finish && (
             <p className="pa-warning" role="alert">
-              The CPM schedule finishes on {formatProjectDate(summary.planned_finish)}, {summary.days_beyond_end} days after the project end date ({formatProjectDate(summary.project_end_date)}).
+              The schedule finishes on {formatProjectDate(summary.planned_finish)}, {summary.days_beyond_end} days after the project end date ({formatProjectDate(summary.project_end_date)}).
             </p>
           )}
           <dl className="pa-summary">
             <div><dt>Activities</dt><dd>{summary.activity_count}</dd></div>
-            <div><dt>CPM duration</dt><dd>{summary.project_duration_days} days</dd></div>
+            <div><dt>Duration</dt><dd>{summary.project_duration_days} days</dd></div>
             <div><dt>Planned finish</dt><dd>{summary.planned_finish ? formatProjectDate(summary.planned_finish) : "—"}</dd></div>
-            <div><dt>Critical path</dt><dd>{summary.critical_path.join(" → ") || "—"}</dd></div>
+            <div><dt>Critical path</dt><dd>{summary.critical_path === null ? CRITICAL_PATH_NOT_AVAILABLE : summary.critical_path.join(" → ") || "—"}</dd></div>
             <div><dt>Planned cost</dt><dd>{summary.total_amount !== null ? `${formatAmount(summary.total_amount)} (${summary.activities_with_cost} of ${summary.activity_count} activities)` : "Not entered"}</dd></div>
           </dl>
           <div className="pa-table-wrap">
@@ -90,7 +90,7 @@ export default function ProjectActivities({ projectId, data, canEdit }: Props) {
                     <td>{activity.predecessors.join(", ") || "—"}</td>
                     <td>{formatProjectDate(activity.planned_start)}</td>
                     <td>{formatProjectDate(activity.planned_finish)}</td>
-                    <td>{activity.is_critical ? "Critical" : `${activity.total_float} days`}</td>
+                    <td>{floatLabel(activity)}</td>
                     <td>{activity.work_setting ? WORK_SETTING_LABELS[activity.work_setting] : "—"}</td>
                     <td>{activity.amount !== null ? formatAmount(activity.amount) : "—"}</td>
                   </tr>

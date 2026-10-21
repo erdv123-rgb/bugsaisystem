@@ -1,11 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import ActivityEditor from "@/components/ActivityEditor";
 import DashboardShell from "@/components/DashboardShell";
+import ScheduleImport from "@/components/ScheduleImport";
 import { getSignedInUser } from "@/lib/dashboard";
 import { isUuid } from "@/lib/ids";
-import { canEditActivities, rowsFromSaved } from "@/lib/project-activities";
+import { canEditActivities } from "@/lib/project-activities";
 import { pertCpmFileUrl } from "@/lib/project-detail";
 import { loadProjectActivities, loadProjectDetail } from "@/lib/projects";
 import "@/styles/dashboards/project-detail.css";
@@ -13,10 +13,11 @@ import "@/styles/dashboards/project-detail.css";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Schedule setup" };
 
-// Schedule setup: a manager enters or edits the project's PERT-CPM activities from the
-// contractor's verified schedule. The project page itself only shows them. Only managers are
-// offered this page; the backend also requires the original PERT-CPM file to be uploaded, and
-// it validates and schedules every save.
+// Schedule setup: a manager imports the project's schedule from the item table of the
+// contractor's PERT-CPM Excel/CSV file, checks the read-only preview and saves it. Nothing is
+// typed in or edited. The project page itself only shows the schedule. Only managers are offered
+// this page; the backend also requires the original PERT-CPM file to be uploaded and reads the
+// file again on every save.
 export default async function ScheduleSetupPage({ params }: { params: Promise<{ projectId: string }> }) {
   const user = await getSignedInUser();
   if (!user) redirect("/");
@@ -37,20 +38,18 @@ export default async function ScheduleSetupPage({ params }: { params: Promise<{ 
       <div className="pd">
         <section className="pd-card" aria-label="Schedule setup">
           <div className="pd-card-head">
-            <h2>{saved.activities.length ? "Edit schedule" : "Set up schedule"}</h2>
+            <h2>{saved.activities.length ? "Re-import schedule" : "Set up schedule"}</h2>
             <Link href={`/dashboard/projects/${project.id}`}>Back to the project</Link>
           </div>
           {project.pert_cpm ? (
-            <ActivityEditor
+            <ScheduleImport
               projectId={project.id}
-              projectStart={project.start_date}
-              projectEnd={project.end_date}
-              initialRows={rowsFromSaved(saved.activities)}
-              originalFileUrl={pertCpmFileUrl(project.id)}
               baselineFilename={project.pert_cpm.filename}
+              originalFileUrl={pertCpmFileUrl(project.id)}
+              savedCount={saved.activities.length}
             />
           ) : (
-            <p className="pd-card-empty">Upload the original PERT-CPM file for this project before setting up its schedule.</p>
+            <p className="pd-card-empty">Upload the original PERT-CPM file for this project before importing its schedule.</p>
           )}
         </section>
       </div>
