@@ -72,6 +72,12 @@
 .pg-link-form select, .pg-link-form input { border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; padding: 6px 8px; width: 100%; }
 .pg-suggest { align-items: center; display: flex; flex: 1 1 100%; flex-wrap: wrap; font-size: .78rem; gap: 6px; }
 .pg-link-actions { display: flex; gap: 8px; }
+/* Automatic matching: a pre-selected (not yet saved) activity, and saving every complete line. */
+.pg-line-state .pg-auto { color: #2f5d46; font-weight: 600; }
+.pg-save-all { align-items: center; display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; }
+.pg-save-all button { width: auto; }
+.pg-save-all small { color: var(--muted); font-size: .76rem; }
+.pg-save-all p { flex: 1 1 100%; margin: 0; }
 
 @media (max-width: 700px) {
   .pg-figures { grid-template-columns: 1fr; }

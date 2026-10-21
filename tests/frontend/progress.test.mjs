@@ -257,7 +257,10 @@ describe("pages, routes and roles", () => {
     const panel = source("src/components/LogbookActivityLinks.tsx");
     assert.match(panel, /onClick=\{\(\) => setDraft\(line, \{ choice: item\.code \}\)\}/);
     assert.doesNotMatch(panel, /useEffect/);
-    assert.equal((panel.match(/method: "PUT"/g) ?? []).length, 1); // only in save()
+    // Only the Save link and Save all buttons send links.
+    assert.equal((panel.match(/method: "PUT"/g) ?? []).length, 2);
+    assert.match(panel, /onClick=\{\(\) => save\(line\)\}/);
+    assert.match(panel, /onClick=\{saveAll\}/);
   });
 
   it("draws the S-curve with a legend, end labels, a crosshair and keyboard reading", () => {

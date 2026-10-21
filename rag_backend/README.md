@@ -494,9 +494,14 @@ the LlamaParse transcription of logbooks read before migration `0009`; it is emp
 
 The project's Site Engineer links each construction activity line of a **verified** Daily
 Logbook to an activity code of the contractor's PERT-CPM (`project_activities`) and records
-that day's accomplishment. The system only **suggests** a match (an activity code written in
-the line, or matching description words with glossary abbreviations written out); every link
-is chosen and saved by the Site Engineer. A line can also be marked "not a PERT-CPM activity"
+that day's accomplishment. A confident match is **pre-selected** and marked "auto-matched":
+exactly one activity code written in the line, or a description match with at least 75% of the
+activity's words (and at least 2) in the line, glossary abbreviations written out, at least 0.2
+ahead of the next activity. Weaker matches are only suggested; no match stays "not linked".
+Nothing is saved by matching: the logbook form has no quantity, so a link is saved only when
+the Site Engineer enters that day's accomplishment and saves the line, or uses **Save all
+matched lines** (every line with an activity and an accomplishment, in one request: all or
+none, progress status updated once). A line can also be marked "not a PERT-CPM activity"
 (for example housekeeping); lines not linked yet stay listed as "not linked". The verified
 logbook itself is never changed. Links reference the activity **code**, because the
 manager's save replaces the activity rows; progress for a code that is later removed from
@@ -605,9 +610,11 @@ every number in a recommendation must appear in a cited fact.
   `python -m pytest tests/test_progress_api.py` (linking, permissions, logbooks under review
   refused, corrections and removals with history, totals, orphaned codes, AI facts),
   `python -m pytest tests/test_progress_notifications.py` (status changes, recipients, the
-  link and PERT-CPM triggers, letters beside notices), and
-  `npm test` (`tests/frontend/progress.test.mjs`: suggestions, input checks, S-curve points,
-  labels).
+  link and PERT-CPM triggers, letters beside notices),
+  `python -m pytest tests/test_logbook_links_batch.py` (Save all: all or none, batch totals,
+  one notice), and `npm test` (`tests/frontend/progress.test.mjs`: suggestions, input checks,
+  S-curve points, labels; `tests/frontend/auto-match.test.mjs`: auto-match thresholds,
+  pre-selection, which lines Save all sends).
 - **By hand:** as the manager, upload the PERT-CPM and enter its activities; as the Site
   Engineer, verify a daily logbook, then use **Link to PERT-CPM** on it for each activity line.
   The project page's **Progress** card then shows planned vs. actual, the S-curve and the

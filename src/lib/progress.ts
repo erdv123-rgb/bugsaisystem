@@ -93,6 +93,10 @@ export function logbookLinksUrl(projectId: string, logbookId: string): string {
 export function logbookLinkUrl(projectId: string, logbookId: string, linkId: string): string {
   return `${logbookLinksUrl(projectId, logbookId)}/${encodeURIComponent(linkId)}`;
 }
+/** Several lines saved together (all or none). */
+export function logbookLinksBatchUrl(projectId: string, logbookId: string): string {
+  return `${logbookLinksUrl(projectId, logbookId)}/batch`;
+}
 
 // --- Reading the backend's answers ----------------------------------------------------------------
 
@@ -201,7 +205,8 @@ export function progressSummary(progress: ProjectProgress | { error: string }): 
 
 // --- Match suggestions (never applied automatically) ----------------------------------------------
 
-export type MatchSuggestion = { code: string; reason: string; score: number };
+/** `words`: how many of the description's words are in the line (absent for a code match). */
+export type MatchSuggestion = { code: string; reason: string; score: number; words?: number };
 
 /** At least this share of the activity description's words must appear in the line. */
 export const MIN_WORD_SCORE = 0.34;
@@ -237,9 +242,75 @@ export function suggestMatches(text: string, activities: Pick<LinkableActivity, 
     if (words.length === 0) continue;
     const shared = words.filter((word) => lineWords.has(word));
     const score = shared.length / words.length;
-    if (score >= MIN_WORD_SCORE) suggestions.push({ code: activity.code, reason: `${shared.length} matching ${shared.length === 1 ? "word" : "words"}`, score });
+    if (score >= MIN_WORD_SCORE) suggestions.push({ code: activity.code, reason: `${shared.length} matching ${shared.length === 1 ? "word" : "words"}`, score, words: shared.length });
   }
   return suggestions.sort((a, b) => b.score - a.score || a.code.localeCompare(b.code)).slice(0, 3);
+}
+
+// --- Automatic matching (pre-selected only; the site engineer saves every link) ---------------------
+
+/** A description match is confident with at least this share of the description's words in the line, */
+export const AUTO_WORD_SCORE = 0.75;
+/** ...at least this many of them, */
+export const AUTO_MIN_WORDS = 2;
+/** ...and this far ahead of the next activity. Weaker matches stay suggestions. */
+export const AUTO_MARGIN = 0.2;
+
+export type AutoMatch = { code: string; reason: string };
+
+/** The activity to pre-select for a line, or null. Confident when exactly one activity code is
+ *  in the line, or when one description clearly matches (see the thresholds above). */
+export function autoMatch(text: string, activities: Pick<LinkableActivity, "code" | "description">[], glossary: [string, string][] = []): AutoMatch | null {
+  const suggestions = suggestMatches(text, activities, glossary);
+  const byCode = suggestions.filter((item) => item.words === undefined);
+  if (byCode.length === 1) return { code: byCode[0].code, reason: "activity code in the line" };
+  if (byCode.length > 1) return null; // several codes: the engineer chooses
+  const [best, next] = suggestions;
+  if (!best || best.score < AUTO_WORD_SCORE || (best.words ?? 0) < AUTO_MIN_WORDS) return null;
+  if (best.score - (next?.score ?? 0) < AUTO_MARGIN - 1e-9) return null;
+  return { code: best.code, reason: `${best.words} of the activity's words in the line` };
+}
+
+/** What a line's form holds: the chosen activity (or NOT_ACTIVITY), the day's accomplishment as
+ *  typed, and whether the activity was pre-selected automatically and not changed since. */
+export type LineDraft = { choice: string; value: string; auto: boolean };
+export const NOT_ACTIVITY = "__not_activity";
+
+/** The form of a line: its saved link, else the confident automatic match (pre-selected, with no
+ *  accomplishment yet), else empty ("Not linked"). Nothing is saved by pre-selecting. */
+export function initialDraft(line: LogbookLine, activities: Pick<LinkableActivity, "code" | "description">[], glossary: [string, string][] = []): LineDraft {
+  const link = line.link;
+  if (link?.link_type === "not_activity") return { choice: NOT_ACTIVITY, value: "", auto: false };
+  if (link) return { choice: link.activity_code ?? "", value: String(link.quantity ?? link.percent ?? ""), auto: false };
+  const match = autoMatch(line.text, activities, glossary);
+  return match ? { choice: match.code, value: "", auto: true } : { choice: "", value: "", auto: false };
+}
+
+export const lineKey = (line: Pick<LogbookLine, "category" | "line_index">) => `${line.category}#${line.line_index}`;
+
+/** "Save all matched lines": every line with an activity and a valid accomplishment that differs
+ *  from what is saved. Lines with an activity but no (or no valid) accomplishment are left out and
+ *  listed with the reason; the backend checks the whole batch again (totals across its lines). */
+export function batchLinks(lines: LogbookLine[], drafts: Record<string, LineDraft>, activities: LinkableActivity[]) {
+  const byCode = new Map(activities.map((activity) => [activity.code, activity]));
+  const links: ReturnType<typeof buildLinkBody>[] = [];
+  const incomplete: { key: string; reason: string }[] = [];
+  for (const line of lines) {
+    const key = lineKey(line);
+    const draft = drafts[key];
+    const activity = draft ? byCode.get(draft.choice) : undefined;
+    if (!draft || !activity) continue;
+    const issue = checkAccomplishment(activity, draft.value, line.link);
+    if (issue) {
+      incomplete.push({ key, reason: issue });
+      continue;
+    }
+    const value = Number(draft.value.trim());
+    const saved = line.link;
+    if (saved?.link_type === "activity" && saved.activity_code === activity.code && (saved.quantity ?? saved.percent) === value) continue;
+    links.push(buildLinkBody(line, { kind: "activity", activity, value }));
+  }
+  return { links, incomplete };
 }
 
 // --- Accomplishment input (checked again by the backend) -------------------------------------------
