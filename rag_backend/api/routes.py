@@ -79,6 +79,7 @@ from rag_backend.api.schemas import (
     RemovedProjectMemberResponse,
     ReplaceProjectActivitiesRequest,
     ReviewRevisionRequest,
+    ScheduleImportResponse,
     SendLetterRequest,
     UpdateProjectLocationRequest,
 )
@@ -211,6 +212,7 @@ from rag_backend.services.progress import (
     uses_quantity,
 )
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
+from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ScheduleImportError, import_schedule_table
 from rag_backend.services.project_context import build_project_context
 from rag_backend.services.recommendation_service import RecommendationEngine, RecommendationUnavailableError
 from rag_backend.services.weather_advisory import MISSING_PROJECT_DATA, weather_advisories
@@ -1618,10 +1620,11 @@ async def geocode_general_location(
 
 
 # --- PERT-CPM activities -----------------------------------------------------------------
-# A manager types in the activities of the contractor's PERT-CPM (they are never extracted
-# from the uploaded file, which stays unchanged). The backend checks the list, computes the
-# planned dates with CPM from the project start date, and replaces the saved list in one
-# transaction. Everyone who can open the project may view the activities.
+# A manager enters the activities of the contractor's PERT-CPM on Schedule setup: typed in, or
+# imported from the item table of its Excel/CSV file as a preview that the manager reviews and
+# edits (nothing is saved by the import, and the uploaded file stays unchanged). On save the
+# backend checks the list, computes the planned dates with CPM from the project start date, and
+# replaces the saved list in one transaction. Everyone who can open the project may view them.
 
 require_activity_editor = require_roles(*PROJECT_ACTIVITY_EDITOR_ROLES)
 
@@ -1696,6 +1699,43 @@ async def replace_project_activities(
     # A changed plan changes the planned % and so the progress status.
     await update_progress_status(project.id, db_session)
     return response
+
+
+@router.post("/projects/{project_id}/activities/import", response_model=ScheduleImportResponse)
+async def import_project_activities(
+    project_id: uuid.UUID,
+    file: UploadFile | None = File(None),
+    current_user: CurrentUser = Depends(require_activity_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> ScheduleImportResponse:
+    """Read the item table of the project's PERT-CPM baseline (or of a chosen .xlsx/.csv file) for
+    the manager to review in the editor. A preview only: nothing is saved and the stored file is
+    never changed; the manager saves the activities with PUT /activities."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
+    if baseline is None:
+        raise HTTPException(status_code=409, detail="Upload the original PERT-CPM file for this project before entering its activities.")
+
+    if file is not None:
+        source = "upload"
+        filename, _, content = await _read_valid_upload(file)
+    else:
+        source = "baseline"
+        filename = baseline.filename
+        if not baseline.storage_key or not await asyncio.to_thread(document_storage.exists, baseline.storage_key):
+            logger.error("Stored PERT-CPM file is missing for document %s", baseline.file_id)
+            raise HTTPException(status_code=404, detail="The PERT-CPM file could not be found.")
+        path = document_storage.path(baseline.storage_key)
+        if (await asyncio.to_thread(lambda: path.stat().st_size)) > MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=422, detail=f"The file is too large to import ({MAX_IMPORT_BYTES // (1024 * 1024)} MB at most).")
+        content = await asyncio.to_thread(path.read_bytes)
+
+    try:
+        table = await asyncio.to_thread(import_schedule_table, filename, content)
+    except ScheduleImportError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    return ScheduleImportResponse(source=source, filename=filename, **asdict(table))
 
 
 # --- Construction recommendations --------------------------------------------------------

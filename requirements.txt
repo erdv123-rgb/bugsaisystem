@@ -24,6 +24,8 @@ qdrant-client==1.12.1
 # HTTP client for the Google sign-in token exchange (also required by qdrant-client and cohere).
 httpx==0.28.1
 cohere==5.11.4
+# Reads the item table of a PERT-CPM Excel file for the schedule import (read-only, cached values).
+openpyxl==3.1.5
 
 # Not imported directly: pinned versions of transitive dependencies.
 # python-dotenv is required by pydantic-settings, tenacity by langchain-core and

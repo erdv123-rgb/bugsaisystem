@@ -372,7 +372,7 @@ WorkSetting = Literal["outdoor", "indoor", "mixed"]
 
 
 class ProjectActivityInput(BaseModel):
-    """One PERT-CPM activity as typed in by a manager (never extracted from the file)."""
+    """One PERT-CPM activity as saved by a manager (typed in, or imported and reviewed)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -413,6 +413,44 @@ class ReplaceProjectActivitiesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     activities: list[ProjectActivityInput] = Field(min_length=1, max_length=500)
+
+
+class ImportedActivityRowResponse(BaseModel):
+    """One row of the PERT-CPM item table, as read from the file (a preview; nothing is saved)."""
+
+    row_number: int
+    item_no: str | None
+    work_group: str | None
+    description: str
+    unit: str | None
+    quantity: float | None
+    unit_cost: float | None
+    amount: float | None
+    weight_percent: float | None
+    duration_days: float | None
+    predecessors: list[str]
+    notes: list[str]
+
+
+class SkippedImportRowResponse(BaseModel):
+    row_number: int
+    reason: str
+    text: str
+
+
+class ScheduleImportResponse(BaseModel):
+    """The item table found in a PERT-CPM .xlsx/.csv file. Only a preview: the manager reviews
+    and edits it, and saves the activities separately."""
+
+    source: Literal["baseline", "upload"]
+    filename: str
+    sheet: str | None
+    header_row: int
+    columns: list[str]
+    has_predecessors: bool
+    rows: list[ImportedActivityRowResponse]
+    skipped: list[SkippedImportRowResponse]
+    warnings: list[str]
 
 
 class ProjectActivityResponse(BaseModel):

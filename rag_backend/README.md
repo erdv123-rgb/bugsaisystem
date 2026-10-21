@@ -403,6 +403,7 @@ deleted immediately afterwards.
 | `POST /projects/{id}/pert-cpm/revisions` | manager | Multipart `file` + optional `change_summary`: a revision awaiting review |
 | `POST /projects/{id}/pert-cpm/revisions/{revision_id}/review` | manager, member site engineer | `{ "decision", "note" }`, once; "confirmed_significant" alerts the managers and notifies the contractors |
 | `PUT /projects/{id}/activities` | manager | Replace the PERT-CPM activity list (CPM dates computed on the backend) |
+| `POST /projects/{id}/activities/import` | manager | Preview of the item table of the baseline (or of an optional multipart `file`), .xlsx or .csv only: rows, skipped TOTAL/subtotal rows, section headings as work groups. Saves nothing; the stored file is not changed |
 | `PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` | manager | Set the map location / search an address for it |
 | `GET /admin/users` | admin | All accounts with role and status |
 | `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` |
