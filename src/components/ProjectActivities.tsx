@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { formatAmount, WORK_SETTING_LABELS } from "@/lib/project-activities";
+import { formatAmount, scheduleSetupUrl, WORK_SETTING_LABELS } from "@/lib/project-activities";
 import type { ProjectActivities as Activities } from "@/lib/project-activities";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-activities.css";
@@ -15,9 +15,10 @@ type Props = {
 // The project's PERT-CPM activities as typed in by a manager from the contractor's PERT-CPM.
 // They are labelled as typed-in data: nothing here was extracted from the uploaded file. The
 // planned dates are computed by the backend (CPM) from the project start date. Everyone else
-// (contractors too) views them read-only.
+// (contractors too) views them read-only. This card never edits: managers set up and edit the
+// schedule on its own page (Schedule setup).
 export default function ProjectActivities({ projectId, data, canEdit }: Props) {
-  const editUrl = `/dashboard/projects/${projectId}/activities`;
+  const editUrl = scheduleSetupUrl(projectId);
   if ("error" in data) {
     return (
       <section className="pd-card" aria-label="PERT-CPM activities">
@@ -32,7 +33,7 @@ export default function ProjectActivities({ projectId, data, canEdit }: Props) {
       <div className="pd-card-head">
         <h2>PERT-CPM activities</h2>
         {canEdit && data.has_pert_cpm_file && (
-          <Link className="pa-button-link" href={editUrl}>{activities.length ? "Edit activities" : "Enter activities"}</Link>
+          <Link className="pa-button-link" href={editUrl}>{activities.length ? "Edit schedule" : "Set up schedule"}</Link>
         )}
       </div>
 
@@ -42,7 +43,7 @@ export default function ProjectActivities({ projectId, data, canEdit }: Props) {
           {!data.has_pert_cpm_file
             ? "The original PERT-CPM file must be uploaded before its activities can be entered."
             : canEdit
-              ? "Use “Enter activities” to type in the activities of the contractor's PERT-CPM."
+              ? "Use “Set up schedule” to enter the activities of the contractor's PERT-CPM."
               : "The manager enters them from the contractor's PERT-CPM."}
         </p>
       ) : (

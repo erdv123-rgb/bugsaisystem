@@ -1,5 +1,5 @@
 /* PERT-CPM activities: the card on the project page and the contractor's editor
-   (/dashboard/projects/[projectId]/activities). Wide tables scroll inside their card. */
+   on Schedule setup (/dashboard/projects/[projectId]/schedule). Wide tables scroll inside their card. */
 
 .pa-source { background: #eef1ea; border-radius: 8px; color: var(--ink); font-size: .85rem; line-height: 1.45; margin: 12px 0 0; padding: 8px 12px; }
 .pa-warning { background: #fbefe6; border: 1px solid #e3b48f; border-radius: 8px; color: #7a3412; font-size: .88rem; line-height: 1.45; margin: 12px 0 0; padding: 8px 12px; }

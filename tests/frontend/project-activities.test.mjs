@@ -13,6 +13,7 @@ import {
   plannedDates,
   reviewSchedule,
   rowsFromSaved,
+  scheduleSetupUrl,
 } from "../../src/lib/project-activities.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -127,10 +128,22 @@ describe("activities on the project page and the editor", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
     assert.match(page, /<ProjectActivities projectId=\{project\.id\} data=\{activities\} canEdit=\{canEditActivities\(user\.role\)\} \/>/);
     assert.match(source("src/components/ProjectActivities.tsx"), /\{canEdit && data\.has_pert_cpm_file && \(/);
-    const editorPage = source("src/app/dashboard/projects/[projectId]/activities/page.tsx");
+    const editorPage = source("src/app/dashboard/projects/[projectId]/schedule/page.tsx");
     assert.match(editorPage, /if \(user\.role === "pending"\) redirect\("\/dashboard\/pending"\)/);
     assert.match(editorPage, /if \(!canEditActivities\(user\.role\)\) redirect\(`\/dashboard\/projects\/\$\{project\.id\}`\)/);
     assert.match(editorPage, /project\.pert_cpm \? \(/);
+    assert.match(editorPage, /<ActivityEditor/);
+  });
+
+  it("keeps the project page read-only: the editor is on Schedule setup", () => {
+    assert.equal(scheduleSetupUrl(PROJECT_ID), `/dashboard/projects/${PROJECT_ID}/schedule`);
+    const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
+    const card = source("src/components/ProjectActivities.tsx");
+    assert.doesNotMatch(page + card, /ActivityEditor|<input|<select|<textarea|method: "PUT"/);
+    assert.match(card, /const editUrl = scheduleSetupUrl\(projectId\);/);
+    assert.match(card, /\{activities\.length \? "Edit schedule" : "Set up schedule"\}/);
+    // Old links to the editor lead to Schedule setup.
+    assert.match(source("src/app/dashboard/projects/[projectId]/activities/page.tsx"), /redirect\(`\/dashboard\/projects\/\$\{projectId\}\/schedule`\)/);
   });
 
   it("saves through this app's server route with one PUT of the whole list", () => {

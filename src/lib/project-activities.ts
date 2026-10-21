@@ -91,6 +91,11 @@ export function activitiesUrl(projectId: string): string {
   return `/api/projects/${encodeURIComponent(projectId)}/activities`;
 }
 
+/** The manager's Schedule setup page (the activity editor and the import). */
+export function scheduleSetupUrl(projectId: string): string {
+  return `/dashboard/projects/${encodeURIComponent(projectId)}/schedule`;
+}
+
 export function emptyRow(key: string): ActivityRow {
   return { key, code: "", item_no: "", work_group: "", description: "", duration_days: "", predecessors: "", unit: "", quantity: "", unit_cost: "", amount: "", work_setting: "" };
 }
