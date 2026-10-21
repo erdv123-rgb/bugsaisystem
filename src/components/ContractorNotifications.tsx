@@ -9,6 +9,7 @@ import type { ContractorNotification } from "@/lib/dashboard-feeds";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-detail.css";
 import "@/styles/dashboards/main-dashboard.css";
+import { manilaDate } from "@/lib/local-date";
 
 // The contractor's Notifications (contractor dashboard only; the backend returns only the
 // signed-in contractor's own): letters a manager sent them, notices when one of their
@@ -51,7 +52,7 @@ export default function ContractorNotifications({ initial, error }: { initial: C
                   <>
                     <summary>
                       <span className="md-feed-meta">
-                        {item.read ? "Read" : "Unread"} · {LETTER_CATEGORY_LABELS[item.letter.category]} · {formatProjectDate(item.letter.sent_at.slice(0, 10))}
+                        {item.read ? "Read" : "Unread"} · {LETTER_CATEGORY_LABELS[item.letter.category]} · {formatProjectDate(manilaDate(item.letter.sent_at))}
                       </span>
                       <span className="md-feed-title"><strong>{item.letter.subject}</strong></span>
                       <span className="md-feed-project">{item.letter.project_name} ({item.letter.project_code}) · from {item.letter.sender}</span>
@@ -66,7 +67,7 @@ export default function ContractorNotifications({ initial, error }: { initial: C
                   <>
                     <summary>
                       <span className="md-feed-meta">
-                        {item.read ? "Read" : "Unread"} · Progress · {formatProjectDate(item.created_at.slice(0, 10))}
+                        {item.read ? "Read" : "Unread"} · Progress · {formatProjectDate(manilaDate(item.created_at))}
                       </span>
                       <span className="md-feed-title"><strong>{PROGRESS_NOTICE_TITLES[item.progress.status]}</strong></span>
                       <span className="md-feed-project">{item.progress.project_name} ({item.progress.project_code}) · from the progress tracking</span>
@@ -80,7 +81,7 @@ export default function ContractorNotifications({ initial, error }: { initial: C
                   <>
                     <summary>
                       <span className="md-feed-meta">
-                        {item.read ? "Read" : "Unread"} · Plan change · {formatProjectDate(item.created_at.slice(0, 10))}
+                        {item.read ? "Read" : "Unread"} · Plan change · {formatProjectDate(manilaDate(item.created_at))}
                       </span>
                       <span className="md-feed-title"><strong>PERT-CPM revision {item.plan_change.revision_number} confirmed</strong></span>
                       <span className="md-feed-project">

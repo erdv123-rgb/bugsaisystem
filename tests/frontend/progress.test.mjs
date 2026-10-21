@@ -21,7 +21,7 @@ import {
   suggestMatches,
   WEIGHTING_LABELS,
 } from "../../src/lib/progress.ts";
-import { manilaToday, PROJECT_TIME_ZONE } from "../../src/lib/local-date.ts";
+import { manilaDate, manilaToday, PROJECT_TIME_ZONE } from "../../src/lib/local-date.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -197,6 +197,26 @@ describe("the projects' local date", () => {
     assert.equal(manilaToday(new Date("2026-01-06T15:59:00Z")), "2026-01-06"); // 23:59 in Manila
     assert.equal(manilaToday(new Date("2026-01-06T16:00:00Z")), "2026-01-07"); // midnight in Manila
     assert.equal(manilaToday(new Date("2026-01-06T23:30:00Z")), "2026-01-07"); // 07:30 the next day
+  });
+
+  it("gives the Manila date of a backend timestamp, not its UTC date", () => {
+    assert.equal(manilaDate("2026-10-20T16:30:00Z"), "2026-10-21"); // 00:30 the next day in Manila
+    assert.equal(manilaDate("2026-10-20T16:30:00+00:00"), "2026-10-21");
+    assert.equal(manilaDate("2026-10-20T15:59:59.123456+00:00"), "2026-10-20");
+    assert.equal(manilaDate("2026-10-20T16:30:00"), "2026-10-21"); // no zone: UTC, as the backend stores
+    assert.equal(manilaDate("2026-10-21T07:00:00+08:00"), "2026-10-21");
+    assert.equal(manilaDate("not a date"), "not a date");
+  });
+
+  it("is used for every date shown from a backend timestamp", () => {
+    for (const path of [
+      "src/components/ContractorNotifications.tsx", "src/components/ManagerAlerts.tsx", "src/components/PertCpmRevisions.tsx",
+      "src/components/PertCpmViewer.tsx", "src/components/ProjectActivities.tsx", "src/components/ProjectLetters.tsx", "src/components/ProjectLogbooks.tsx",
+    ]) {
+      const code = source(path);
+      assert.match(code, /formatProjectDate\(manilaDate\(/, path);
+      assert.doesNotMatch(code, /_(at|date)\.slice\(0, 10\)/, path);
+    }
   });
 
   it("is used for the progress and the logbook upload, never the server's own date", () => {

@@ -8,3 +8,12 @@ export const PROJECT_TIME_ZONE = "Asia/Manila";
 export function manilaToday(now: Date = new Date()): string {
   return now.toLocaleDateString("en-CA", { timeZone: PROJECT_TIME_ZONE });
 }
+
+/** The Manila date (YYYY-MM-DD) of a backend timestamp such as "2026-10-20T16:30:00Z", not its
+ *  UTC date: 16:30 UTC is already the next day in Manila. A timestamp without a time zone is
+ *  UTC (the backend stores UTC). Anything unreadable is returned unchanged. */
+export function manilaDate(timestamp: string): string {
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/i.test(timestamp);
+  const parsed = new Date(hasZone || !timestamp.includes("T") ? timestamp : `${timestamp}Z`);
+  return Number.isNaN(parsed.getTime()) ? timestamp : manilaToday(parsed);
+}

@@ -3,6 +3,7 @@ import { formatFileSize } from "@/lib/pert-cpm-upload";
 import { formatProjectDate } from "@/lib/project-home";
 import { pertCpmFileUrl, pertCpmPreviewKind } from "@/lib/project-detail";
 import type { PertCpmBaseline } from "@/lib/project-detail";
+import { manilaDate } from "@/lib/local-date";
 
 // The project's PERT-CPM baseline exactly as it was uploaded: PDFs and images are shown in the
 // page, other file types are offered as a download. Nothing is redrawn. Without a baseline, a
@@ -31,7 +32,7 @@ export default function PertCpmViewer({ projectId, baseline, children }: { proje
         </div>
       )}
       <figcaption>
-        <span>{baseline.filename} · {formatFileSize(baseline.size_bytes)} · uploaded by {baseline.uploaded_by} on {formatProjectDate(baseline.upload_date.slice(0, 10))}</span>
+        <span>{baseline.filename} · {formatFileSize(baseline.size_bytes)} · uploaded by {baseline.uploaded_by} on {formatProjectDate(manilaDate(baseline.upload_date))}</span>
         <a href={url} target="_blank" rel="noopener">{kind === "download" ? "Download original file" : "Open original file"}</a>
       </figcaption>
     </figure>

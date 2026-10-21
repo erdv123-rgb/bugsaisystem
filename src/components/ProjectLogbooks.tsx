@@ -10,6 +10,7 @@ import type { LogbookDetail, LogbookSummary } from "@/lib/daily-logbooks";
 import { formatFileSize } from "@/lib/pert-cpm-upload";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-logbooks.css";
+import { manilaDate } from "@/lib/local-date";
 
 type Props = {
   projectId: string;
@@ -90,7 +91,7 @@ export default function ProjectLogbooks({ projectId, logbooks, canUpload, today,
               <p className="lb-meta">
                 CL No. {logbook.cl_no ?? "—"} · uploaded by {logbook.uploaded_by}
                 {logbook.status === "verified"
-                  ? ` · verified by ${logbook.verified_by}${logbook.verified_at ? ` on ${formatProjectDate(logbook.verified_at.slice(0, 10))}` : ""}`
+                  ? ` · verified by ${logbook.verified_by}${logbook.verified_at ? ` on ${formatProjectDate(manilaDate(logbook.verified_at))}` : ""}`
                   : ` · ${logbook.values_to_review} ${logbook.values_to_review === 1 ? "value needs" : "values need"} review`}
               </p>
               <p className="lb-meta">

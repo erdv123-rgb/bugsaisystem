@@ -3,6 +3,7 @@ import { formatAmount, WORK_SETTING_LABELS } from "@/lib/project-activities";
 import type { ProjectActivities as Activities } from "@/lib/project-activities";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-activities.css";
+import { manilaDate } from "@/lib/local-date";
 
 type Props = {
   projectId: string;
@@ -47,7 +48,7 @@ export default function ProjectActivities({ projectId, data, canEdit }: Props) {
       ) : (
         <>
           <p className="pa-source">
-            Entered by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(data.saved_at.slice(0, 10))}` : ""}. Typed in from the contractor&apos;s PERT-CPM, not extracted from the uploaded file. Planned dates are calculated from the project start date (CPM).
+            Entered by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(manilaDate(data.saved_at))}` : ""}. Typed in from the contractor&apos;s PERT-CPM, not extracted from the uploaded file. Planned dates are calculated from the project start date (CPM).
           </p>
           {summary.exceeds_end_date && summary.planned_finish && (
             <p className="pa-warning" role="alert">

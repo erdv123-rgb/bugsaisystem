@@ -94,7 +94,7 @@ describe("manager alerts", () => {
   it("shows project, date, source and status of confirmed plan changes", () => {
     const card = source("src/components/ManagerAlerts.tsx");
     for (const label of ["Project", "Source", "Status"]) assert.match(card, new RegExp(`<dt>${label}</dt>`));
-    assert.match(card, /formatProjectDate\(alert\.event_date\.slice\(0, 10\)\)/);
+    assert.match(card, /formatProjectDate\(manilaDate\(alert\.event_date\)\)/);
     assert.match(card, /PERT-CPM revisions confirmed as significant plan changes after review/);
   });
 });

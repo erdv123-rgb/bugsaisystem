@@ -10,6 +10,7 @@ import { userLabel } from "@/lib/project-assignment";
 import type { ProjectMember } from "@/lib/project-assignment";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-revisions.css";
+import { manilaDate } from "@/lib/local-date";
 
 type Props = {
   projectId: string;
@@ -94,7 +95,7 @@ export default function ProjectLetters({ projectId, letters, contractors, revisi
         <ul className="pr-list">
           {letters.map((letter) => (
             <li key={letter.id} className="pr-item">
-              <p className="pr-meta">{formatProjectDate(letter.sent_at.slice(0, 10))} · to {letter.recipient_username} · {LETTER_CATEGORY_LABELS[letter.category]} · {letter.read_at ? "Read" : "Unread"}{letter.revision_number !== null ? ` · revision ${letter.revision_number}` : ""}</p>
+              <p className="pr-meta">{formatProjectDate(manilaDate(letter.sent_at))} · to {letter.recipient_username} · {LETTER_CATEGORY_LABELS[letter.category]} · {letter.read_at ? "Read" : "Unread"}{letter.revision_number !== null ? ` · revision ${letter.revision_number}` : ""}</p>
               <p><strong>{letter.subject}</strong></p>
               <p className="pr-text">{letter.body}</p>
             </li>
