@@ -16,8 +16,9 @@ import type { ProjectSummary } from "@/lib/types";
 import "@/styles/dashboards/project-assignment.css";
 
 type Props = {
-  /** "all": admin and manager (every project, may create projects). "own": site engineer. */
-  access: "all" | "own";
+  /** "all": manager (every project, creates projects, manages members). "view": site engineer
+   *  (own projects, members shown read-only). */
+  access: "all" | "view";
   username: string;
   initialProjects: ProjectSummary[];
   loadError?: string;
@@ -31,17 +32,20 @@ type Props = {
 type Notice = { kind: "success" | "error"; text: string } | null;
 type ProjectData = [ApiResult<ProjectMember[]>, ApiResult<AssignableUser[]>];
 
-function fetchProject(projectId: string): Promise<ProjectData> {
+const NO_ASSIGNABLE: ApiResult<AssignableUser[]> = { ok: true, data: [] };
+
+/** The members of a project, and (managers only) the users who may be added. */
+function fetchProject(projectId: string, manage: boolean): Promise<ProjectData> {
   return Promise.all([
     requestJson<ProjectMember[]>(`/api/projects/${projectId}/members`, undefined, "Members could not be loaded."),
-    requestJson<AssignableUser[]>(`/api/projects/${projectId}/assignable-users`, undefined, "Users could not be loaded."),
+    manage ? requestJson<AssignableUser[]>(`/api/projects/${projectId}/assignable-users`, undefined, "Users could not be loaded.") : Promise.resolve(NO_ASSIGNABLE),
   ]);
 }
 
-// Project assignment: choose a project, see its members, add or remove members, and (admins
-// and managers) create projects; a manager may attach the PERT-CPM file and the coordinates.
-// Every action is checked by the backend; the page only offers what the signed-in role is
-// expected to be allowed to do.
+// Project assignment: choose a project and see its members. Managers also add or remove
+// members and create projects (with the PERT-CPM file and the coordinates); site engineers
+// only see the members of their own projects. Every action is checked by the backend; the
+// page only offers what the signed-in role is expected to be allowed to do.
 export default function ProjectAssignment({ access, username, initialProjects, loadError, canDelete = false, canUploadPertCpm = false, canSetLocation = false }: Props) {
   const router = useRouter();
   const [projects, setProjects] = useState(initialProjects);
@@ -60,6 +64,7 @@ export default function ProjectAssignment({ access, username, initialProjects, l
   const [file, setFile] = useState<File | null>(null);
   const [createNotice, setCreateNotice] = useState<Notice>(null);
   const selected = projects.find((project) => project.id === selectedId) ?? null;
+  const manage = access === "all";
 
   const signedOut = useCallback((status: number) => {
     if (status !== 401) return false;
@@ -102,21 +107,21 @@ export default function ProjectAssignment({ access, username, initialProjects, l
   }, [signedOut]);
 
   const loadProject = useCallback(async (projectId: string) => {
-    applyProject(projectId, await fetchProject(projectId));
-  }, [applyProject]);
+    applyProject(projectId, await fetchProject(projectId, manage));
+  }, [applyProject, manage]);
 
   // Load the selected project's data whenever the selection changes. With no project
   // selected, the members panel is not shown.
   useEffect(() => {
     if (!selectedId) return;
     let current = true;
-    void fetchProject(selectedId).then((data) => {
+    void fetchProject(selectedId, manage).then((data) => {
       if (current) applyProject(selectedId, data);
     });
     return () => {
       current = false;
     };
-  }, [selectedId, applyProject]);
+  }, [selectedId, applyProject, manage]);
 
   function selectProject(projectId: string) {
     setNotice(null);
@@ -158,9 +163,7 @@ export default function ProjectAssignment({ access, username, initialProjects, l
       return;
     }
     setNotice({ kind: "success", text: `${userLabel(member)} was removed from ${selected.name}.` });
-    // A site engineer who removes themselves loses access to the project.
-    if (self && access === "own") await refreshProjects();
-    else await loadProject(selected.id);
+    await loadProject(selected.id);
   }
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
@@ -278,25 +281,31 @@ export default function ProjectAssignment({ access, username, initialProjects, l
                   {members.map((member) => (
                     <li key={member.user_id}>
                       <span><strong>{userLabel(member)}</strong><small>{roleLabel(member.role)}</small></span>
-                      <button type="button" className="button-quiet" onClick={() => removeMember(member)} disabled={busy}>Remove</button>
+                      {manage && <button type="button" className="button-quiet" onClick={() => removeMember(member)} disabled={busy}>Remove</button>}
                     </li>
                   ))}
                 </ul>
               )}
 
-              <h3>Add member</h3>
-              {assignableError ? (
-                <p className="assign-empty">{assignableError}</p>
+              {manage ? (
+                <>
+                  <h3>Add member</h3>
+                  {assignableError ? (
+                    <p className="assign-empty">{assignableError}</p>
+                  ) : (
+                    <form className="assign-add" onSubmit={addMember}>
+                      <select value={addUserId} onChange={(event) => setAddUserId(event.target.value)} disabled={busy || loadingProject || assignable.length === 0} aria-label="User to add">
+                        <option value="">{assignable.length === 0 ? "No users available to add" : "Choose a user"}</option>
+                        {assignable.map((user) => <option key={user.user_id} value={user.user_id}>{userLabel(user)} — {roleLabel(user.role)}</option>)}
+                      </select>
+                      <button type="submit" disabled={busy || !addUserId}>Add</button>
+                    </form>
+                  )}
+                  <p className="assign-hint">Only active users with a project role can be added. Users waiting for approval and administrators are not listed.</p>
+                </>
               ) : (
-                <form className="assign-add" onSubmit={addMember}>
-                  <select value={addUserId} onChange={(event) => setAddUserId(event.target.value)} disabled={busy || loadingProject || assignable.length === 0} aria-label="User to add">
-                    <option value="">{assignable.length === 0 ? "No users available to add" : "Choose a user"}</option>
-                    {assignable.map((user) => <option key={user.user_id} value={user.user_id}>{userLabel(user)} — {roleLabel(user.role)}</option>)}
-                  </select>
-                  <button type="submit" disabled={busy || !addUserId}>Add</button>
-                </form>
+                <p className="assign-hint">Project members are managed by the managers.</p>
               )}
-              <p className="assign-hint">Only active users with an assigned role can be added. Users waiting for approval are not listed.</p>
             </>
           )}
         </section>

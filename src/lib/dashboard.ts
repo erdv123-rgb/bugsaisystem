@@ -1,14 +1,16 @@
 // Server-side only: loads dashboard data for server components and enforces the role.
 // The backend allows each /api/v1/dashboards/<slug> endpoint only for its own role, so
 // a user who types another role's dashboard URL is sent to their own dashboard instead.
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { getSessionToken, proxyToBackend } from "./backend";
 import { dashboardPathFor } from "./roles";
 import type { DashboardSlug } from "./roles";
 import type { DashboardData } from "./types";
 
-/** The signed-in user's username and role from the backend, or null when not signed in. */
-export async function getSignedInUser(): Promise<{ username: string; role: string } | null> {
+/** The signed-in user's username and role from the backend, or null when not signed in. Asked
+ *  once per request: the layout (navigation) and the page share the answer. */
+export const getSignedInUser = cache(async (): Promise<{ username: string; role: string } | null> => {
   if (!(await getSessionToken())) return null;
   const response = await proxyToBackend("/api/v1/auth/me");
   if (!response.ok) return null;
@@ -18,7 +20,7 @@ export async function getSignedInUser(): Promise<{ username: string; role: strin
   } catch {
     return null;
   }
-}
+});
 
 /** The signed-in user's role from the backend, or null when not signed in. */
 export async function getSignedInRole(): Promise<string | null> {

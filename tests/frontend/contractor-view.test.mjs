@@ -21,8 +21,9 @@ describe("contractors only view (the backend refuses every write)", () => {
     for (const can of [canUploadPertCpm, canUploadRevision, canEditActivities, canEditProjectLocation, canDeleteProjects, canEditLogbooks, canViewLogbooks]) {
       assert.equal(can("contractor"), false, can.name);
     }
-    // Daily logbooks stay visible to the roles that saw them before.
-    for (const role of ["admin", "manager", "site_engineer"]) assert.equal(canViewLogbooks(role), true, role);
+    // Daily logbooks are for managers and site engineers; the admin sees no project data.
+    for (const role of ["manager", "site_engineer"]) assert.equal(canViewLogbooks(role), true, role);
+    assert.equal(canViewLogbooks("admin"), false);
   });
 
   it("see no daily logbooks: the project page hides the section and the logbook pages send them back", () => {

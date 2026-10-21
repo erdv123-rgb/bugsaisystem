@@ -1,4 +1,5 @@
-"""Project assignment: members, current user's projects and who may manage them."""
+"""Project assignment: members, current user's projects and who may manage them (managers only;
+site engineers and contractors see their projects' members; the admin has no project access)."""
 
 import uuid
 
@@ -59,7 +60,7 @@ async def create_project(client, headers, code: str) -> str:
 
 @pytest.fixture
 async def project_id(client, people) -> str:
-    return await create_project(client, people["headers"]["maria"], "PRJ-001")
+    return await create_project(client, people["headers"]["ana"], "PRJ-001")
 
 
 def members_url(project_id: str) -> str:
@@ -78,8 +79,8 @@ async def membership_count(session_factory) -> int:
 # --- Assigning ------------------------------------------------------------------------
 
 
-async def test_admin_assigns_a_user(client, people, project_id) -> None:
-    response = await add(client, people["headers"]["maria"], project_id, people["ids"]["juan"])
+async def test_manager_assigns_a_user(client, people, project_id) -> None:
+    response = await add(client, people["headers"]["ana"], project_id, people["ids"]["juan"])
     assert response.status_code == 201, response.text
     body = response.json()
     assert set(body) == MEMBER_FIELDS
@@ -88,25 +89,33 @@ async def test_admin_assigns_a_user(client, people, project_id) -> None:
     assert body["assigned_at"]
 
 
-async def test_manager_can_assign_on_any_project(client, people, project_id) -> None:
-    response = await add(client, people["headers"]["ana"], project_id, people["ids"]["pedro"])
-    assert response.status_code == 201
+async def test_site_engineer_sees_the_members_but_never_changes_them(client, people, project_id, session_factory) -> None:
+    ana, juan = people["headers"]["ana"], people["headers"]["juan"]
+    await add(client, ana, project_id, people["ids"]["juan"])
+    await add(client, ana, project_id, people["ids"]["pedro"])
+    # A member site engineer lists the members of the project...
+    listed = await client.get(members_url(project_id), headers=juan)
+    assert listed.status_code == 200 and [m["username"] for m in listed.json()] == ["juan", "pedro"]
+    # ...but adding and removing are for managers only, even on the engineer's own project.
+    assert (await add(client, juan, project_id, people["ids"]["rosa"])).status_code == 403
+    assert (await client.delete(f"{members_url(project_id)}/{people['ids']['pedro']}", headers=juan)).status_code == 403
+    assert (await client.get(f"/api/v1/projects/{project_id}/assignable-users", headers=juan)).status_code == 403
+    assert await membership_count(session_factory) == 2
 
 
-async def test_site_engineer_can_assign_only_on_own_project(client, people, project_id, session_factory) -> None:
-    juan = people["headers"]["juan"]
-    # Not a member yet: the project is not visible to juan.
-    response = await add(client, juan, project_id, people["ids"]["rosa"])
-    assert response.status_code == 404
+async def test_the_admin_has_no_project_access(client, people, project_id, session_factory) -> None:
+    maria = people["headers"]["maria"]
+    assert (await add(client, maria, project_id, people["ids"]["juan"])).status_code == 403
+    assert (await client.get(members_url(project_id), headers=maria)).status_code == 403
+    assert (await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=maria)).status_code == 403
+    assert (await client.get("/api/v1/projects/me", headers=maria)).status_code == 403
+    assert (await client.get("/api/v1/projects", headers=maria)).status_code == 403
+    assert (await client.get(f"/api/v1/projects/{project_id}", headers=maria)).status_code == 403
     assert await membership_count(session_factory) == 0
-
-    await add(client, people["headers"]["maria"], project_id, people["ids"]["juan"])
-    response = await add(client, juan, project_id, people["ids"]["rosa"])
-    assert response.status_code == 201
 
 
 async def test_contractor_cannot_manage_members(client, people, project_id, session_factory) -> None:
-    await add(client, people["headers"]["maria"], project_id, people["ids"]["pedro"])
+    await add(client, people["headers"]["ana"], project_id, people["ids"]["pedro"])
     pedro = people["headers"]["pedro"]
     assert (await add(client, pedro, project_id, people["ids"]["rosa"])).status_code == 403
     removal = await client.delete(f"{members_url(project_id)}/{people['ids']['pedro']}", headers=pedro)
@@ -115,9 +124,9 @@ async def test_contractor_cannot_manage_members(client, people, project_id, sess
 
 
 async def test_duplicate_assignment_is_409(client, people, project_id, session_factory) -> None:
-    maria = people["headers"]["maria"]
-    assert (await add(client, maria, project_id, people["ids"]["juan"])).status_code == 201
-    response = await add(client, maria, project_id, people["ids"]["juan"])
+    ana = people["headers"]["ana"]
+    assert (await add(client, ana, project_id, people["ids"]["juan"])).status_code == 201
+    response = await add(client, ana, project_id, people["ids"]["juan"])
     assert response.status_code == 409
     assert response.json() == {"detail": "This user is already a member of this project."}
     assert await membership_count(session_factory) == 1
@@ -125,30 +134,30 @@ async def test_duplicate_assignment_is_409(client, people, project_id, session_f
 
 async def test_nonexistent_project_is_404(client, people, session_factory) -> None:
     missing = str(uuid.uuid4())
-    maria = people["headers"]["maria"]
-    assert (await add(client, maria, missing, people["ids"]["juan"])).status_code == 404
-    assert (await client.get(members_url(missing), headers=maria)).status_code == 404
-    removal = await client.delete(f"{members_url(missing)}/{people['ids']['juan']}", headers=maria)
+    ana = people["headers"]["ana"]
+    assert (await add(client, ana, missing, people["ids"]["juan"])).status_code == 404
+    assert (await client.get(members_url(missing), headers=ana)).status_code == 404
+    removal = await client.delete(f"{members_url(missing)}/{people['ids']['juan']}", headers=ana)
     assert removal.status_code == 404
     assert await membership_count(session_factory) == 0
 
 
 async def test_nonexistent_user_is_404(client, people, project_id, session_factory) -> None:
-    response = await add(client, people["headers"]["maria"], project_id, str(uuid.uuid4()))
+    response = await add(client, people["headers"]["ana"], project_id, str(uuid.uuid4()))
     assert response.status_code == 404
     assert response.json() == {"detail": "User not found."}
     assert await membership_count(session_factory) == 0
 
 
 async def test_inactive_user_cannot_be_assigned(client, people, project_id, session_factory) -> None:
-    response = await add(client, people["headers"]["maria"], project_id, people["ids"][INACTIVE_USER])
+    response = await add(client, people["headers"]["ana"], project_id, people["ids"][INACTIVE_USER])
     assert response.status_code == 400
     assert response.json() == {"detail": "This user's account is deactivated."}
     assert await membership_count(session_factory) == 0
 
 
 async def test_pending_user_cannot_be_assigned(client, people, project_id, session_factory) -> None:
-    response = await add(client, people["headers"]["maria"], project_id, people["ids"]["nobody"])
+    response = await add(client, people["headers"]["ana"], project_id, people["ids"]["nobody"])
     assert response.status_code == 400
     assert await membership_count(session_factory) == 0
 
@@ -166,7 +175,7 @@ async def test_pending_user_cannot_be_assigned(client, people, project_id, sessi
     ids=["missing-user-id", "invalid-uuid", "null-user-id", "invalid-and-role", "role-only", "project-id-only"],
 )
 async def test_invalid_assignment_body_is_422(client, people, project_id, session_factory, body) -> None:
-    response = await client.post(members_url(project_id), json=body, headers=people["headers"]["maria"])
+    response = await client.post(members_url(project_id), json=body, headers=people["headers"]["ana"])
     assert response.status_code == 422
     assert await membership_count(session_factory) == 0
 
@@ -174,26 +183,26 @@ async def test_invalid_assignment_body_is_422(client, people, project_id, sessio
 @pytest.mark.parametrize("extra", [{"role": "admin"}, {"project_id": str(uuid.uuid4())}])
 async def test_unknown_fields_with_valid_user_id_are_422(client, people, project_id, session_factory, extra) -> None:
     body = {"user_id": people["ids"]["juan"], **extra}
-    response = await client.post(members_url(project_id), json=body, headers=people["headers"]["maria"])
+    response = await client.post(members_url(project_id), json=body, headers=people["headers"]["ana"])
     assert response.status_code == 422
     assert await membership_count(session_factory) == 0
 
 
 async def test_invalid_uuids_in_the_url_are_422(client, people, project_id) -> None:
-    maria = people["headers"]["maria"]
-    assert (await add(client, maria, "not-a-uuid", people["ids"]["juan"])).status_code == 422
-    assert (await client.get(members_url("not-a-uuid"), headers=maria)).status_code == 422
-    assert (await client.delete(f"{members_url(project_id)}/not-a-uuid", headers=maria)).status_code == 422
+    ana = people["headers"]["ana"]
+    assert (await add(client, ana, "not-a-uuid", people["ids"]["juan"])).status_code == 422
+    assert (await client.get(members_url("not-a-uuid"), headers=ana)).status_code == 422
+    assert (await client.delete(f"{members_url(project_id)}/not-a-uuid", headers=ana)).status_code == 422
 
 
 # --- Listing ----------------------------------------------------------------------------
 
 
 async def test_multiple_members_are_listed(client, people, project_id) -> None:
-    maria = people["headers"]["maria"]
+    ana = people["headers"]["ana"]
     for username in ("pedro", "juan", "ana"):
-        assert (await add(client, maria, project_id, people["ids"][username])).status_code == 201
-    response = await client.get(members_url(project_id), headers=maria)
+        assert (await add(client, ana, project_id, people["ids"][username])).status_code == 201
+    response = await client.get(members_url(project_id), headers=ana)
     assert response.status_code == 200
     members = response.json()
     assert [m["username"] for m in members] == ["ana", "juan", "pedro"]
@@ -206,8 +215,8 @@ async def test_multiple_members_are_listed(client, people, project_id) -> None:
 
 
 async def test_members_can_list_their_own_project_only(client, people, project_id) -> None:
-    other_project = await create_project(client, people["headers"]["maria"], "PRJ-002")
-    await add(client, people["headers"]["maria"], project_id, people["ids"]["pedro"])
+    other_project = await create_project(client, people["headers"]["ana"], "PRJ-002")
+    await add(client, people["headers"]["ana"], project_id, people["ids"]["pedro"])
     pedro = people["headers"]["pedro"]
     assert (await client.get(members_url(project_id), headers=pedro)).status_code == 200
     # Same answer as a project that does not exist.
@@ -226,15 +235,15 @@ async def test_manager_lists_members_of_any_project(client, people, project_id) 
 
 
 async def test_removed_member_disappears_but_account_remains(client, people, project_id, session_factory) -> None:
-    maria = people["headers"]["maria"]
-    await add(client, maria, project_id, people["ids"]["juan"])
-    await add(client, maria, project_id, people["ids"]["pedro"])
+    ana = people["headers"]["ana"]
+    await add(client, ana, project_id, people["ids"]["juan"])
+    await add(client, ana, project_id, people["ids"]["pedro"])
 
-    response = await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=maria)
+    response = await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=ana)
     assert response.status_code == 200
     assert response.json() == {"project_id": project_id, "user_id": people["ids"]["juan"]}
 
-    members = (await client.get(members_url(project_id), headers=maria)).json()
+    members = (await client.get(members_url(project_id), headers=ana)).json()
     assert [m["username"] for m in members] == ["pedro"]
 
     async with session_factory() as session:
@@ -246,22 +255,22 @@ async def test_removed_member_disappears_but_account_remains(client, people, pro
 
 
 async def test_removing_a_non_member_is_404(client, people, project_id) -> None:
-    maria = people["headers"]["maria"]
-    response = await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=maria)
+    ana = people["headers"]["ana"]
+    response = await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=ana)
     assert response.status_code == 404
     assert response.json() == {"detail": "This user is not a member of this project."}
-    await add(client, maria, project_id, people["ids"]["juan"])
-    await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=maria)
-    second = await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=maria)
+    await add(client, ana, project_id, people["ids"]["juan"])
+    await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=ana)
+    second = await client.delete(f"{members_url(project_id)}/{people['ids']['juan']}", headers=ana)
     assert second.status_code == 404
 
 
 async def test_site_engineer_cannot_remove_on_unrelated_project(client, people, project_id, session_factory) -> None:
-    await add(client, people["headers"]["maria"], project_id, people["ids"]["pedro"])
+    await add(client, people["headers"]["ana"], project_id, people["ids"]["pedro"])
     response = await client.delete(
         f"{members_url(project_id)}/{people['ids']['pedro']}", headers=people["headers"]["juan"]
     )
-    assert response.status_code == 404
+    assert response.status_code == 403  # the role check comes first: site engineers never remove members
     assert await membership_count(session_factory) == 1
 
 
@@ -269,12 +278,12 @@ async def test_site_engineer_cannot_remove_on_unrelated_project(client, people, 
 
 
 async def test_current_user_sees_only_assigned_projects(client, people, project_id) -> None:
-    maria = people["headers"]["maria"]
-    second = await create_project(client, maria, "PRJ-002")
-    await create_project(client, maria, "PRJ-003")  # nobody assigned
-    await add(client, maria, project_id, people["ids"]["juan"])
-    await add(client, maria, second, people["ids"]["juan"])
-    await add(client, maria, second, people["ids"]["pedro"])
+    ana = people["headers"]["ana"]
+    second = await create_project(client, ana, "PRJ-002")
+    await create_project(client, ana, "PRJ-003")  # nobody assigned
+    await add(client, ana, project_id, people["ids"]["juan"])
+    await add(client, ana, second, people["ids"]["juan"])
+    await add(client, ana, second, people["ids"]["pedro"])
 
     juan = (await client.get("/api/v1/projects/me", headers=people["headers"]["juan"])).json()
     assert sorted(p["project_code"] for p in juan) == ["PRJ-001", "PRJ-002"]
@@ -285,11 +294,11 @@ async def test_current_user_sees_only_assigned_projects(client, people, project_
         "start_date", "end_date", "status", "created_at", "updated_at",
     }
     # Creating projects does not make the creator a member.
-    assert (await client.get("/api/v1/projects/me", headers=maria)).json() == []
+    assert (await client.get("/api/v1/projects/me", headers=ana)).json() == []
 
 
 async def test_my_projects_ignores_a_client_supplied_user_id(client, people, project_id) -> None:
-    await add(client, people["headers"]["maria"], project_id, people["ids"]["juan"])
+    await add(client, people["headers"]["ana"], project_id, people["ids"]["juan"])
     response = await client.get(
         "/api/v1/projects/me", params={"user_id": people["ids"]["juan"]}, headers=people["headers"]["rosa"]
     )

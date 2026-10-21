@@ -14,21 +14,22 @@ PENDING = "pending"
 ASSIGNED_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, CONTRACTOR, MANAGER)
 ALL_ROLES: tuple[str, ...] = (PENDING, *ASSIGNED_ROLES)
 
-# Roles that may open the workspace: their projects (as the project rules allow), the
-# schedule, progress and weather. Every assigned role; "pending" has none.
-WORKSPACE_ROLES: tuple[str, ...] = ASSIGNED_ROLES
-# Roles that may use the document workspace (upload, list, ask about and delete their own
-# documents). Contractors only view their projects, so they have none.
+# Roles that may open the project workspace: their projects (as the project rules allow), the
+# schedule, progress and weather. The admin manages accounts and security only and never sees
+# project data; "pending" has no access at all.
+WORKSPACE_ROLES: tuple[str, ...] = (SITE_ENGINEER, CONTRACTOR, MANAGER)
+# Roles that may use the personal document workspace (upload, list, ask about and delete their
+# own documents). Contractors only view their projects, so they have none.
 DOCUMENT_WORKSPACE_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, MANAGER)
 
-# Roles that may see and manage the members of every project.
-PROJECT_ADMIN_ROLES: tuple[str, ...] = (ADMIN, MANAGER)
+# Roles that open every project, create projects and see the full project list.
+PROJECT_ADMIN_ROLES: tuple[str, ...] = (MANAGER,)
 # Roles that may delete a whole project with ALL its data (members, PERT-CPM, revisions,
 # activities, daily logbooks, progress, alerts, letters, notifications and stored files).
 PROJECT_DELETER_ROLES: tuple[str, ...] = (MANAGER,)
-# Roles that may add or remove project members. A site engineer may only do this on
-# projects they are a member of. Contractors never manage members.
-PROJECT_MEMBER_MANAGER_ROLES: tuple[str, ...] = (ADMIN, MANAGER, SITE_ENGINEER)
+# Roles that may add or remove project members. Site engineers and contractors see the members
+# of their projects but never change them; admins never see project data.
+PROJECT_MEMBER_MANAGER_ROLES: tuple[str, ...] = (MANAGER,)
 # Roles that may set a project's map location (also the coordinates when creating a project).
 PROJECT_LOCATION_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
 # Roles that may enter and edit a project's PERT-CPM activities. The manager types them in
@@ -63,8 +64,8 @@ ALERT_KINDS: tuple[str, ...] = ("pert_cpm_uploaded", "plan_change_confirmed")
 LETTER_CATEGORIES: tuple[str, ...] = ("plan_change", "project_concern", "other")
 
 # Roles given construction recommendations (AI recommendations and weather notes) for
-# planning site work: decision support for the Site Engineer and Manager. Admins too.
-RECOMMENDATION_ROLES: tuple[str, ...] = (ADMIN, MANAGER, SITE_ENGINEER)
+# planning site work: decision support for the Site Engineer and Manager.
+RECOMMENDATION_ROLES: tuple[str, ...] = (MANAGER, SITE_ENGINEER)
 WEATHER_ADVISORY_ROLES: tuple[str, ...] = RECOMMENDATION_ROLES
 
 # Project document types (document_metadata.document_type) and the roles that may upload
@@ -85,7 +86,7 @@ LOGBOOK_UPLOADER_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 LOGBOOK_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 LOGBOOK_STATUSES: tuple[str, ...] = ("needs_review", "verified")
 # View the logbooks: list, details, scans and the line links.
-LOGBOOK_VIEWER_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, MANAGER)
+LOGBOOK_VIEWER_ROLES: tuple[str, ...] = (SITE_ENGINEER, MANAGER)
 # Actual progress (Stage 2): the project's site engineer links the activity lines of a
 # VERIFIED logbook to PERT-CPM activity codes and records that day's accomplishment, only on
 # projects they are a member of. Everyone who can open the project (contractors too) may

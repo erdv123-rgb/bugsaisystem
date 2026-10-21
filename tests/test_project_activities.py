@@ -62,7 +62,7 @@ async def other_records(session_factory) -> tuple[int, int, int]:
 
 
 async def assign(client, people, project: str, username: str) -> None:  # noqa: F811
-    response = await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][username]}, headers=people["headers"]["maria"])
+    response = await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][username]}, headers=people["headers"]["ana"])
     assert response.status_code == 201, response.text
 
 
@@ -200,7 +200,7 @@ async def test_a_failed_save_keeps_the_previous_list(client, people, storage, se
 
 
 async def test_an_uploaded_pert_cpm_file_is_required_first(client, people, storage, session_factory) -> None:  # noqa: F811
-    project = await create_project(client, people["headers"]["maria"], "PRJ-NOFILE")  # admin-created, no file
+    project = await create_project(client, people["headers"]["ana"], "PRJ-NOFILE")  # admin-created, no file
     response = await save(client, people["headers"]["ana"], project)
     assert response.status_code == 409
     assert response.json()["detail"] == "Upload the original PERT-CPM file for this project before importing its schedule."
@@ -234,11 +234,14 @@ async def test_only_managers_edit_and_project_users_view(client, people, storage
     await assign(client, people, project, "juan")
     await assign(client, people, project, "pedro")
 
-    # Admins, the project's site engineer and its contractor view the activities but cannot edit them.
-    for username in ("maria", "juan", "pedro"):
+    # The project's site engineer and its contractor view the activities but cannot edit them.
+    for username in ("juan", "pedro"):
         assert (await save(client, people["headers"][username], project, ACTIVITIES[:1])).status_code == 403, username
         viewed = await client.get(activities_url(project), headers=people["headers"][username])
         assert viewed.status_code == 200 and len(viewed.json()["activities"]) == 4, username
+    # The admin manages accounts only: no project data.
+    assert (await save(client, people["headers"]["maria"], project, ACTIVITIES[:1])).status_code == 403
+    assert (await client.get(activities_url(project), headers=people["headers"]["maria"])).status_code == 403
     # Not a member: the same answer as a project that does not exist.
     assert (await client.get(activities_url(project), headers=people["headers"]["rosa"])).status_code == 404
     async with session_factory() as session:
@@ -294,7 +297,7 @@ async def test_saved_activities_enter_the_recommendation_context(client, people,
 async def test_schedule_overrun_is_a_fact_for_the_ai(client, people, storage, weather, model) -> None:  # noqa: F811
     project = await manager_project(client, people, latitude="17.6132", longitude="121.7270")
     assert (await save(client, people["headers"]["ana"], project, [{"code": "A", "description": "Whole building", "duration_days": 400}])).status_code == 200
-    body = (await client.post(recommendations_url(project), headers=people["headers"]["maria"])).json()
+    body = (await client.post(recommendations_url(project), headers=people["headers"]["ana"])).json()
     summary = next(fact["text"] for fact in body["facts"] if fact["id"] == "A0")
     # One activity with Start/Finish dates: no dependencies, so no CPM and no critical path.
     assert "with planned dates from its Start and Finish columns" in summary
@@ -312,7 +315,7 @@ async def test_ai_cannot_invent_progress_for_an_activity(client, people, storage
     )
     project = await manager_project(client, people, latitude="17.6132", longitude="121.7270")
     assert (await save(client, people["headers"]["ana"], project, AUTUMN)).status_code == 200
-    body = (await client.post(recommendations_url(project), headers=people["headers"]["maria"])).json()
+    body = (await client.post(recommendations_url(project), headers=people["headers"]["ana"])).json()
     assert [item["title"] for item in body["recommendations"]] == ["Cover roof work before the 2026-10-10 rain"]
     assert body["withheld"] == 1  # "35% complete" is not in any fact
 

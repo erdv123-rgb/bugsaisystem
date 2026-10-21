@@ -5,6 +5,7 @@ import DashboardShell from "@/components/DashboardShell";
 import LogbookActivityLinks from "@/components/LogbookActivityLinks";
 import LogbookReview from "@/components/LogbookReview";
 import { getSignedInUser } from "@/lib/dashboard";
+import { canOpenProjects } from "@/lib/roles";
 import { canEditLogbooks, canViewLogbooks, logbookFormProject, logbooksPagePath } from "@/lib/daily-logbooks";
 import { isUuid } from "@/lib/ids";
 import { canRecordProgress } from "@/lib/progress";
@@ -21,6 +22,7 @@ export default async function LogbookPage({ params }: { params: Promise<{ projec
   const user = await getSignedInUser();
   if (!user) redirect("/");
   if (user.role === "pending") redirect("/dashboard/pending");
+  if (!canOpenProjects(user.role)) redirect("/dashboard"); // the admin: accounts and security only
 
   const { projectId, logbookId } = await params;
   if (!isUuid(projectId) || !isUuid(logbookId)) notFound();

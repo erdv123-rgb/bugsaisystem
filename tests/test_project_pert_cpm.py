@@ -40,7 +40,7 @@ def no_ai_pipeline(client, monkeypatch):
 
 async def assign(client, people, project_id: str, username: str) -> None:  # noqa: F811
     response = await client.post(
-        f"/api/v1/projects/{project_id}/members", json={"user_id": people["ids"][username]}, headers=people["headers"]["maria"]
+        f"/api/v1/projects/{project_id}/members", json={"user_id": people["ids"][username]}, headers=people["headers"]["ana"]
     )
     assert response.status_code == 201, response.text
 
@@ -56,7 +56,7 @@ async def upload(client, headers, project_id: str, filename="pert-cpm.pdf", cont
 
 @pytest.fixture
 async def project_id(client, people):  # noqa: F811
-    project = await create_project(client, people["headers"]["maria"], "PRJ-BASE")
+    project = await create_project(client, people["headers"]["ana"], "PRJ-BASE")
     await assign(client, people, project, "pedro")
     await assign(client, people, project, "juan")
     return project
@@ -96,7 +96,7 @@ async def test_the_projects_contractor_cannot_upload(client, people, project_id,
 
 
 async def test_the_manager_uploads_to_the_chosen_project(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
-    second = await create_project(client, people["headers"]["maria"], "PRJ-SECOND")
+    second = await create_project(client, people["headers"]["ana"], "PRJ-SECOND")
 
     response = await upload(client, people["headers"]["ana"], second)
 
@@ -106,7 +106,14 @@ async def test_the_manager_uploads_to_the_chosen_project(client, people, project
     assert detail["pert_cpm"] is None  # the other project is untouched
 
 
-@pytest.mark.parametrize("username", ["maria", "ana", "juan", "pedro"])
+async def test_the_admin_sees_no_project_details_or_files(client, people, project_id, storage) -> None:  # noqa: F811
+    assert (await upload(client, people["headers"]["ana"], project_id)).status_code == 201
+    maria = people["headers"]["maria"]
+    assert (await client.get(f"/api/v1/projects/{project_id}", headers=maria)).status_code == 403
+    assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=maria)).status_code == 403
+
+
+@pytest.mark.parametrize("username", ["ana", "juan", "pedro"])
 async def test_project_users_see_project_details_and_baseline(client, people, project_id, storage, username) -> None:  # noqa: F811
     before = await client.get(f"/api/v1/projects/{project_id}", headers=people["headers"][username])
     assert before.status_code == 200
@@ -145,11 +152,11 @@ async def test_pending_and_signed_out_users_cannot_see_projects(client, people, 
 
 
 async def test_missing_baseline_and_unknown_project(client, people, project_id, storage) -> None:  # noqa: F811
-    maria = people["headers"]["maria"]
-    missing = await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=maria)
+    ana = people["headers"]["ana"]
+    missing = await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=ana)
     assert missing.status_code == 404
     assert missing.json()["detail"] == "This project has no PERT-CPM baseline yet."
-    assert (await client.get(f"/api/v1/projects/{uuid.uuid4()}", headers=maria)).status_code == 404
+    assert (await client.get(f"/api/v1/projects/{uuid.uuid4()}", headers=ana)).status_code == 404
 
 
 async def test_image_opens_in_the_browser_and_office_files_download(client, people, project_id, storage) -> None:  # noqa: F811
@@ -163,7 +170,7 @@ async def test_image_opens_in_the_browser_and_office_files_download(client, peop
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("[Content_Types].xml", "<Types/>")
         archive.writestr("xl/workbook.xml", "<workbook/>")
-    second = await create_project(client, people["headers"]["maria"], "PRJ-XLSX")
+    second = await create_project(client, people["headers"]["ana"], "PRJ-XLSX")
     await assign(client, people, second, "pedro")
     assert (await upload(client, people["headers"]["ana"], second, filename="pert-cpm.xlsx", content=buffer.getvalue())).status_code == 201
     sheet = await client.get(f"/api/v1/projects/{second}/pert-cpm/file", headers=people["headers"]["pedro"])

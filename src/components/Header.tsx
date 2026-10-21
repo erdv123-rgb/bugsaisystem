@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { isNavItemActive, NAV_ITEMS } from "@/lib/navigation";
+import { isNavItemActive, navItemsFor } from "@/lib/navigation";
 import BrandLogo from "./BrandLogo";
 import "@/styles/header.css";
 
 // Shared site header for signed-in pages: logo on the left, main navigation on the right.
-// Rendered once by src/app/dashboard/layout.tsx.
-export default function Header() {
+// Rendered once by src/app/dashboard/layout.tsx, with the signed-in user's role (items such as
+// Projects are hidden from roles that may not open them; the backend checks again).
+export default function Header({ role }: { role: string | null }) {
   const pathname = usePathname();
 
   return (
@@ -18,7 +19,7 @@ export default function Header() {
       </div>
       <nav className="site-nav" aria-label="Main">
         <ul className="site-nav-list">
-          {NAV_ITEMS.map((item) => {
+          {navItemsFor(role).map((item) => {
             const active = isNavItemActive(pathname, item);
             return (
               <li key={item.label}>

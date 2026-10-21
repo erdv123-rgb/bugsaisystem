@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import DashboardShell from "@/components/DashboardShell";
 import ProjectLogbooks from "@/components/ProjectLogbooks";
 import { getSignedInUser } from "@/lib/dashboard";
+import { canOpenProjects } from "@/lib/roles";
 import { canEditLogbooks, canViewLogbooks } from "@/lib/daily-logbooks";
 import { isUuid } from "@/lib/ids";
 import { manilaToday } from "@/lib/local-date";
@@ -21,6 +22,7 @@ export default async function ProjectLogbooksPage({ params }: { params: Promise<
   const user = await getSignedInUser();
   if (!user) redirect("/");
   if (user.role === "pending") redirect("/dashboard/pending");
+  if (!canOpenProjects(user.role)) redirect("/dashboard"); // the admin: accounts and security only
 
   const { projectId } = await params;
   if (!isUuid(projectId)) notFound();

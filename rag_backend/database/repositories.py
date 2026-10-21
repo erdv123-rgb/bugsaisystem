@@ -22,7 +22,7 @@ from rag_backend.database.models import (
     User,
 )
 from rag_backend.services.progress import NOTIFIED_STATUSES
-from rag_backend.services.roles import NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
+from rag_backend.services.roles import ADMIN, NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
 
 # Project files (any document_type: the PERT-CPM baseline and revisions, Daily Logbook scans)
 # are managed on the project pages and removed only with their project (or, for an unverified
@@ -114,9 +114,11 @@ class DocumentMetadataRepository:
         return await self.session.get(DocumentMetadata, file_id)
 
     async def list_all_documents(self, limit: int = 500) -> list[DocumentMetadata]:
-        """All documents' metadata, newest first (admin use only)."""
+        """Every user's personal workspace documents, newest first (admin use only). Project
+        files (PERT-CPM, logbook scans) are project data and never listed here."""
         stmt = (
             select(DocumentMetadata)
+            .where(_WORKSPACE_DOCUMENT)
             .order_by(DocumentMetadata.upload_date.desc(), DocumentMetadata.filename)
             .limit(limit)
         )
@@ -124,7 +126,8 @@ class DocumentMetadataRepository:
         return list(result.scalars().all())
 
     async def count_all_documents(self) -> int:
-        result = await self.session.execute(select(func.count()).select_from(DocumentMetadata))
+        """Personal workspace documents of all users (project files are not counted)."""
+        result = await self.session.execute(select(func.count()).select_from(DocumentMetadata).where(_WORKSPACE_DOCUMENT))
         return int(result.scalar_one())
 
     async def has_documents(self, user_id: str) -> bool:
@@ -358,11 +361,11 @@ class ProjectRepository:
         return list(result.scalars().all())
 
     async def list_assignable_users(self, project_id: uuid.UUID) -> list[User]:
-        """Active users with an assigned role who are not yet members of the project."""
+        """Active users with a project role (not pending, not admin) who are not yet members."""
         members = select(ProjectMember.user_id).where(ProjectMember.project_id == project_id)
         stmt = (
             select(User)
-            .where(User.is_active.is_(True), User.role != PENDING, User.id.not_in(members))
+            .where(User.is_active.is_(True), User.role.not_in((PENDING, ADMIN)), User.id.not_in(members))
             .order_by(User.username)
         )
         result = await self.session.execute(stmt)

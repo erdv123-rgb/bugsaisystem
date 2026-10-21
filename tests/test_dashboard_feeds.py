@@ -34,7 +34,7 @@ async def manager_project(client, people, code="PRJ-FEED-1") -> str:  # noqa: F8
 
 
 async def assign(client, people, project: str, username: str) -> None:  # noqa: F811
-    response = await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][username]}, headers=people["headers"]["maria"])
+    response = await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][username]}, headers=people["headers"]["ana"])
     assert response.status_code == 201, response.text
 
 
@@ -72,7 +72,7 @@ async def notifications(client, headers) -> list[dict]:
 
 async def test_the_managers_own_uploads_create_no_alert(client, people, storage) -> None:  # noqa: F811
     project = await manager_project(client, people)  # project created together with its baseline
-    later = await create_project(client, people["headers"]["maria"], "PRJ-FEED-2")
+    later = await create_project(client, people["headers"]["ana"], "PRJ-FEED-2")
     response = await client.post(f"/api/v1/projects/{later}/documents", headers=people["headers"]["ana"], data={"document_type": "pert_cpm"}, files={"file": ("plan.pdf", PDF)})
     assert response.status_code == 201, response.text
     assert (await upload_revision(client, people["headers"]["ana"], project)).status_code == 201
@@ -124,7 +124,7 @@ async def test_only_managers_upload_revisions(client, people, storage, session_f
         assert (await upload_revision(client, people["headers"][username], project)).status_code == 403, username
     lea, _ = await second_contractor(client, session_factory)
     assert (await upload_revision(client, lea, project)).status_code == 403
-    no_file = await create_project(client, people["headers"]["maria"], "PRJ-NOFILE")
+    no_file = await create_project(client, people["headers"]["ana"], "PRJ-NOFILE")
     assert (await upload_revision(client, people["headers"]["ana"], no_file)).status_code == 409
     assert (await client.get(f"/api/v1/projects/{project}/pert-cpm/revisions", headers=people["headers"]["ana"])).json() == []
 
@@ -172,7 +172,7 @@ async def test_the_manager_may_confirm_their_own_upload(client, people, storage,
         users = UserRepository(session)
         inactive = await users.create_user("old", hash_password("old-password-123"), role="contractor")
         await users.update_user(inactive, is_active=False)
-    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": str(inactive.id)}, headers=people["headers"]["maria"])
+    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": str(inactive.id)}, headers=people["headers"]["ana"])
     revision = (await upload_revision(client, people["headers"]["ana"], project)).json()
     response = await review(client, people["headers"]["ana"], project, revision["id"], note="Verified with the contractor before uploading.")
     assert response.status_code == 200, response.text
@@ -289,7 +289,7 @@ async def test_notifications_follow_project_membership(client, people, storage) 
     project = await manager_project(client, people)
     await send_letter(client, people["headers"]["ana"], project, people["ids"]["pedro"])
     assert len((await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()["notifications"]) == 1
-    removed = await client.delete(f"/api/v1/projects/{project}/members/{people['ids']['pedro']}", headers=people["headers"]["maria"])
+    removed = await client.delete(f"/api/v1/projects/{project}/members/{people['ids']['pedro']}", headers=people["headers"]["ana"])
     assert removed.status_code == 200, removed.text
     assert (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()["notifications"] == []
 
@@ -300,7 +300,7 @@ async def test_notifications_follow_project_membership(client, people, storage) 
 async def test_general_weather_works_with_no_projects(client, people, weather, session_factory) -> None:  # noqa: F811
     async with session_factory() as session:
         assert (await session.execute(select(func.count()).select_from(Project))).scalar_one() == 0
-    for username in ("maria", "ana", "juan", "pedro"):
+    for username in ("ana", "juan", "pedro"):
         response = await client.get("/api/v1/weather", params={"latitude": 14.5995, "longitude": 120.9842}, headers=people["headers"][username])
         assert response.status_code == 200, (username, response.text)
         body = response.json()
@@ -315,6 +315,7 @@ async def test_general_weather_works_with_no_projects(client, people, weather, s
 async def test_general_weather_errors_and_access(client, people, weather) -> None:  # noqa: F811
     good = {"latitude": 14.6, "longitude": 121.0}
     assert (await client.get("/api/v1/weather", params=good, headers=people["headers"]["nobody"])).status_code == 403
+    assert (await client.get("/api/v1/weather", params=good, headers=people["headers"]["maria"])).status_code == 403  # the admin: accounts only
     assert (await client.get("/api/v1/weather", params=good)).status_code == 401
     assert (await client.get("/api/v1/weather", params={"latitude": 95, "longitude": 121}, headers=people["headers"]["juan"])).status_code == 422
     assert (await client.get("/api/v1/weather", params={"latitude": 14.6}, headers=people["headers"]["juan"])).status_code == 422
@@ -344,15 +345,17 @@ async def test_general_location_never_becomes_a_project_location(client, people,
 
 
 async def test_revision_files_stay_out_of_the_document_workspace(client, people, storage) -> None:  # noqa: F811
-    """A revision is a project file: never listed in the workspace and never deleted there (409),
-    also not by an admin; it is removed only with its project."""
+    """A revision is a project file: never listed in the workspace and never deleted there (409);
+    the admin never sees it (404); it is removed only with its project."""
     project = await manager_project(client, people)
     revision = (await upload_revision(client, people["headers"]["ana"], project)).json()
     assert (await client.get("/api/v1/documents", headers=people["headers"]["ana"])).json() == []
-    for username, path in (("ana", f"/api/v1/documents/{revision['file_id']}"), ("maria", f"/api/v1/admin/documents/{revision['file_id']}")):
-        response = await client.delete(path, headers=people["headers"][username])
-        assert response.status_code == 409, username
-        assert response.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
+    response = await client.delete(f"/api/v1/documents/{revision['file_id']}", headers=people["headers"]["ana"])
+    assert response.status_code == 409
+    assert response.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
+    maria = people["headers"]["maria"]
+    assert (await client.delete(f"/api/v1/admin/documents/{revision['file_id']}", headers=maria)).status_code == 404
+    assert (await client.get("/api/v1/admin/documents", headers=maria)).json() == []
     listed = await client.get(f"/api/v1/projects/{project}/pert-cpm/revisions", headers=people["headers"]["ana"])
     assert [item["id"] for item in listed.json()] == [revision["id"]]
     assert (await client.get(f"/api/v1/projects/{project}/pert-cpm/revisions/{revision['id']}/file", headers=people["headers"]["ana"])).content == REVISED_PDF

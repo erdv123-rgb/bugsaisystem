@@ -19,6 +19,12 @@ export const DASHBOARD_PATHS: Record<string, string> = {
 
 export type DashboardSlug = "admin" | "site-engineer" | "manager" | "contractor" | "pending";
 
+/** Roles that work with projects (WORKSPACE_ROLES in the backend). The admin manages accounts
+ *  and security only and never sees project data; pending users have no access. */
+export function canOpenProjects(role: string): boolean {
+  return role === "manager" || role === "site_engineer" || role === "contractor";
+}
+
 /** Where a signed-in user with this role belongs. Unknown roles go to the sign-in page. */
 export function dashboardPathFor(role: unknown): string {
   return typeof role === "string" && Object.hasOwn(DASHBOARD_PATHS, role) ? DASHBOARD_PATHS[role] : "/";

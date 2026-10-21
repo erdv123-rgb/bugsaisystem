@@ -220,12 +220,13 @@ async def test_project_access_after_submission(client, people, storage) -> None:
     project_id = (await submit(client, people["headers"]["ana"])).json()["id"]
     path = f"/api/v1/projects/{project_id}"
 
-    # Admins and managers monitor every project; others need membership.
-    for username in ("maria", "ana"):
-        assert (await client.get(path, headers=people["headers"][username])).status_code == 200
+    # Managers monitor every project; site engineers and contractors need membership; the admin
+    # (accounts only) and pending users have no project access.
+    assert (await client.get(path, headers=people["headers"]["ana"])).status_code == 200
     for username in ("juan", "pedro"):
         assert (await client.get(path, headers=people["headers"][username])).status_code == 404, username
-    assert (await client.get(path, headers=people["headers"]["nobody"])).status_code == 403
+    for username in ("maria", "nobody"):
+        assert (await client.get(path, headers=people["headers"][username])).status_code == 403, username
 
     # Existing project assignment adds a site engineer, who can then monitor it.
     added = await client.post(f"{path}/members", json={"user_id": people["ids"]["juan"]}, headers=people["headers"]["ana"])

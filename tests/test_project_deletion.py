@@ -90,7 +90,7 @@ async def full_project(client, people, project, model) -> None:  # noqa: F811
 async def two_projects(client, people, project_id, model, session_factory):  # noqa: F811
     """The project to delete (every kind of data) and another project with its own data."""
     await full_project(client, people, project_id, model)
-    other = await create_project(client, people["headers"]["maria"], "PRJ-KEEP")
+    other = await create_project(client, people["headers"]["ana"], "PRJ-KEEP")
     await assign(client, people, other, "pedro")
     await save_activities(client, people, other)
     before = await rows(session_factory, project_id)

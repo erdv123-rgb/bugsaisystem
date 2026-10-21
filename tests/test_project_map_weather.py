@@ -84,13 +84,13 @@ async def _no_sleep(_seconds: float) -> None:
 
 
 async def project_with(client, people, code: str, *, coordinates: bool, member: str | None = None) -> str:  # noqa: F811
-    project = await create_project(client, people["headers"]["maria"], code)
+    project = await create_project(client, people["headers"]["ana"], code)
     if coordinates:
         response = await client.patch(location_url(project), json={"latitude": LAT, "longitude": LON}, headers=people["headers"]["ana"])
         assert response.status_code == 200, response.text
     if member:
         response = await client.post(
-            f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][member]}, headers=people["headers"]["maria"]
+            f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][member]}, headers=people["headers"]["ana"]
         )
         assert response.status_code == 201, response.text
     return project
@@ -140,7 +140,7 @@ async def test_weather_uses_the_project_coordinates_and_returns_seven_days(clien
 
 async def test_no_coordinates_means_no_weather_request(client, people, weather) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-W2", coordinates=False)
-    response = await client.get(weather_url(project), headers=people["headers"]["maria"])
+    response = await client.get(weather_url(project), headers=people["headers"]["ana"])
     assert response.status_code == 200
     assert response.json()["status"] == "no-coordinates"
     assert response.json()["daily"] == []
@@ -150,7 +150,7 @@ async def test_no_coordinates_means_no_weather_request(client, people, weather) 
 async def test_forecast_is_cached_between_page_loads(client, people, weather) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-W3", coordinates=True)
     for _ in range(3):
-        assert (await client.get(weather_url(project), headers=people["headers"]["maria"])).status_code == 200
+        assert (await client.get(weather_url(project), headers=people["headers"]["ana"])).status_code == 200
     assert len(weather.requests) == 1
 
 
@@ -168,7 +168,7 @@ async def test_forecast_is_cached_between_page_loads(client, people, weather) ->
 async def test_weather_failures_are_reported_not_invented(client, people, weather, handler) -> None:  # noqa: F811
     weather.handler = handler
     project = await project_with(client, people, "PRJ-W4", coordinates=True)
-    response = await client.get(weather_url(project), headers=people["headers"]["maria"])
+    response = await client.get(weather_url(project), headers=people["headers"]["ana"])
     assert response.status_code == 503
     assert response.json() == {"detail": "The weather forecast could not be loaded right now. Please try again later."}
 
@@ -176,17 +176,18 @@ async def test_weather_failures_are_reported_not_invented(client, people, weathe
 async def test_failed_forecast_is_not_cached(client, people, weather) -> None:  # noqa: F811
     weather.handler = lambda request: httpx.Response(502)
     project = await project_with(client, people, "PRJ-W5", coordinates=True)
-    assert (await client.get(weather_url(project), headers=people["headers"]["maria"])).status_code == 503
+    assert (await client.get(weather_url(project), headers=people["headers"]["ana"])).status_code == 503
     weather.handler = lambda request: httpx.Response(200, json=open_meteo_body())
-    assert (await client.get(weather_url(project), headers=people["headers"]["maria"])).status_code == 200
+    assert (await client.get(weather_url(project), headers=people["headers"]["ana"])).status_code == 200
 
 
 async def test_weather_notes_for_site_engineer_and_manager_only(client, people, weather) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-W6", coordinates=True, member="pedro")
-    for username in ("maria", "ana"):
-        body = (await client.get(weather_url(project), headers=people["headers"][username])).json()
-        assert body["advisories"], username
-        assert body["missing_project_data"], username
+    body = (await client.get(weather_url(project), headers=people["headers"]["ana"])).json()
+    assert body["advisories"]
+    assert body["missing_project_data"]
+    # The admin manages accounts only: no project data at all.
+    assert (await client.get(weather_url(project), headers=people["headers"]["maria"])).status_code == 403
     contractor = (await client.get(weather_url(project), headers=people["headers"]["pedro"])).json()
     assert contractor["status"] == "ok" and len(contractor["daily"]) == 7
     assert contractor["advisories"] is None
@@ -200,7 +201,7 @@ async def test_weather_follows_project_access(client, people, weather) -> None: 
         assert (await client.get(weather_url(project), headers=people["headers"][username])).status_code == 404
     assert (await client.get(weather_url(project), headers=people["headers"]["nobody"])).status_code == 403
     assert (await client.get(weather_url(project))).status_code == 401
-    assert (await client.get(weather_url("00000000-0000-4000-8000-000000000000"), headers=people["headers"]["maria"])).status_code == 404
+    assert (await client.get(weather_url("00000000-0000-4000-8000-000000000000"), headers=people["headers"]["ana"])).status_code == 404
     assert weather.requests == []
 
 
@@ -220,7 +221,7 @@ async def test_the_manager_sets_the_location(client, people) -> None:  # noqa: F
 
 async def test_who_may_not_set_the_location(client, people) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-L3", coordinates=False, member="juan")
-    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["maria"])
+    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["ana"])
     other = await project_with(client, people, "PRJ-L3B", coordinates=False)
     body = {"latitude": LAT, "longitude": LON}
     # Only managers set the location: admins, site engineers and the project's own contractor
@@ -230,21 +231,21 @@ async def test_who_may_not_set_the_location(client, people) -> None:  # noqa: F8
     # The role check comes first, also on a project the contractor is not a member of.
     assert (await client.patch(location_url(other), json=body, headers=people["headers"]["pedro"])).status_code == 403
     assert (await client.patch(location_url(project), json=body)).status_code == 401
-    detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["maria"])).json()
+    detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])).json()
     assert (detail["latitude"], detail["longitude"]) == (None, None)
 
 
 async def test_a_new_project_gets_coordinates_from_a_manager_only(client, people) -> None:  # noqa: F811
     details = {"project_code": "PRJ-L6", "name": "Located", "location": "Tuguegarao City", "start_date": "2026-01-01", "end_date": "2026-12-31"}
-    refused = await client.post("/api/v1/projects", json={**details, "latitude": LAT, "longitude": LON}, headers=people["headers"]["maria"])
-    assert refused.status_code == 403
-    assert refused.json()["detail"] == "Only a manager can set the project location."
-    assert (await client.get("/api/v1/projects", headers=people["headers"]["maria"])).json() == []  # nothing was created
+    # Only managers create projects at all, so only they ever send coordinates with one.
+    for username in ("maria", "juan"):
+        refused = await client.post("/api/v1/projects", json={**details, "latitude": LAT, "longitude": LON}, headers=people["headers"][username])
+        assert refused.status_code == 403, username
+    assert (await client.get("/api/v1/projects", headers=people["headers"]["ana"])).json() == []  # nothing was created
     created = await client.post("/api/v1/projects", json={**details, "latitude": LAT, "longitude": LON}, headers=people["headers"]["ana"])
     assert created.status_code == 201, created.text
     assert (created.json()["latitude"], created.json()["longitude"]) == (LAT, LON)
-    # Without coordinates the admin still creates projects as before.
-    plain = await client.post("/api/v1/projects", json={**details, "project_code": "PRJ-L7"}, headers=people["headers"]["maria"])
+    plain = await client.post("/api/v1/projects", json={**details, "project_code": "PRJ-L7"}, headers=people["headers"]["ana"])
     assert plain.status_code == 201, plain.text
 
 
@@ -264,7 +265,7 @@ async def test_invalid_locations_are_rejected(client, people, body) -> None:  # 
     project = await project_with(client, people, "PRJ-L4", coordinates=False)
     response = await client.patch(location_url(project), json=body, headers=people["headers"]["ana"])
     assert response.status_code == 422
-    detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["maria"])).json()
+    detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])).json()
     assert (detail["latitude"], detail["longitude"]) == (None, None)
 
 
@@ -314,7 +315,7 @@ async def test_address_search_no_match_and_failure(client, people, geocoder) -> 
 
 async def test_address_search_access(client, people, geocoder) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-G4", coordinates=False, member="juan")
-    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["maria"])
+    await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"]["pedro"]}, headers=people["headers"]["ana"])
     # The address search is for setting the location: managers only.
     for username in ("maria", "juan", "pedro", "nobody"):
         assert (await client.get(geocode_url(project), headers=people["headers"][username])).status_code == 403, username

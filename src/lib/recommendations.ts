@@ -22,7 +22,7 @@ export type ProjectRecommendations = {
 
 /** Who is offered recommendations; the backend checks again (with project access). */
 export function canRequestRecommendations(role: string): boolean {
-  return role === "admin" || role === "manager" || role === "site_engineer";
+  return role === "manager" || role === "site_engineer";
 }
 
 export function recommendationsUrl(projectId: string): string {

@@ -8,19 +8,24 @@ const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url),
 const VALID = { ...EMPTY_PROJECT_FORM, project_code: " PRJ-1 ", name: " Science Building ", location: " Tuguegarao ", start_date: "2026-01-05", end_date: "2026-12-20" };
 
 describe("project assignment access (what the page offers; the backend still decides)", () => {
-  it("gives admins and managers every project and project creation", () => {
-    assert.equal(assignmentAccess("admin"), "all");
+  it("gives managers every project, project creation and member management", () => {
     assert.equal(assignmentAccess("manager"), "all");
   });
 
-  it("gives site engineers their own projects only", () => {
-    assert.equal(assignmentAccess("site_engineer"), "own");
+  it("shows site engineers the members of their own projects, read-only", () => {
+    assert.equal(assignmentAccess("site_engineer"), "view");
+    const panel = source("src/components/ProjectAssignment.tsx");
+    assert.match(panel, /const manage = access === "all";/);
+    assert.match(panel, /\{manage && <button type="button" className="button-quiet" onClick=\{\(\) => removeMember\(member\)\}/);
+    assert.match(panel, /\{manage \? \(\s*<>\s*<h3>Add member<\/h3>/);
+    // Site engineers never ask for the assignable users (the backend refuses them).
+    assert.match(panel, /manage \? requestJson<AssignableUser\[\]>\(`\/api\/projects\/\$\{projectId\}\/assignable-users`/);
   });
 
-  it("gives contractors and pending users no assignment controls", () => {
-    assert.equal(assignmentAccess("contractor"), "none");
-    assert.equal(assignmentAccess("pending"), "none");
-    assert.equal(assignmentAccess("unknown"), "none");
+  it("gives the admin, contractors and pending users no assignment page", () => {
+    for (const role of ["admin", "contractor", "pending", "unknown"]) assert.equal(assignmentAccess(role), "none", role);
+    const page = source("src/app/dashboard/projects/assign/page.tsx");
+    assert.match(page, /if \(!canOpenProjects\(user\.role\)\) redirect\("\/dashboard"\);/);
   });
 });
 

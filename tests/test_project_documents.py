@@ -28,7 +28,7 @@ async def assign(client, people, project_id: str, username: str) -> None:  # noq
     response = await client.post(
         f"/api/v1/projects/{project_id}/members",
         json={"user_id": people["ids"][username]},
-        headers=people["headers"]["maria"],
+        headers=people["headers"]["ana"],
     )
     assert response.status_code == 201, response.text
 
@@ -54,7 +54,7 @@ def stored_files(storage: DocumentStorage) -> list:
 
 @pytest.fixture
 async def project_id(client, people):  # noqa: F811
-    project = await create_project(client, people["headers"]["maria"], "PRJ-PERT")
+    project = await create_project(client, people["headers"]["ana"], "PRJ-PERT")
     await assign(client, people, project, "pedro")
     return project
 
@@ -158,17 +158,19 @@ async def test_existing_file_validation_applies(client, people, project_id, stor
 
 async def test_the_baseline_cannot_be_deleted_from_the_document_workspace(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
     file_id = (await upload_pert(client, people["headers"]["ana"], project_id)).json()["file_id"]
-    # Not listed in the uploader's workspace, and neither the uploader nor an admin can delete it.
+    # Not listed in the uploader's workspace, and the uploader cannot delete it there.
     assert (await client.get("/api/v1/documents", headers=people["headers"]["ana"])).json() == []
-    for username, path in (("ana", f"/api/v1/documents/{file_id}"), ("maria", f"/api/v1/admin/documents/{file_id}")):
-        response = await client.delete(path, headers=people["headers"][username])
-        assert response.status_code == 409, username
-        assert response.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
+    response = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["ana"])
+    assert response.status_code == 409
+    assert response.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
     # Another user gets the same 404 as for a missing document.
     assert (await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])).status_code == 404
-    # The admin documents page still lists it.
-    listed = (await client.get("/api/v1/admin/documents", headers=people["headers"]["maria"])).json()
-    assert [item["file_id"] for item in listed] == [file_id]
+    # Project files are project data: the admin documents page neither lists nor deletes them.
+    maria = people["headers"]["maria"]
+    assert (await client.get("/api/v1/admin/documents", headers=maria)).json() == []
+    assert (await client.delete(f"/api/v1/admin/documents/{file_id}", headers=maria)).status_code == 404
+    overview = (await client.get("/api/v1/dashboards/admin", headers=maria)).json()["admin"]
+    assert overview["documents_total"] == 0  # project files are not counted either
 
     assert len(stored_files(storage)) == 1
     async with session_factory() as session:

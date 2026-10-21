@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import AdminConsole from "@/components/AdminConsole";
 import DashboardShell from "@/components/DashboardShell";
-import GeneralWeather from "@/components/GeneralWeather";
 import DocumentWorkspace from "@/components/DocumentWorkspace";
 import StatGrid from "@/components/StatGrid";
 import { loadDashboard } from "@/lib/dashboard";
@@ -10,6 +9,9 @@ import "@/styles/dashboards/admin.css";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Admin dashboard" };
 
+// The admin manages accounts and security only: approving accounts, roles, deactivation and
+// the users' personal documents. Projects and their data (files, schedules, logbooks,
+// progress, weather) are not shown to the admin; the backend refuses them too.
 export default async function AdminDashboard() {
   // Only an admin gets data here; anyone else is redirected to their own dashboard.
   const data = await loadDashboard("admin");
@@ -19,8 +21,8 @@ export default async function AdminDashboard() {
     <DashboardShell
       className="dash-admin"
       kicker="Admin dashboard"
-      title="Manage users, roles and documents."
-      intro="See the system at a glance, approve new accounts, assign roles and manage the documents in the system."
+      title="Manage accounts and security."
+      intro="Approve new accounts, assign roles, deactivate accounts and manage the users' personal documents. Projects are managed by the managers."
       username={data.username}
       role={data.role}
     >
@@ -31,15 +33,11 @@ export default async function AdminDashboard() {
             { label: "Users", value: overview.users_total },
             { label: "Pending approval", value: overview.pending_users, alert: overview.pending_users > 0 },
             { label: "Deactivated", value: overview.inactive_users },
-            { label: "Documents (all users)", value: overview.documents_total },
+            { label: "Personal documents (all users)", value: overview.documents_total },
             { label: "Vector store", value: overview.vector_store === "ok" ? "Online" : "Offline", alert: overview.vector_store !== "ok" },
           ]}
         />
       )}
-
-      <div className="md-stack">
-        <GeneralWeather />
-      </div>
 
       <AdminConsole currentUsername={data.username} />
 

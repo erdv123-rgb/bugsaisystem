@@ -49,7 +49,7 @@ const SCAN_EXTENSIONS = ["pdf", "jpg", "jpeg", "png"];
 export const canEditLogbooks = (role: string) => role === "site_engineer";
 /** Contractors see no daily logbooks, scans or line links (only the progress computed from
  *  them); the backend refuses them too (LOGBOOK_VIEWER_ROLES). */
-export const canViewLogbooks = (role: string) => role === "admin" || role === "manager" || role === "site_engineer";
+export const canViewLogbooks = (role: string) => role === "manager" || role === "site_engineer";
 
 // --- URLs ----------------------------------------------------------------------------------------
 

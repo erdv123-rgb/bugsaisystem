@@ -44,9 +44,9 @@ describe("main dashboard sections by role (the backend also refuses other roles)
     }
   });
 
-  it("gives every working role the general weather, but not pending users", () => {
-    for (const role of ["admin", "manager", "site-engineer", "contractor"]) assert.match(page(role), /<GeneralWeather \/>/, role);
-    assert.doesNotMatch(page("pending"), /GeneralWeather/);
+  it("gives every project role the general weather, but not the admin or pending users", () => {
+    for (const role of ["manager", "site-engineer", "contractor"]) assert.match(page(role), /<GeneralWeather \/>/, role);
+    for (const role of ["admin", "pending"]) assert.doesNotMatch(page(role), /GeneralWeather/, role);
   });
 
   it("keeps the existing dashboard content", () => {

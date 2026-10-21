@@ -9,22 +9,25 @@ import { canUploadPertCpm } from "@/lib/pert-cpm-upload";
 import { canDeleteProjects, deletedMessage } from "@/lib/project-deletion";
 import { canEditProjectLocation } from "@/lib/project-location";
 import { loadAllProjects, loadMyProjects } from "@/lib/projects";
+import { canOpenProjects } from "@/lib/roles";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Project assignment" };
 
-// Project assignment / management. Admins and managers see every project and may create
-// projects; site engineers see their own projects. Contractors and pending users have no
-// assignment controls. The backend checks every request again, whatever this page shows.
+// Project assignment / management. Managers see every project, create projects and manage
+// members; site engineers see the members of their own projects. The admin (accounts and
+// security only) has no project pages; contractors and pending users have no assignment
+// view. The backend checks every request again, whatever this page shows.
 export default async function ProjectAssignmentPage({ searchParams }: { searchParams: Promise<{ [key: string]: string | string[] | undefined }> }) {
   const user = await getSignedInUser();
   if (!user) redirect("/");
   if (user.role === "pending") redirect("/dashboard/pending");
+  if (!canOpenProjects(user.role)) redirect("/dashboard");
   const access = assignmentAccess(user.role);
 
   if (access === "none") {
     return (
-      <DashboardShell className="dash-projects" kicker="Projects" title="Project assignment." intro="Project members are managed by administrators, managers and site engineers." username={user.username} role={user.role}>
+      <DashboardShell className="dash-projects" kicker="Projects" title="Project assignment." intro="Project members are managed by the managers." username={user.username} role={user.role}>
         <section className="workspace" aria-label="No access">
           <div className="panel">
             <h2>No assignment access</h2>
@@ -44,7 +47,7 @@ export default async function ProjectAssignmentPage({ searchParams }: { searchPa
       className="dash-projects"
       kicker="Projects"
       title="Project assignment."
-      intro={access === "all" ? "Create projects and choose who works on each one." : "Manage the members of the projects you are assigned to."}
+      intro={access === "all" ? "Create projects and choose who works on each one." : "See who works on the projects you are assigned to."}
       username={user.username}
       role={user.role}
     >

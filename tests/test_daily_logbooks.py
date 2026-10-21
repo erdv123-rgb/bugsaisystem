@@ -131,7 +131,7 @@ def model(client):
 @pytest.fixture
 async def project_id(client, people, storage, model):  # noqa: F811
     """A project with juan (site engineer) and pedro (contractor) as members; rosa is not a member."""
-    project = await create_project(client, people["headers"]["maria"], "PRJ-LOG")
+    project = await create_project(client, people["headers"]["ana"], "PRJ-LOG")
     await assign(client, people, project, "juan")
     await assign(client, people, project, "pedro")
     return project
@@ -288,9 +288,12 @@ async def test_an_unreadable_field_stays_empty_and_is_flagged(client, people, pr
 # --- Viewing ----------------------------------------------------------------------------------
 
 
-async def test_members_managers_and_admins_can_view(client, people, project_id, storage) -> None:  # noqa: F811
+async def test_member_site_engineers_and_managers_can_view(client, people, project_id, storage) -> None:  # noqa: F811
     logbook = (await upload(client, people["headers"]["juan"], project_id)).json()
-    for username in ("juan", "ana", "maria"):
+    # The admin manages accounts only and sees no logbook, scan or link.
+    for path in (url(project_id), url(project_id, logbook["id"]), url(project_id, logbook["id"], "file"), url(project_id, logbook["id"], "links")):
+        assert (await client.get(path, headers=people["headers"]["maria"])).status_code == 403, path
+    for username in ("juan", "ana"):
         headers = people["headers"][username]
         listed = await client.get(url(project_id), headers=headers)
         assert listed.status_code == 200, (username, listed.text)
@@ -327,8 +330,9 @@ async def test_logbook_scans_stay_out_of_the_document_workspace(client, people, 
     assert (await client.get("/api/v1/documents", headers=people["headers"]["juan"])).json() == []
     own = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])
     assert own.status_code == 409 and own.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
+    # The admin never sees project files: the same 404 as a missing document.
     admin = await client.delete(f"/api/v1/admin/documents/{file_id}", headers=people["headers"]["maria"])
-    assert admin.status_code == 409 and admin.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
+    assert admin.status_code == 404
     assert (await client.get(url(project_id, logbook["id"], "file"), headers=people["headers"]["juan"])).status_code == 200
 
 

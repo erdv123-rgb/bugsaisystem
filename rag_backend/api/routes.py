@@ -759,16 +759,15 @@ async def admin_delete_document(
 ) -> DeletedDocumentResponse:
     documents = DocumentMetadataRepository(db_session)
     document = await documents.get_document(file_id)
-    if document is None:
+    # Project files are project data, which admins do not see: the same answer as a missing file.
+    if document is None or document.document_type is not None:
         raise HTTPException(status_code=404, detail="Document not found.")
-    if document.document_type is not None:  # listed here, but removed only with its project
-        raise HTTPException(status_code=409, detail=PROJECT_FILE_CONFLICT)
     return await _delete_document(file_id, documents, vector_store_service, document_storage)
 
 
 # --- Projects ---------------------------------------------------------------------------
-# Only admins and managers create projects and see the full project list. Everyone else
-# works with the projects they are a member of (GET /projects/me).
+# Only managers create projects and see the full project list. Site engineers and contractors
+# work with the projects they are a member of (GET /projects/me); admins see no project data.
 require_project_admin = require_roles(*PROJECT_ADMIN_ROLES)
 
 
@@ -903,9 +902,9 @@ def _project_response(project: Project) -> ProjectResponse:
 
 
 # --- Project members ------------------------------------------------------------------
-# Admins and managers can see and manage the members of every project. Everyone else
-# only sees projects they are a member of, and only site engineers among them may add
-# or remove members. Contractors and pending users never manage members.
+# Managers see and manage the members of every project. Site engineers and contractors see
+# the members of the projects they belong to but never change them. Admins and pending users
+# have no project access at all.
 
 require_member_manager = require_roles(*PROJECT_MEMBER_MANAGER_ROLES)
 
@@ -1011,6 +1010,8 @@ async def add_project_member(
             status_code=400,
             detail="This user is waiting for approval and cannot be assigned to a project.",
         )
+    if user.role == ADMIN:
+        raise HTTPException(status_code=400, detail="Administrators manage accounts only and cannot be project members.")
 
     projects = ProjectRepository(db_session)
     duplicate = HTTPException(status_code=409, detail="This user is already a member of this project.")

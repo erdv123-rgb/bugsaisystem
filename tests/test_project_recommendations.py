@@ -142,7 +142,7 @@ async def test_ungrounded_recommendations_are_withheld(client, people, weather, 
 
 async def test_no_model_call_without_weather_or_construction_data(client, people, weather, model) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-R3", coordinates=False)
-    body = (await client.post(url(project), headers=people["headers"]["maria"])).json()
+    body = (await client.post(url(project), headers=people["headers"]["ana"])).json()
     assert body["status"] == "insufficient-data"
     assert body["recommendations"] == []
     assert body["weather_status"] == "no-coordinates"
@@ -154,7 +154,7 @@ async def test_no_model_call_without_weather_or_construction_data(client, people
 async def test_weather_failure_means_no_model_call(client, people, weather, model) -> None:  # noqa: F811
     weather.handler = lambda request: httpx.Response(503)
     project = await project_with(client, people, "PRJ-R4", coordinates=True)
-    body = (await client.post(url(project), headers=people["headers"]["maria"])).json()
+    body = (await client.post(url(project), headers=people["headers"]["ana"])).json()
     assert body["status"] == "insufficient-data"
     assert body["weather_status"] == "unavailable"
     assert model.calls == []
@@ -163,14 +163,14 @@ async def test_weather_failure_means_no_model_call(client, people, weather, mode
 async def test_model_failure_is_reported_not_invented(client, people, weather, model) -> None:  # noqa: F811
     model.answer = RuntimeError("quota exceeded")
     project = await project_with(client, people, "PRJ-R5", coordinates=True)
-    response = await client.post(url(project), headers=people["headers"]["maria"])
+    response = await client.post(url(project), headers=people["headers"]["ana"])
     assert response.status_code == 503
     assert response.json() == {"detail": "AI recommendations could not be generated right now. Please try again later."}
 
 
 async def test_same_data_reuses_the_answer(client, people, weather, model) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-R6", coordinates=True)
-    first = (await client.post(url(project), headers=people["headers"]["maria"])).json()
+    first = (await client.post(url(project), headers=people["headers"]["ana"])).json()
     second = (await client.post(url(project), headers=people["headers"]["ana"])).json()
     assert len(model.calls) == 1
     assert (first["reused"], second["reused"]) == (False, True)
@@ -179,10 +179,10 @@ async def test_same_data_reuses_the_answer(client, people, weather, model) -> No
 
 async def test_recommendations_change_nothing(client, people, weather, model, session_factory) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-R7", coordinates=True)
-    before_detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["maria"])).json()
+    before_detail = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])).json()
     before_counts = await record_counts(session_factory)
-    assert (await client.post(url(project), headers=people["headers"]["maria"])).status_code == 200
-    assert (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["maria"])).json() == before_detail
+    assert (await client.post(url(project), headers=people["headers"]["ana"])).status_code == 200
+    assert (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])).json() == before_detail
     assert await record_counts(session_factory) == before_counts
 
 
@@ -194,7 +194,7 @@ async def test_recommendation_access(client, people, weather, model) -> None:  #
     assert (await client.post(url(project))).status_code == 401
     # A site engineer who is not a member gets the same answer as a missing project.
     assert (await client.post(url(project), headers=people["headers"]["rosa"])).status_code == 404
-    assert (await client.post(url("00000000-0000-4000-8000-000000000000"), headers=people["headers"]["maria"])).status_code == 404
+    assert (await client.post(url("00000000-0000-4000-8000-000000000000"), headers=people["headers"]["ana"])).status_code == 404
     assert model.calls == [] and weather.requests == []
 
 
@@ -280,8 +280,8 @@ def test_prompt_contains_only_facts_and_missing_data() -> None:
 
 async def test_location_change_gives_new_facts(client, people, weather, model) -> None:  # noqa: F811
     project = await project_with(client, people, "PRJ-R9", coordinates=True)
-    await client.post(url(project), headers=people["headers"]["maria"])
+    await client.post(url(project), headers=people["headers"]["ana"])
     await client.patch(location_url(project), json={"latitude": 16.0, "longitude": 120.5}, headers=people["headers"]["ana"])  # managers set the location
-    await client.post(url(project), headers=people["headers"]["maria"])
+    await client.post(url(project), headers=people["headers"]["ana"])
     assert len(model.calls) == 2  # new coordinates -> new forecast request and a new answer
     assert len(weather.requests) == 2

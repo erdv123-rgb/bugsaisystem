@@ -54,7 +54,7 @@ describe("AI construction recommendations (backend answer)", () => {
   });
 
   it("is offered to admins, managers and site engineers only (the backend checks again)", () => {
-    assert.equal(canRequestRecommendations("admin"), true);
+    assert.equal(canRequestRecommendations("admin"), false); // accounts and security only
     assert.equal(canRequestRecommendations("manager"), true);
     assert.equal(canRequestRecommendations("site_engineer"), true);
     assert.equal(canRequestRecommendations("contractor"), false);

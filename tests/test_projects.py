@@ -18,8 +18,8 @@ USERS = {
     "pedro": "contractor",
     "nobody": "pending",
 }
-PROJECT_CREATORS = ["maria", "ana"]  # admin and manager
-NOT_PROJECT_CREATORS = ["juan", "pedro"]  # site engineer and contractor
+PROJECT_CREATORS = ["ana"]  # manager
+NOT_PROJECT_CREATORS = ["maria", "juan", "pedro"]  # admin (accounts only), site engineer and contractor
 
 VALID_PROJECT = {
     "project_code": "PRJ-001",
@@ -83,25 +83,21 @@ async def test_create_project_strips_whitespace_and_defaults(client, people) -> 
 
 
 @pytest.mark.parametrize("username", PROJECT_CREATORS)
-async def test_admin_and_manager_can_create_a_project(client, people, username) -> None:
+async def test_the_manager_can_create_a_project(client, people, username) -> None:
     payload = {**VALID_PROJECT, "project_code": f"PRJ-{username}"}
-    if username == "maria":  # only managers set the location (also the coordinates of a new project)
-        refused = await client.post("/api/v1/projects", json=payload, headers=people[username])
-        assert refused.status_code == 403
-        payload = {key: value for key, value in payload.items() if key not in ("latitude", "longitude")}
     response = await client.post("/api/v1/projects", json=payload, headers=people[username])
     assert response.status_code == 201, response.text
 
 
 @pytest.mark.parametrize("username", NOT_PROJECT_CREATORS)
-async def test_site_engineer_and_contractor_cannot_create_a_project(client, people, session_factory, username) -> None:
+async def test_other_roles_cannot_create_a_project(client, people, session_factory, username) -> None:
     response = await client.post("/api/v1/projects", json=VALID_PROJECT, headers=people[username])
     assert response.status_code == 403
     assert response.json()["detail"] == "You do not have permission to do that."
     assert await project_count(session_factory) == 0
 
 
-async def test_admin_and_manager_list_all_projects(client, people) -> None:
+async def test_the_manager_lists_all_projects(client, people) -> None:
     for code in ("PRJ-A", "PRJ-B"):
         response = await client.post("/api/v1/projects", json={**VALID_PROJECT, "project_code": code}, headers=people["ana"])
         assert response.status_code == 201
@@ -112,7 +108,7 @@ async def test_admin_and_manager_list_all_projects(client, people) -> None:
         assert all(set(project) == RESPONSE_FIELDS for project in response.json())
 
 
-@pytest.mark.parametrize("username", ["juan", "pedro", "nobody"])
+@pytest.mark.parametrize("username", ["maria", "juan", "pedro", "nobody"])
 async def test_other_roles_cannot_list_all_projects(client, people, username) -> None:
     await client.post("/api/v1/projects", json=VALID_PROJECT, headers=people["ana"])
     response = await client.get("/api/v1/projects", headers=people[username])

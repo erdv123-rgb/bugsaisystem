@@ -14,6 +14,7 @@ import ProjectProgress from "@/components/ProjectProgress";
 import ProjectWeather from "@/components/ProjectWeather";
 import WeatherNotes from "@/components/WeatherNotes";
 import { getSignedInUser } from "@/lib/dashboard";
+import { canOpenProjects } from "@/lib/roles";
 import { canEditLogbooks, canViewLogbooks, logbooksPagePath } from "@/lib/daily-logbooks";
 import { canReviewRevision, canSendLetters, canUploadRevision } from "@/lib/dashboard-feeds";
 import { loadProjectLetters, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
@@ -42,6 +43,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   const user = await getSignedInUser();
   if (!user) redirect("/");
   if (user.role === "pending") redirect("/dashboard/pending");
+  if (!canOpenProjects(user.role)) redirect("/dashboard"); // the admin: accounts and security only
 
   const { projectId } = await params;
   if (!isUuid(projectId)) notFound();

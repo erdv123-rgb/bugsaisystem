@@ -1,5 +1,6 @@
 // Main navigation shown in the shared Header on signed-in pages.
-// To connect Profile later, create the page and set its `href`.
+// To connect Profile later, create the page and set its `href`. No imports at runtime, so
+// it is unit-tested directly.
 
 export type NavItem = {
   label: string;
@@ -7,6 +8,8 @@ export type NavItem = {
   href: string | null;
   /** Paths that count as "this section" for the active state. */
   matches: string[];
+  /** Shown only to these roles (every role when absent). */
+  roles?: string[];
 };
 
 export const NAV_ITEMS: NavItem[] = [
@@ -14,9 +17,16 @@ export const NAV_ITEMS: NavItem[] = [
   // so Home never exposes another role's dashboard.
   { label: "Home", href: "/dashboard", matches: ["/dashboard"] },
   { label: "Forms", href: "/dashboard/forms", matches: ["/dashboard/forms"] },
-  { label: "Projects", href: "/dashboard/projects/assign", matches: ["/dashboard/projects"] },
+  // The roles that work with projects (canOpenProjects): the admin manages accounts and
+  // security only and has no project pages.
+  { label: "Projects", href: "/dashboard/projects/assign", matches: ["/dashboard/projects"], roles: ["manager", "site_engineer", "contractor"] },
   { label: "Profile", href: null, matches: ["/profile"] }, // no Profile page yet
 ];
+
+/** The items a signed-in user with this role sees (null: role unknown, only items for everyone). */
+export function navItemsFor(role: string | null): NavItem[] {
+  return NAV_ITEMS.filter((item) => !item.roles || (role !== null && item.roles.includes(role)));
+}
 
 /** Length of the item's longest path that is the current path or above it (0 = no match). */
 function matchLength(pathname: string, item: NavItem): number {

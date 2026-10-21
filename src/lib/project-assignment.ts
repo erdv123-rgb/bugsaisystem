@@ -5,13 +5,15 @@ import type { ProjectSummary } from "./types";
 export type ProjectMember = { user_id: string; username: string; name: string | null; email: string | null; role: string; assigned_at: string };
 export type AssignableUser = { user_id: string; username: string; name: string | null; email: string | null; role: string };
 
-/** "all": admin and manager (every project, may create). "own": site engineer (own projects). */
-export type AssignmentAccess = "all" | "own" | "none";
+/** "all": manager (every project, creates projects, manages members). "view": site engineer
+ *  (own projects, sees the members, never changes them). "none": admin (accounts only),
+ *  contractor and pending. */
+export type AssignmentAccess = "all" | "view" | "none";
 
 export function assignmentAccess(role: string): AssignmentAccess {
-  if (role === "admin" || role === "manager") return "all";
-  if (role === "site_engineer") return "own";
-  return "none"; // contractor and pending
+  if (role === "manager") return "all";
+  if (role === "site_engineer") return "view";
+  return "none";
 }
 
 /** "Juan Dela Cruz (juan)", or the username when no name is recorded. */

@@ -146,26 +146,28 @@ backend **refuses to start** unless both are real secrets of at least 16 charact
 
 | Role | Dashboard | Projects | Document workspace |
 |------|-----------|----------|--------------------|
-| `admin` | `/dashboard/admin` | Opens every project; creates projects (without coordinates) and manages members. Admin API: users, roles, activate/deactivate, all documents' metadata, delete any document, system overview. **Cannot set the project location.** | Own: upload, list, delete, query |
-| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, is the **only role that sets the project location**, manages members, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
-| `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, links logbook lines to activities (records progress), reviews PERT-CPM revisions, manages members. | Own: upload, list, delete, query |
+| `admin` | `/dashboard/admin` | **None: accounts and security only.** No project is created, opened or listed, no project data (files, schedules, logbooks, progress, weather, recommendations), no member management, and an admin cannot be a project member. Admin API: users, roles, activate/deactivate, the users' personal documents (metadata, delete), system overview. The Projects navigation is hidden. | Own: upload, list, delete, query |
+| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
+| `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, links logbook lines to activities (records progress), reviews PERT-CPM revisions, sees the members (never changes them). | Own: upload, list, delete, query |
 | `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline, revisions and activities (read-only), progress (planned/actual %, slippage, S-curve, activity table), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
 | `pending` | `/dashboard/pending` | None | None |
 
 Each user can open only the dashboard of their own role. Document content stays
-private to its owner for every role; the admin sees other users' file names and owners
-(not content) in order to manage and delete documents.
+private to its owner for every role; the admin sees other users' personal file names and
+owners (not content) in order to manage and delete them, but never project files.
 
 Every rule is enforced on the backend with the constants in `rag_backend/services/roles.py`
-(hiding a button is never relied on): `PROJECT_DOCUMENT_UPLOADERS[PERT_CPM]`,
-`REVISION_UPLOADER_ROLES`, `PROJECT_ACTIVITY_EDITOR_ROLES`, `PROJECT_LOCATION_EDITOR_ROLES` and
-`PROJECT_DELETER_ROLES` are `(MANAGER,)`; `PLAN_REVIEWER_ROLES = (MANAGER, SITE_ENGINEER)`;
-`LOGBOOK_VIEWER_ROLES` and `DOCUMENT_WORKSPACE_ROLES` are `(ADMIN, SITE_ENGINEER, MANAGER)`.
-A role that is not allowed gets **403** (contractors on every write endpoint, admins on
-`PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` and on coordinates sent with a new
-project); a project the user may not open gets **404**, the same answer as a project that does
-not exist. Admins and managers open every project; everyone else needs membership. Data
-contractors uploaded before this role design (baselines, revisions, activities) stays as it is.
+(hiding a button is never relied on): `WORKSPACE_ROLES = (SITE_ENGINEER, CONTRACTOR, MANAGER)`
+(every project, schedule, progress and weather endpoint); `PROJECT_ADMIN_ROLES`,
+`PROJECT_MEMBER_MANAGER_ROLES`, `PROJECT_DOCUMENT_UPLOADERS[PERT_CPM]`, `REVISION_UPLOADER_ROLES`,
+`PROJECT_ACTIVITY_EDITOR_ROLES`, `PROJECT_LOCATION_EDITOR_ROLES` and `PROJECT_DELETER_ROLES` are
+`(MANAGER,)`; `PLAN_REVIEWER_ROLES`, `LOGBOOK_VIEWER_ROLES` and `RECOMMENDATION_ROLES` are
+`(MANAGER, SITE_ENGINEER)`; `DOCUMENT_WORKSPACE_ROLES = (ADMIN, SITE_ENGINEER, MANAGER)`.
+A role that is not allowed gets **403** (the admin on every project endpoint, contractors on
+every write endpoint, site engineers on adding or removing members); a project the user may not
+open gets **404**, the same answer as a project that does not exist. Managers open every
+project; site engineers and contractors need membership. Data contractors uploaded before this
+role design (baselines, revisions, activities) stays as it is.
 Tests: `python -m pytest tests/test_contractor_view_only.py` (a contractor member opens the
 project, schedule, revisions, progress, weather and notifications; every write endpoint returns
 403; no logbook, scan or link; a non-member contractor gets 404) and `npm test`
@@ -181,15 +183,16 @@ project, schedule, revisions, progress, weather and notifications; every write e
   `require_role("manager")` / `require_roles("admin", "manager")`. Hiding buttons in the
   page is never relied on.
 - Which roles may open the workspace (their projects, schedule, progress, weather) is defined
-  in one place: `WORKSPACE_ROLES` in `rag_backend/services/roles.py` (every assigned role).
+  in one place: `WORKSPACE_ROLES` in `rag_backend/services/roles.py` (manager, site engineer,
+  contractor; not the admin).
   The document workspace (`/documents`, `/documents/ingest`, `/query`, `DELETE /documents/{id}`)
   uses `DOCUMENT_WORKSPACE_ROLES`, which leaves out contractors.
 - Project files (documents with a `document_type`: the PERT-CPM baseline and revisions, Daily
   Logbook scans) are not part of the document workspace: `GET /documents` does not list them,
-  and `DELETE /documents/{id}` and `DELETE /admin/documents/{id}` refuse them with 409 ("This
-  file belongs to a project and can only be managed from the project page."). The admin
-  documents page still lists them; they are removed only by deleting the project (an
-  unverified logbook's scan with that logbook).
+  and `DELETE /documents/{id}` refuses them with 409 ("This file belongs to a project and can
+  only be managed from the project page."). The admin documents page neither lists nor counts
+  them, and `DELETE /admin/documents/{id}` answers 404 as for a missing file; they are removed
+  only by deleting the project (an unverified logbook's scan with that logbook).
 - The manager homepage lists every project (`GET /projects`); site engineers and contractors
   see the projects they are members of.
 - An administrator cannot remove their own admin role or deactivate their own account.
@@ -397,7 +400,8 @@ deleted immediately afterwards.
 | `DELETE /documents/{file_id}` | admin, site engineer, manager | Delete one of the user's own documents (vectors + metadata) |
 | `POST /documents/ingest` | admin, site engineer, manager | Multipart form with a `file` field |
 | `POST /query` | admin, site engineer, manager | `{ "query": "...", "file_id": "optional-uuid" }` |
-| `POST /projects` | admin, manager | Create a project; `latitude`/`longitude` only from a manager (otherwise 403) |
+| `POST /projects` | manager | Create a project (with optional `latitude`/`longitude`) |
+| `POST`, `DELETE /projects/{id}/members…`, `GET /projects/{id}/assignable-users` | manager | Add or remove a member (never an admin or a pending user); `GET /projects/{id}/members` for everyone who can open the project |
 | `POST /projects/pert-cpm` | manager | Multipart project details + `file`: the project and its PERT-CPM baseline in one commit (no member is added) |
 | `POST /projects/{id}/documents` | manager | Multipart `document_type=pert_cpm` + `file`: the baseline of a project created without one (409 when it already has one) |
 | `POST /projects/{id}/pert-cpm/revisions` | manager | Multipart `file` + optional `change_summary`: a revision awaiting review |
@@ -407,8 +411,8 @@ deleted immediately afterwards.
 | `PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` | manager | Set the map location / search an address for it |
 | `GET /admin/users` | admin | All accounts with role and status |
 | `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` |
-| `GET /admin/documents` | admin | Metadata (file name, owner, date) of all documents |
-| `DELETE /admin/documents/{file_id}` | admin | Delete any document (vectors + metadata) |
+| `GET /admin/documents` | admin | Metadata (file name, owner, date) of every user's personal documents (never project files) |
+| `DELETE /admin/documents/{file_id}` | admin | Delete a personal document (vectors + metadata); a project file answers 404 |
 | `GET /health` (no prefix) | none | Status of PostgreSQL and Qdrant (503 if either is down) |
 
 ## Daily Construction Logbook (OCR)
@@ -458,10 +462,10 @@ and how many suggestions were accepted.
 
 | Method and path | Who | Purpose |
 |-----------------|-----|---------|
-| `GET /projects/{id}/logbooks` | admin, manager, member site engineer (not contractors) | The project's logbooks by date, with status and the number of values still to review |
+| `GET /projects/{id}/logbooks` | manager, member site engineer (not contractors) | The project's logbooks by date, with status and the number of values still to review |
 | `POST /projects/{id}/logbooks` | member Site Engineer | Multipart `file`, `log_date` (YYYY-MM-DD), optional `replace_draft=true`; reads the scan and saves a draft |
-| `GET /projects/{id}/logbooks/{logbook_id}` | admin, manager, member site engineer | Current values (`data`), machine reading (`extracted`), issues, model, review threshold |
-| `GET /projects/{id}/logbooks/{logbook_id}/file` | admin, manager, member site engineer | The original scan, unchanged |
+| `GET /projects/{id}/logbooks/{logbook_id}` | manager, member site engineer | Current values (`data`), machine reading (`extracted`), issues, model, review threshold |
+| `GET /projects/{id}/logbooks/{logbook_id}/file` | manager, member site engineer | The original scan, unchanged |
 | `PUT /projects/{id}/logbooks/{logbook_id}` | member Site Engineer | `{ "data": ... }` saves corrections; stays a draft |
 | `POST /projects/{id}/logbooks/{logbook_id}/verify` | member Site Engineer | `{ "data": ... }` saves the final values and verifies (409 while values need review) |
 | `DELETE /projects/{id}/logbooks/{logbook_id}` | member Site Engineer | Deletes an unverified draft and its scan |
@@ -550,7 +554,7 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
 
 | Method and path | Who | Purpose |
 |-----------------|-----|---------|
-| `GET /projects/{id}/logbooks/{logbook_id}/links` | admin, manager, member site engineer | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
+| `GET /projects/{id}/logbooks/{logbook_id}/links` | manager, member site engineer | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "quantity" \| "percent" }`: link a line or correct its link (409 for a logbook still under review) |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines saved together ("Save all matched lines"). Every line is checked first (totals include the batch's own lines); all are saved in one commit or none, and the progress status is updated once |
 | `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Remove a link; the line becomes "not linked" |
