@@ -4,7 +4,7 @@ migration that drifts from them would only fail on the real PostgreSQL database)
 import importlib.util
 from pathlib import Path
 
-from rag_backend.database.models import NOTIFICATION_FIELDS_CHECK_SQL
+from rag_backend.database.models import ACTIVITY_SOURCE_CHECK_SQL, NOTIFICATION_FIELDS_CHECK_SQL, ProjectActivity
 from rag_backend.services.roles import NOTIFICATION_KINDS
 
 VERSIONS = Path(__file__).resolve().parent.parent / "migrations" / "versions"
@@ -27,10 +27,20 @@ def test_0012_follows_0011_and_matches_the_notification_model() -> None:
     assert migration.KINDS == "kind IN (" + ", ".join(f"'{kind}'" for kind in NOTIFICATION_KINDS) + ")"
 
 
-def test_0012_is_the_only_head() -> None:
+def test_0013_follows_0012_and_matches_the_activity_model() -> None:
+    previous = load("0006_add_project_activities.py")
+    migration = load("0013_imported_schedules.py")
+    assert migration.down_revision == load("0012_plan_change_notifications.py").revision
+    assert len(migration.revision) <= 32
+    assert migration.SOURCE_CHECK == ACTIVITY_SOURCE_CHECK_SQL
+    assert migration.OLD_SOURCE_CHECK == previous.SOURCE_CHECK  # the downgrade restores 0006 exactly
+    assert ProjectActivity.__table__.c.total_float.nullable is True
+
+
+def test_0013_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0012_plan_change_notifications"}
+    assert heads == {"0013_imported_schedules"}

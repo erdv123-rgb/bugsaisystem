@@ -362,57 +362,9 @@ class ProjectWeatherResponse(BaseModel):
     source: str = "Open-Meteo.com (CC BY 4.0)"
 
 
-ActivityCode = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-]
-OptionalText50 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=50)] | None
-OptionalText255 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=255)] | None
-OptionalText30 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=30)] | None
+# Activities are never typed in through the API: PUT /projects/{id}/activities only saves the
+# schedule imported from the PERT-CPM Excel/CSV file (see ScheduleImportResponse).
 WorkSetting = Literal["outdoor", "indoor", "mixed"]
-
-
-class ProjectActivityInput(BaseModel):
-    """One PERT-CPM activity as saved by a manager (typed in, or imported and reviewed)."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    code: ActivityCode
-    item_no: OptionalText50 = None
-    work_group: OptionalText255 = None
-    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
-    duration_days: int = Field(ge=0, le=3650)
-    # Finish-to-start only, no lags.
-    predecessors: list[ActivityCode] = Field(default_factory=list, max_length=50)
-    unit: OptionalText30 = None
-    quantity: float | None = Field(default=None, ge=0, le=1e12, allow_inf_nan=False)
-    unit_cost: float | None = Field(default=None, ge=0, le=1e12, allow_inf_nan=False)
-    # Quantity x unit cost (filled in when both are given), or a lump sum.
-    amount: float | None = Field(default=None, ge=0, le=1e15, allow_inf_nan=False)
-    work_setting: WorkSetting | None = None
-
-    @model_validator(mode="after")
-    def _clean(self) -> "ProjectActivityInput":
-        for name in ("item_no", "work_group", "unit"):
-            if getattr(self, name) == "":
-                setattr(self, name, None)
-        self.predecessors = list(dict.fromkeys(self.predecessors))
-        if self.quantity is not None and self.unit_cost is not None:
-            computed = round(self.quantity * self.unit_cost, 2)
-            if self.amount is None:
-                self.amount = computed
-            elif abs(self.amount - computed) > 0.01:
-                raise ValueError(
-                    f"Activity {self.code}: the amount does not match quantity × unit cost ({computed:,.2f})."
-                )
-        return self
-
-
-class ReplaceProjectActivitiesRequest(BaseModel):
-    """The project's complete activity list; it replaces the saved list in one transaction."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    activities: list[ProjectActivityInput] = Field(min_length=1, max_length=500)
 
 
 ScheduleBasis = Literal["dependencies", "dates", "bar_chart"]
@@ -484,10 +436,10 @@ class ProjectActivityResponse(BaseModel):
     unit_cost: float | None
     amount: float | None
     work_setting: WorkSetting | None
-    # Computed by the backend (CPM) from the project start date when the list was saved.
+    # From the imported file: CPM from its predecessors, its Start/Finish columns or its bar chart.
     planned_start: date
     planned_finish: date
-    total_float: int
+    total_float: int | None  # None: no dependencies, so float is not available
     is_critical: bool
 
 
@@ -499,16 +451,18 @@ class ActivityScheduleSummaryResponse(BaseModel):
     project_end_date: date
     exceeds_end_date: bool
     days_beyond_end: int
-    critical_path: list[str]
+    critical_path: list[str] | None  # None: not available (no dependencies)
     total_amount: float | None
     activities_with_cost: int
 
 
 class ProjectActivitiesResponse(BaseModel):
-    """A project's PERT-CPM activities as entered by its contractor (source is always 'manual')."""
+    """A project's PERT-CPM activities. source: 'import_cpm', 'import_dates' or 'import_bars' (how the
+    imported schedule got its dates), 'manual' for a schedule typed in before the import existed,
+    None while there are no activities."""
 
     project_id: str
-    source: Literal["manual"] = "manual"
+    source: Literal["manual", "import_cpm", "import_dates", "import_bars"] | None = None
     has_pert_cpm_file: bool
     entered_by: str | None
     saved_at: datetime | None

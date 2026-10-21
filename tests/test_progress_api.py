@@ -22,6 +22,8 @@ from test_daily_logbooks import url as logbook_url
 from test_project_documents import upload_pert
 from test_project_members import people  # noqa: F401
 from test_project_recommendations import make_project
+from schedule_files import save_schedule
+from test_schedule_build import bar_chart_workbook
 
 ACTIVITIES = [
     {"code": "A1", "description": "Excavation for footings", "duration_days": 10, "unit": "cu.m.", "quantity": 50},
@@ -31,12 +33,12 @@ CIVIL = "Civil/ Structural Works"
 
 
 async def save_activities(client, people, project, activities=ACTIVITIES):  # noqa: F811
-    """ana (the manager) uploads the PERT-CPM file once, then types in its activities."""
+    """ana (the manager) uploads the PERT-CPM file once, then imports its schedule (CSV)."""
     detail = await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])
     if detail.json().get("pert_cpm") is None:
         uploaded = await upload_pert(client, people["headers"]["ana"], project)
         assert uploaded.status_code == 201, uploaded.text
-    response = await client.put(f"/api/v1/projects/{project}/activities", json={"activities": activities}, headers=people["headers"]["ana"])
+    response = await save_schedule(client, people["headers"]["ana"], project, activities)
     assert response.status_code == 200, response.text
 
 
@@ -235,6 +237,31 @@ async def test_progress_for_a_code_removed_from_the_pert_cpm_is_kept_but_not_cou
     assert body["actual_percent"] == 0
     listed = (await client.get(links_url(project, logbook), headers=juan)).json()
     assert listed["lines"][0]["link"]["activity_missing"] is True
+
+
+async def test_progress_follows_dates_imported_from_the_bar_chart(client, people, project_id, model) -> None:  # noqa: F811
+    ana, juan = people["headers"]["ana"], people["headers"]["juan"]
+    uploaded = await upload_pert(client, ana, project_id)
+    assert uploaded.status_code == 201, uploaded.text
+    # The PERT-CPM workbook with its bars in January to April 2026 (1.1 in January, 1.2 in January-February).
+    content = bar_chart_workbook(periods=["January 2026", "February 2026", "March 2026", "April 2026"])
+    preview = await client.post(f"/api/v1/projects/{project_id}/activities/import", headers=ana, files={"file": ("pert-cpm.xlsx", content)})
+    assert preview.status_code == 200, preview.text
+    saved = await client.put(
+        f"/api/v1/projects/{project_id}/activities", headers=ana, data={"import_hash": preview.json()["import_hash"]}, files={"file": ("pert-cpm.xlsx", content)}
+    )
+    assert saved.status_code == 200 and saved.json()["source"] == "import_bars"
+
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["1.1 Mobilization of equipment"]))["id"]
+    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="1.1", quantity=1)).status_code == 200
+    body = (await client.get(progress_url(project_id, "2026-01-16"), headers=juan)).json()
+    # Weighted by amount (total 1,000,800). On 01-16, 1.1 (bar 01-01..01-31) is planned 16/31 and 1.2
+    # (bar 01-01..02-28) 16/59: (50,000 x 51.61% + 100,000 x 27.12%) / 1,000,800 = 5.29%.
+    # Actual: 1.1 done (1 of 1 lot): 50,000 / 1,000,800 = 5%.
+    assert (body["weighting"], body["planned_percent"], body["actual_percent"]) == ("amount", 5.29, 5.0)
+    row = next(item for item in body["activities"] if item["code"] == "1.1")
+    assert (row["planned_start"], row["planned_finish"], row["is_critical"]) == ("2026-01-01", "2026-01-31", False)
+    assert body["status"] is not None  # the status (and its contractor notice) works on imported dates
 
 
 # --- AI recommendation facts --------------------------------------------------------------------------

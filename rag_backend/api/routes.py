@@ -79,7 +79,6 @@ from rag_backend.api.schemas import (
     RecommendationFactResponse,
     RecommendationItemResponse,
     RemovedProjectMemberResponse,
-    ReplaceProjectActivitiesRequest,
     ImportedActivityResponse,
     ReviewRevisionRequest,
     ScheduleImportResponse,
@@ -214,8 +213,8 @@ from rag_backend.services.progress import (
     status_message,
     uses_quantity,
 )
-from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
-from rag_backend.services.schedule_build import ImportedSchedule, build_schedule
+from rag_backend.services.pert_cpm import summarize
+from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, import_schedule_table
 from rag_backend.services.project_context import build_project_context
 from rag_backend.services.recommendation_service import RecommendationEngine, RecommendationUnavailableError
@@ -1624,11 +1623,12 @@ async def geocode_general_location(
 
 
 # --- PERT-CPM activities -----------------------------------------------------------------
-# A manager enters the activities of the contractor's PERT-CPM on Schedule setup: typed in, or
-# imported from the item table of its Excel/CSV file as a preview that the manager reviews and
-# edits (nothing is saved by the import, and the uploaded file stays unchanged). On save the
-# backend checks the list, computes the planned dates with CPM from the project start date, and
-# replaces the saved list in one transaction. Everyone who can open the project may view them.
+# A manager imports the schedule from the item table of the contractor's PERT-CPM Excel/CSV
+# file on Schedule setup: POST .../activities/import previews it (nothing is saved, the stored
+# file is unchanged) and PUT .../activities saves it, reading the same file again. There is no
+# editing and activities cannot be typed in. Planned dates come from the file (CPM from its
+# predecessors, its Start/Finish columns or its bar chart). The whole list is replaced in one
+# transaction. Everyone who can open the project may view the activities.
 
 require_activity_editor = require_roles(*PROJECT_ACTIVITY_EDITOR_ROLES)
 
@@ -1639,6 +1639,7 @@ async def _activities_response(project: Project, db_session: AsyncSession) -> Pr
     summary = summarize(project.start_date, project.end_date, activities) if activities else None
     return ProjectActivitiesResponse(
         project_id=str(project.id),
+        source=activities[0].source if activities else None,
         has_pert_cpm_file=baseline is not None,
         entered_by=activities[0].entered_by if activities else None,
         saved_at=max(activity.created_at for activity in activities) if activities else None,
@@ -1665,39 +1666,47 @@ async def list_project_activities(
     return await _activities_response(project, db_session)
 
 
+TYPED_ACTIVITIES_REFUSED = (
+    "Activities can only be saved from an imported PERT-CPM Excel or CSV file. Import the file on Schedule setup, "
+    "check the preview, then save it."
+)
+
+
 @router.put("/projects/{project_id}/activities", response_model=ProjectActivitiesResponse)
 async def replace_project_activities(
     project_id: uuid.UUID,
-    payload: ReplaceProjectActivitiesRequest,
+    import_hash: str | None = Form(None),
+    file: UploadFile | None = File(None),
     current_user: CurrentUser = Depends(require_activity_editor),
     db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> ProjectActivitiesResponse:
-    """Save the activity list typed in by a manager."""
+    """Save the schedule imported from the PERT-CPM file (the baseline, or the chosen file sent
+    again), replacing the whole list. The file is read again and must be the previewed one
+    (import_hash); activities typed into a request are refused, so every saved activity comes
+    from the parsed file."""
     project = await _accessible_project(project_id, current_user, db_session)
-    if await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM) is None:
+    if not import_hash:
+        raise HTTPException(status_code=422, detail=TYPED_ACTIVITIES_REFUSED)
+    _, filename, content = await _import_source(project, file, db_session, document_storage)
+    if hashlib.sha256(content).hexdigest() != import_hash.strip().lower():
         raise HTTPException(
-            status_code=409, detail="Upload the original PERT-CPM file for this project before entering its activities."
+            status_code=409, detail="The file is not the one that was previewed. Import it again and check the preview before saving."
         )
-    try:
-        schedule = compute_cpm([ScheduleInput(a.code, a.duration_days, tuple(a.predecessors)) for a in payload.activities])
-    except ScheduleError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from None
+    _, schedule = await _read_schedule(project, filename, content)
 
     user = await _signed_in_account(current_user, db_session)
-    rows = []
-    for index, item in enumerate(payload.activities):
-        timing = schedule.timings[item.code]
-        start, finish = planned_dates(project.start_date, timing)
-        rows.append(
-            ProjectActivity(
-                project_id=project.id, code=item.code, item_no=item.item_no, work_group=item.work_group,
-                description=item.description, duration_days=item.duration_days, predecessors=list(item.predecessors),
-                unit=item.unit, quantity=item.quantity, unit_cost=item.unit_cost, amount=item.amount,
-                work_setting=item.work_setting, planned_start=start, planned_finish=finish,
-                total_float=timing.total_float, is_critical=timing.critical, sort_order=index,
-                source="manual", entered_by=user.username,
-            )
+    rows = [
+        ProjectActivity(
+            project_id=project.id, code=item.code, item_no=item.item_no, work_group=item.work_group,
+            description=item.description, duration_days=item.duration_days, predecessors=list(item.predecessors),
+            unit=item.unit, quantity=item.quantity, unit_cost=item.unit_cost, amount=item.amount,
+            work_setting=item.work_setting, planned_start=item.planned_start, planned_finish=item.planned_finish,
+            total_float=item.total_float, is_critical=item.is_critical, sort_order=index,
+            source=SOURCE_BY_BASIS[schedule.basis], entered_by=user.username,
         )
+        for index, item in enumerate(schedule.activities)
+    ]
     await ProjectActivityRepository(db_session).replace(project.id, rows)
     response = await _activities_response(project, db_session)
     # A changed plan changes the planned % and so the progress status.

@@ -1,5 +1,6 @@
-"""PERT-CPM activities typed in by a manager: validation, CPM dates, permissions, atomic saves,
-the untouched original file, and use in the AI recommendation context.
+"""PERT-CPM activities, saved only from an imported PERT-CPM file: the saved schedule, typed
+activities refused, the previewed file required, permissions, atomic saves, the untouched
+original file, progress on imported dates, and use in the AI recommendation context.
 
 maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 """
@@ -16,23 +17,22 @@ from rag_backend.database.models import DocumentMetadata, Project, ProjectActivi
 from rag_backend.database.repositories import UserRepository
 from rag_backend.services.auth_service import hash_password
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, critical_path, planned_dates
+from rag_backend.services.progress import PlannedActivity, planned_percent
 from rag_backend.services.recommendation_service import LlmRecommendation, check_recommendation
 
+from schedule_files import activities_url, import_url, save_schedule, schedule_csv
 from test_pert_cpm_submission import DETAILS, PDF, storage, submit  # noqa: F401
 from test_project_members import create_project, people  # noqa: F401
 from test_project_recommendations import answer, model, url as recommendations_url, weather  # noqa: F401
+from test_schedule_build import bar_chart_workbook
 
 ACTIVITIES = [
-    {"code": "A", "item_no": "1.1", "work_group": "Part A - Earthworks", "description": "Site clearing and excavation",
-     "duration_days": 10, "unit": "cu.m", "quantity": 100, "unit_cost": 50, "work_setting": "outdoor"},
+    {"code": "A", "description": "Site clearing and excavation", "duration_days": 10, "unit": "cu.m", "quantity": 100,
+     "unit_cost": 50, "work_setting": "outdoor"},
     {"code": "B", "description": "Footing and column concrete", "duration_days": 5, "predecessors": ["A"], "amount": 20000, "work_setting": "outdoor"},
     {"code": "C", "description": "Electrical rough-in", "duration_days": 3, "predecessors": ["A"], "work_setting": "indoor"},
     {"code": "D", "description": "Structural works complete (milestone)", "duration_days": 0, "predecessors": ["B", "C"]},
 ]
-
-
-def activities_url(project: str) -> str:
-    return f"/api/v1/projects/{project}/activities"
 
 
 async def manager_project(client, people, code="PRJ-ACT-1", **details) -> str:  # noqa: F811
@@ -43,7 +43,8 @@ async def manager_project(client, people, code="PRJ-ACT-1", **details) -> str:  
 
 
 async def save(client, headers, project: str, activities=ACTIVITIES):
-    return await client.put(activities_url(project), json={"activities": activities}, headers=headers)
+    """Import the activities as a CSV file and save the previewed schedule."""
+    return await save_schedule(client, headers, project, activities)
 
 
 async def saved_rows(session_factory, project: str) -> list[tuple]:
@@ -68,12 +69,12 @@ async def assign(client, people, project: str, username: str) -> None:  # noqa: 
 # --- Saving -----------------------------------------------------------------------------------------
 
 
-async def test_the_manager_saves_activities_and_the_backend_computes_the_schedule(client, people, storage) -> None:  # noqa: F811
+async def test_the_manager_saves_an_imported_schedule_with_cpm_dates(client, people, storage) -> None:  # noqa: F811
     project = await manager_project(client, people)
     response = await save(client, people["headers"]["ana"], project)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["source"] == "manual"
+    assert body["source"] == "import_cpm"
     assert body["entered_by"] == "ana"
     assert body["has_pert_cpm_file"] is True
     assert body["saved_at"]
@@ -102,7 +103,12 @@ async def test_saving_again_replaces_the_whole_list(client, people, storage, ses
     replacement = [{"code": "X1", "description": "Roofing", "duration_days": 7}]
     response = await save(client, people["headers"]["ana"], project, replacement)
     assert response.status_code == 200
-    assert [row["code"] for row in response.json()["activities"]] == ["X1"]
+    body = response.json()
+    assert [row["code"] for row in body["activities"]] == ["X1"]
+    # Start and Finish columns, no dependencies: float and the critical path are not available.
+    assert body["source"] == "import_dates"
+    assert (body["activities"][0]["total_float"], body["activities"][0]["is_critical"]) == (None, False)
+    assert body["summary"]["critical_path"] is None
     assert await saved_rows(session_factory, project) == [("X1", "Roofing")]
 
 
@@ -115,47 +121,67 @@ async def test_schedule_past_the_end_date_is_saved_with_a_warning(client, people
     assert (summary["planned_finish"], summary["exceeds_end_date"], summary["days_beyond_end"]) == ("2027-02-08", True, 50)
 
 
+async def test_the_bar_chart_baseline_is_saved_with_its_dates(client, people, storage) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": "PRJ-BARS"}, filename="pert-cpm.xlsx", content=bar_chart_workbook())
+    project = response.json()["id"]
+    preview = (await client.post(import_url(project), headers=people["headers"]["ana"])).json()
+    saved = await client.put(activities_url(project), headers=people["headers"]["ana"], data={"import_hash": preview["import_hash"]})
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["source"] == "import_bars"
+    assert [(a["code"], a["planned_start"], a["planned_finish"]) for a in body["activities"]] == [
+        ("1.1", "2025-03-28", "2025-04-30"), ("1.2", "2025-03-28", "2025-05-31"),
+        ("2.1", "2025-05-01", "2025-06-30"), ("2.2", "2025-06-01", "2025-07-31"),
+    ]
+    assert [a["work_group"] for a in body["activities"]][:1] == ["I GENERAL REQUIREMENTS"]
+    summary = body["summary"]
+    assert (summary["planned_start"], summary["planned_finish"], summary["project_duration_days"], summary["critical_path"]) == (
+        "2025-03-28", "2025-07-31", 126, None
+    )
+
+
 @pytest.mark.parametrize(
-    ("activities", "message"),
+    "request_kwargs",
     [
-        ([{"code": "A", "description": "x", "duration_days": 1}, {"code": "A", "description": "y", "duration_days": 1}], "Activity code A is used more than once"),
-        ([{"code": "A", "description": "x", "duration_days": 1, "predecessors": ["Z"]}], 'depends on an unknown activity "Z"'),
-        ([{"code": "A", "description": "x", "duration_days": 1, "predecessors": ["B"]}, {"code": "B", "description": "y", "duration_days": 1, "predecessors": ["A"]}], "The dependencies form a loop (A, B)"),
-        ([{"code": "A", "description": "x", "duration_days": 1, "predecessors": ["A"]}], "cannot depend on itself"),
+        {"json": {"activities": ACTIVITIES}},
+        {"json": {"activities": ACTIVITIES, "import_hash": "0" * 64}},
+        {"json": {}},
+        {"data": {"activities": "A, Excavation, 10"}},
+        {"files": {"file": ("schedule.csv", schedule_csv(ACTIVITIES))}},  # a file without its previewed hash
     ],
-    ids=["duplicate-code", "unknown-predecessor", "loop", "self-dependency"],
+    ids=["typed-list", "typed-list-with-hash", "empty", "form-fields", "file-without-hash"],
 )
-async def test_unschedulable_lists_are_rejected_and_nothing_changes(client, people, storage, session_factory, activities, message) -> None:  # noqa: F811
+async def test_typed_activities_are_refused(client, people, storage, session_factory, request_kwargs) -> None:  # noqa: F811
+    project = await manager_project(client, people)
+    response = await client.put(activities_url(project), headers=people["headers"]["ana"], **request_kwargs)
+    assert response.status_code == 422
+    assert response.json()["detail"].startswith("Activities can only be saved from an imported PERT-CPM Excel or CSV file.")
+    assert await saved_rows(session_factory, project) == []
+
+
+async def test_only_the_previewed_file_is_saved(client, people, storage, session_factory) -> None:  # noqa: F811
+    project = await manager_project(client, people)
+    previewed = schedule_csv(ACTIVITIES)
+    preview = (await client.post(import_url(project), headers=people["headers"]["ana"], files={"file": ("plan.csv", previewed)})).json()
+    other = schedule_csv(ACTIVITIES[:2])
+    response = await client.put(activities_url(project), headers=people["headers"]["ana"], data={"import_hash": preview["import_hash"]}, files={"file": ("plan.csv", other)})
+    assert response.status_code == 409
+    assert "not the one that was previewed" in response.json()["detail"]
+    # Without the file, the stored baseline (a PDF here) is read: not the previewed one either.
+    response = await client.put(activities_url(project), headers=people["headers"]["ana"], data={"import_hash": preview["import_hash"]})
+    assert response.status_code == 409
+    assert await saved_rows(session_factory, project) == []
+
+
+async def test_a_refused_file_saves_nothing_and_keeps_the_list(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await manager_project(client, people)
     assert (await save(client, people["headers"]["ana"], project)).status_code == 200
-    response = await save(client, people["headers"]["ana"], project, activities)
+    broken = schedule_csv([{"code": "A", "description": "x", "duration_days": 1, "predecessors": ["Z"]}])
+    # Even with the right hash, a file the import refuses is never saved.
+    response = await client.put(activities_url(project), headers=people["headers"]["ana"], data={"import_hash": hashlib.sha256(broken).hexdigest()}, files={"file": ("plan.csv", broken)})
     assert response.status_code == 422
-    assert message in response.json()["detail"]
+    assert "Some predecessors are not other items of the table" in response.json()["detail"]
     assert [code for code, _ in await saved_rows(session_factory, project)] == ["A", "B", "C", "D"]
-
-
-@pytest.mark.parametrize(
-    "activities",
-    [
-        [],
-        [{"code": "A", "description": "x", "duration_days": -1}],
-        [{"code": "A", "description": "x", "duration_days": 1.5}],
-        [{"code": "A", "description": "", "duration_days": 1}],
-        [{"code": "A B", "description": "x", "duration_days": 1}],
-        [{"code": "A", "description": "x", "duration_days": 1, "amount": -5}],
-        [{"code": "A", "description": "x", "duration_days": 1, "quantity": 10, "unit_cost": 5, "amount": 60}],
-        [{"code": "A", "description": "x", "duration_days": 1, "work_setting": "underground"}],
-        [{"code": "A", "description": "x", "duration_days": 1, "progress": 50}],
-        [{"code": "A", "description": "x", "duration_days": 1, "planned_start": "2026-01-01"}],
-    ],
-    ids=["empty", "negative-duration", "fractional-duration", "no-description", "bad-code", "negative-cost",
-         "amount-mismatch", "unknown-setting", "progress-field", "typed-planned-date"],
-)
-async def test_invalid_activities_are_rejected(client, people, storage, session_factory, activities) -> None:  # noqa: F811
-    project = await manager_project(client, people)
-    response = await save(client, people["headers"]["ana"], project, activities)
-    assert response.status_code == 422
-    assert await saved_rows(session_factory, project) == []
 
 
 async def test_a_failed_save_keeps_the_previous_list(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811
@@ -177,7 +203,7 @@ async def test_an_uploaded_pert_cpm_file_is_required_first(client, people, stora
     project = await create_project(client, people["headers"]["maria"], "PRJ-NOFILE")  # admin-created, no file
     response = await save(client, people["headers"]["ana"], project)
     assert response.status_code == 409
-    assert response.json()["detail"] == "Upload the original PERT-CPM file for this project before entering its activities."
+    assert response.json()["detail"] == "Upload the original PERT-CPM file for this project before importing its schedule."
     assert await saved_rows(session_factory, project) == []
     assert (await client.get(activities_url(project), headers=people["headers"]["ana"])).json()["has_pert_cpm_file"] is False
 
@@ -246,17 +272,19 @@ async def test_saved_activities_enter_the_recommendation_context(client, people,
     facts = {fact["id"]: fact for fact in body["facts"]}
     assert ["A0", "A1", "A2"] == [fact_id for fact_id in facts if fact_id.startswith("A")]
     summary = facts["A0"]["text"]
-    assert "3 PERT-CPM activities were typed in from the contractor's PERT-CPM (by ana" in summary
-    assert "they were not extracted from the uploaded file" in summary
+    assert "3 PERT-CPM activities were imported from the item table of the contractor's PERT-CPM file (by ana" in summary
+    assert "with planned dates computed with CPM from its predecessors and durations" in summary
+    assert "critical path: A → B." in summary
     assert "2 activities are planned within the 14 days from 2026-10-10 (2 listed as separate facts)" in summary
     assert "1 activities were planned to finish before 2026-10-10 (A); their actual status is unknown because no progress records exist" in summary
     assert "Planned cost entered for 1 of 3 activities, total 1,250,000.00." in summary
     assert facts["A1"]["text"] == (
-        "Activity B: Roof sheeting; duration 30 days; planned 2026-10-02 to 2026-10-31; predecessors: A; "
-        "on the critical path (no float); work setting: outdoor. Planned schedule typed in from the PERT-CPM, not a record of actual progress."
+        "Activity B (item B): Roof sheeting; duration 30 days; planned 2026-10-02 to 2026-10-31; predecessors: A; "
+        "on the critical path (no float); work setting: outdoor. Planned schedule imported from the PERT-CPM, not a record of actual progress."
     )
+    assert facts["A1"]["label"] == "Activity B (imported)"
     assert "work setting: not specified" in facts["A2"]["text"]
-    assert "The file itself is not read; the activity data comes only from the entries typed in from it." in facts["B1"]["text"]
+    assert "The activity data was imported from the item table of the PERT-CPM Excel/CSV file; the stored file is unchanged." in facts["B1"]["text"]
     missing = [item["key"] for item in body["missing_data"]]
     assert missing == ["daily_logbook", "accomplishment", "actual_costs"]  # progress and the logbook stay missing
     system = model.calls[-1][0].content
@@ -268,7 +296,12 @@ async def test_schedule_overrun_is_a_fact_for_the_ai(client, people, storage, we
     assert (await save(client, people["headers"]["ana"], project, [{"code": "A", "description": "Whole building", "duration_days": 400}])).status_code == 200
     body = (await client.post(recommendations_url(project), headers=people["headers"]["maria"])).json()
     summary = next(fact["text"] for fact in body["facts"] if fact["id"] == "A0")
-    assert "The CPM schedule finishes 50 days after the project end date 2026-12-20." in summary
+    # One activity with Start/Finish dates: no dependencies, so no CPM and no critical path.
+    assert "with planned dates from its Start and Finish columns" in summary
+    assert "critical path: not available (the schedule has no dependencies)" in summary
+    assert "The schedule finishes 50 days after the project end date 2026-12-20." in summary
+    activity = next(fact["text"] for fact in body["facts"] if fact["id"] == "A1")
+    assert "float not available (the schedule has no dependencies)" in activity
     assert [item["key"] for item in body["missing_data"]] == ["daily_logbook", "accomplishment", "costs"]
 
 
@@ -297,6 +330,16 @@ def test_cpm_matches_the_official_form_calculation() -> None:
         "A": (0, 10, 0, 10, 0), "B": (10, 15, 10, 15, 0), "C": (10, 13, 12, 15, 2), "D": (15, 15, 15, 15, 0),
     }
     assert critical_path(result) == ["A", "B", "D"]
+
+
+def test_planned_percent_follows_the_stored_dates() -> None:
+    # A CPM activity spans exactly its duration: 01-05..01-14, day 6 of 10 on 01-10.
+    cpm = PlannedActivity("A", "Excavation", 10, date(2026, 1, 5), date(2026, 1, 14), True)
+    assert planned_percent(cpm, date(2026, 1, 10)) == 60
+    # A bar from the file may span more days than its No. of Days: linear over the bar (17 of 34 days).
+    bar = PlannedActivity("1.1", "Mobilization", 7, date(2025, 3, 28), date(2025, 4, 30), False)
+    assert planned_percent(bar, date(2025, 4, 13)) == 50
+    assert planned_percent(bar, date(2025, 3, 27)) == 0 and planned_percent(bar, date(2025, 4, 30)) == 100
 
 
 def test_milestone_dates() -> None:

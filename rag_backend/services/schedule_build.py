@@ -142,7 +142,9 @@ def _predecessor_codes(table: ImportedTable, codes: list[str]) -> tuple[list[lis
             else:
                 unknown.append(f'row {row.row_number} ("{reference}")')
                 continue
-            if target != codes[index] and target not in linked:
+            if target == codes[index]:
+                unknown.append(f'row {row.row_number} ("{reference}" is the row itself)')
+            elif target not in linked:
                 linked.append(target)
         result.append(linked)
     return result, ambiguous, unknown
@@ -188,7 +190,7 @@ def build_schedule(table: ImportedTable, project_start: date) -> ImportedSchedul
         basis = BASIS_DEPENDENCIES
         if unknown:
             raise ScheduleImportError(
-                f"Some predecessors are not items of the table: {', '.join(unknown[:_LISTED_ROWS])}. "
+                f"Some predecessors are not other items of the table: {', '.join(unknown[:_LISTED_ROWS])}. "
                 "Correct the Predecessor column and import the file again."
             )
         try:

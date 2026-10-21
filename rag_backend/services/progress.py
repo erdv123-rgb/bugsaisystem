@@ -8,8 +8,10 @@ Definitions (the same as the official forms where they exist):
 - Day convention: an activity of D days runs on planned_start .. planned_finish inclusive
   (pert_cpm.planned_dates), and progress is counted at the END of each day.
 - Planned % of an activity on day d: 0 before planned_start, 100 from planned_finish on,
-  otherwise (d - planned_start + 1) / D x 100. A milestone (D = 0) is 0 before its date and
-  100 from it.
+  otherwise (d - planned_start + 1) / (planned_finish - planned_start + 1) x 100: linear over the
+  stored planned dates (for a CPM schedule they span exactly D days; dates from the PERT-CPM
+  file's Start/Finish columns or bar chart may differ). A milestone (D = 0) is 0 before its date
+  and 100 from it.
 - Actual % of an activity on day d: the sum of its recorded accomplishment up to d. A quantity
   counts as quantity / activity quantity x 100 (SWA: quantity done / item quantity); otherwise
   the percent entered. Never above 100: a new value that would pass 100 is refused
@@ -172,13 +174,16 @@ def status_message(progress: "ProjectProgress") -> str:
 
 
 def planned_percent(activity: PlannedActivity, day: date) -> float:
+    """Linear over the stored planned dates (for a CPM schedule they span exactly the duration;
+    dates from the file's Start/Finish columns or bar chart may span more or fewer days)."""
     if activity.duration_days <= 0:
         return 100.0 if day >= activity.planned_finish else 0.0
     if day < activity.planned_start:
         return 0.0
     if day >= activity.planned_finish:
         return 100.0
-    return ((day - activity.planned_start).days + 1) / activity.duration_days * 100
+    span = (activity.planned_finish - activity.planned_start).days + 1
+    return ((day - activity.planned_start).days + 1) / span * 100
 
 
 def uses_quantity(activity: PlannedActivity) -> bool:

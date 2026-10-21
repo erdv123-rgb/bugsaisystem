@@ -50,8 +50,8 @@ MISSING_DATA: tuple[MissingData, ...] = (
         "pert_cpm_activities",
         "PERT-CPM activities, durations, dependencies and deadlines",
         "The PERT-CPM is stored as the original file only; its activities are not available as data.",
-        "Structured activity records for each project (from a reviewed extraction of the PERT-CPM file, "
-        "or typed in by a manager). Automatic PERT-CPM extraction is currently not allowed.",
+        "Structured activity records for each project, imported by a manager from the item table of the "
+        "PERT-CPM Excel/CSV file on Schedule setup.",
     ),
     MissingData(
         "daily_logbook",
@@ -74,11 +74,11 @@ MISSING_DATA: tuple[MissingData, ...] = (
     ),
 )
 
-# Replaces "costs" once planned activity costs have been typed in.
+# Replaces "costs" once planned activity costs have been entered.
 ACTUAL_COSTS_MISSING = MissingData(
     "actual_costs",
     "Actual costs and the contract amount",
-    "Only the planned activity costs typed in from the PERT-CPM are available; no actual costs are recorded.",
+    "Only the planned activity costs from the PERT-CPM are available; no actual costs are recorded.",
     "Stored actual cost records, or the contract amount on the project.",
 )
 
@@ -150,17 +150,27 @@ def _schedule_fact(project: Project, today: date) -> Fact:
     return Fact("S1", "schedule", "Planned schedule (project dates)", text)
 
 
-def _baseline_fact(baseline: DocumentMetadata | None, has_activities: bool = False) -> Fact:
+# How each kind of saved schedule got its planned dates (ProjectActivity.source).
+_DATES_FROM = {
+    "import_cpm": "planned dates computed with CPM from its predecessors and durations",
+    "import_dates": "planned dates from its Start and Finish columns",
+    "import_bars": "planned dates read from its bar chart",
+}
+
+
+def _baseline_fact(baseline: DocumentMetadata | None, source: str | None = None) -> Fact:
+    """source: how the saved activities were entered (ProjectActivity.source), None without any."""
     if baseline is None:
         return Fact("B1", "pert_cpm", "PERT-CPM baseline", "No PERT-CPM baseline has been uploaded for this project.")
+    if source is None:
+        about = "Its activities, durations, dependencies and costs are not available as data."
+    elif source == "manual":
+        about = "The file itself is not read; the activity data comes only from the entries typed in from it."
+    else:
+        about = "The activity data was imported from the item table of the PERT-CPM Excel/CSV file; the stored file is unchanged."
     return Fact(
         "B1", "pert_cpm", "PERT-CPM baseline",
-        f"A PERT-CPM baseline file ({baseline.filename}) was uploaded on {baseline.upload_date.date().isoformat()}. "
-        + (
-            "The file itself is not read; the activity data comes only from the entries typed in from it."
-            if has_activities
-            else "Its activities, durations, dependencies and costs are not available as data."
-        ),
+        f"A PERT-CPM baseline file ({baseline.filename}) was uploaded on {baseline.upload_date.date().isoformat()}. {about}",
     )
 
 
@@ -198,7 +208,11 @@ def _activity_fact(index: int, activity: ProjectActivity) -> Fact:
     where = f" (item {activity.item_no})" if activity.item_no else ""
     group = f" in {activity.work_group}" if activity.work_group else ""
     predecessors = ", ".join(activity.predecessors) if activity.predecessors else "none"
-    timing = "on the critical path (no float)" if activity.is_critical else f"float {activity.total_float} days"
+    if activity.total_float is None:
+        timing = "float not available (the schedule has no dependencies)"
+    else:
+        timing = "on the critical path (no float)" if activity.is_critical else f"float {activity.total_float} days"
+    typed = activity.source == "manual"
     text = (
         f"Activity {activity.code}{where}{group}: {activity.description}; duration {activity.duration_days} days; "
         f"planned {activity.planned_start.isoformat()} to {activity.planned_finish.isoformat()}; "
@@ -208,8 +222,8 @@ def _activity_fact(index: int, activity: ProjectActivity) -> Fact:
         text += f"; planned cost {_amount(activity.amount)}"
         if activity.quantity is not None and activity.unit_cost is not None:
             text += f" ({activity.quantity:g} {activity.unit or 'units'} at {_amount(activity.unit_cost)} each)"
-    text += ". Planned schedule typed in from the PERT-CPM, not a record of actual progress."
-    return Fact(f"A{index}", "activities", f"Activity {activity.code} (typed in)", text)
+    text += f". Planned schedule {'typed in' if typed else 'imported'} from the PERT-CPM, not a record of actual progress."
+    return Fact(f"A{index}", "activities", f"Activity {activity.code} ({'typed in' if typed else 'imported'})", text)
 
 
 def _activity_facts(project: Project, activities: list[ProjectActivity], today: date, *, has_progress: bool = False) -> list[Fact]:
@@ -221,17 +235,30 @@ def _activity_facts(project: Project, activities: list[ProjectActivity], today: 
     past = [a for a in activities if a.planned_finish < today]
     saved = max(a.created_at for a in activities).date().isoformat()
     path = summary.critical_path
-    path_text = " → ".join(path[:30]) + (" → …" if len(path) > 30 else "") if path else "none"
+    if path is None:
+        path_text = "not available (the schedule has no dependencies)"
+    else:
+        path_text = " → ".join(path[:30]) + (" → …" if len(path) > 30 else "") if path else "none"
+    source = activities[0].source
+    cpm = source in ("manual", "import_cpm")
 
-    text = (
-        f"{summary.activity_count} PERT-CPM activities were typed in from the contractor's PERT-CPM (by "
-        f"{activities[0].entered_by}, saved {saved}); they were not extracted from the uploaded file. CPM schedule from "
-        f"{summary.planned_start.isoformat()} to {summary.planned_finish.isoformat()} "
-        f"({summary.project_duration_days} calendar days); critical path: {path_text}. "
+    if source == "manual":
+        text = (
+            f"{summary.activity_count} PERT-CPM activities were typed in from the contractor's PERT-CPM (by "
+            f"{activities[0].entered_by}, saved {saved}); they were not extracted from the uploaded file. "
+        )
+    else:
+        text = (
+            f"{summary.activity_count} PERT-CPM activities were imported from the item table of the contractor's "
+            f"PERT-CPM file (by {activities[0].entered_by}, saved {saved}), with {_DATES_FROM[source]}. "
+        )
+    text += (
+        f"{'CPM schedule' if cpm else 'Schedule'} from {summary.planned_start.isoformat()} to "
+        f"{summary.planned_finish.isoformat()} ({summary.project_duration_days} calendar days); critical path: {path_text}. "
     )
     if summary.exceeds_end_date:
         text += (
-            f"The CPM schedule finishes {summary.days_beyond_end} days after the project end date "
+            f"The {'CPM ' if cpm else ''}schedule finishes {summary.days_beyond_end} days after the project end date "
             f"{project.end_date.isoformat()}. "
         )
     text += f"{len(upcoming)} activities are planned within the {ACTIVITY_WINDOW_DAYS} days from {today.isoformat()}"
@@ -251,7 +278,7 @@ def _activity_facts(project: Project, activities: list[ProjectActivity], today: 
         )
     else:
         text += "No planned costs were entered."
-    facts = [Fact("A0", "activities", "PERT-CPM activities summary (typed in)", text.strip())]
+    facts = [Fact("A0", "activities", f"PERT-CPM activities summary ({'typed in' if source == 'manual' else 'imported'})", text.strip())]
     facts += [_activity_fact(index, activity) for index, activity in enumerate(listed, start=1)]
     return facts
 
@@ -324,7 +351,7 @@ def build_project_context(
     has_progress = progress is not None and progress.entries_counted > 0
     context.facts.append(_project_fact(project))
     context.facts.append(_schedule_fact(project, today))
-    context.facts.append(_baseline_fact(baseline, bool(activities)))
+    context.facts.append(_baseline_fact(baseline, activities[0].source if activities else None))
     if activities:
         context.facts.extend(_activity_facts(project, activities, today, has_progress=has_progress))
         has_costs = any(activity.amount is not None for activity in activities)

@@ -120,8 +120,10 @@ def test_a_predecessor_column_gives_cpm_dates_float_and_the_critical_path() -> N
 
 
 def test_unknown_predecessors_and_loops_are_refused() -> None:
-    with pytest.raises(ScheduleImportError, match=r'Some predecessors are not items of the table: row 3 \("9\.9"\)'):
-        schedule(b"Item No.,Work Description,No. of Days,Predecessor\n1,A,1,\n2,B,1,9.9\n")
+    with pytest.raises(ScheduleImportError, match=r'Some predecessors are not other items of the table: row 3 \("9\.9"\)'):
+        schedule(b"Item No.,Work Description,No. of Days,Predecessor\n1,Clearing,1,\n2,Excavation,1,9.9\n")
+    with pytest.raises(ScheduleImportError, match=r'row 3 \("2" is the row itself\)'):
+        schedule(b"Item No.,Work Description,No. of Days,Predecessor\n1,Clearing,1,\n2,Excavation,1,2\n")
     with pytest.raises(ScheduleImportError, match="loop"):
         schedule(b"Item No.,Work Description,No. of Days,Predecessor\n1,A,1,2\n2,B,1,1\n")
 

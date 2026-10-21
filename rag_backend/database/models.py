@@ -198,12 +198,14 @@ ACTIVITY_SOURCE_CHECK_SQL = "source IN (" + ", ".join(f"'{value}'" for value in 
 
 
 class ProjectActivity(Base):
-    """One PERT-CPM activity of a project, typed in by the project's contractor.
+    """One PERT-CPM activity of a project, imported by a manager from the item table of the
+    contractor's PERT-CPM Excel/CSV file (the file stays unchanged).
 
-    The contractor enters it from their own PERT-CPM; it is never extracted from the uploaded
-    file, which stays unchanged (source is always 'manual'). planned_start, planned_finish,
-    total_float and is_critical are computed by the backend (CPM) when the list is saved.
-    The whole list of a project is replaced in one transaction on every save.
+    source tells where the planned dates came from: 'import_cpm' (CPM from the file's
+    predecessors and durations), 'import_dates' (its Start/Finish columns) or 'import_bars' (its
+    bar chart); 'manual' rows were typed in before the import existed. total_float is NULL when
+    there are no dependencies (not available), and is_critical is then false. The whole list of
+    a project is replaced in one transaction on every save.
     """
 
     __tablename__ = "project_activities"
@@ -237,7 +239,7 @@ class ProjectActivity(Base):
     work_setting: Mapped[str | None] = mapped_column(String(16), nullable=True)
     planned_start: Mapped[date] = mapped_column(Date, nullable=False)
     planned_finish: Mapped[date] = mapped_column(Date, nullable=False)
-    total_float: Mapped[int] = mapped_column(Integer, nullable=False)
+    total_float: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_critical: Mapped[bool] = mapped_column(Boolean, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual", server_default="manual")

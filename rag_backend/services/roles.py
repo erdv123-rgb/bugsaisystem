@@ -37,9 +37,13 @@ PROJECT_LOCATION_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
 PROJECT_ACTIVITY_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
 # Where an activity's work happens (optional, entered by the manager).
 WORK_SETTINGS: tuple[str, ...] = ("outdoor", "indoor", "mixed")
-# How activity data entered the system. Only manual entry exists; nothing is extracted from
-# the uploaded PERT-CPM file.
-ACTIVITY_SOURCES: tuple[str, ...] = ("manual",)
+# How activity data entered the system: "manual" for schedules typed in before the import
+# existed (kept as they are); new schedules are only imported from the item table of the
+# PERT-CPM Excel/CSV file, with planned dates from its predecessors (CPM), its Start/Finish
+# columns or its bar chart.
+ACTIVITY_SOURCES: tuple[str, ...] = ("manual", "import_cpm", "import_dates", "import_bars")
+# Sources whose dates come from dependencies (float and the critical path are known).
+CPM_ACTIVITY_SOURCES: tuple[str, ...] = ("manual", "import_cpm")
 
 # Main dashboard feeds. Alerts (confirmed plan changes) are for managers only;
 # notifications (letters, progress status changes, confirmed plan changes) are for

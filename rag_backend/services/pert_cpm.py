@@ -1,9 +1,9 @@
-"""Critical path method (CPM) for a project's typed-in PERT-CPM activities.
+"""Critical path method (CPM) for a project's PERT-CPM activities.
 
 The same forward and backward pass as the official PERT-CPM form's computeCpm
 (src/lib/forms/schedule.ts): finish-to-start dependencies, no lags, durations in calendar
-days counted from the project start date. The backend runs it on every save, so the
-planned dates it stores never depend on what the browser computed.
+days counted from the project start date. The backend runs it when a schedule with
+dependencies is imported, so the planned dates it stores never depend on the browser.
 
 Dates: an activity with early start ES and duration D occupies days ES .. ES+D-1 after the
 project start, so it starts on start_date + ES and finishes on start_date + ES + D - 1.
@@ -12,6 +12,8 @@ A zero-day activity (a milestone) falls on the day its predecessors finish.
 
 from dataclasses import dataclass
 from datetime import date, timedelta
+
+from rag_backend.services.roles import CPM_ACTIVITY_SOURCES
 
 
 class ScheduleError(ValueError):
@@ -124,26 +126,38 @@ class ScheduleSummary:
     project_end_date: date
     exceeds_end_date: bool
     days_beyond_end: int
-    critical_path: list[str]
+    # None when the schedule has no dependencies (dates from columns or a bar chart): not available.
+    critical_path: list[str] | None
     total_amount: float | None
     activities_with_cost: int
 
 
 def summarize(project_start: date, project_end: date, activities: list) -> ScheduleSummary:
-    """Summary of saved activities (objects with code, duration_days, predecessors and amount)."""
-    result = compute_cpm([ScheduleInput(a.code, a.duration_days, tuple(a.predecessors)) for a in activities])
-    finish = schedule_finish(project_start, result.project_duration) if activities else None
-    beyond = (finish - project_end).days if finish and finish > project_end else 0
+    """Summary of saved activities (objects with code, duration_days, predecessors, amount,
+    planned_start, planned_finish and source). A CPM schedule is recomputed from its network;
+    one with dates from the file's columns or bar chart uses its stored dates."""
     costs = [a.amount for a in activities if a.amount is not None]
+    if activities and any(a.source not in CPM_ACTIVITY_SOURCES for a in activities):
+        start = min(a.planned_start for a in activities)
+        finish = max(a.planned_finish for a in activities)
+        duration = (finish - start).days + 1
+        path = None
+    else:
+        result = compute_cpm([ScheduleInput(a.code, a.duration_days, tuple(a.predecessors)) for a in activities])
+        start = project_start if activities else None
+        finish = schedule_finish(project_start, result.project_duration) if activities else None
+        duration = result.project_duration
+        path = critical_path(result)
+    beyond = (finish - project_end).days if finish and finish > project_end else 0
     return ScheduleSummary(
         activity_count=len(activities),
-        project_duration_days=result.project_duration,
-        planned_start=project_start if activities else None,
+        project_duration_days=duration,
+        planned_start=start,
         planned_finish=finish,
         project_end_date=project_end,
         exceeds_end_date=beyond > 0,
         days_beyond_end=beyond,
-        critical_path=critical_path(result),
+        critical_path=path,
         total_amount=round(sum(costs), 2) if costs else None,
         activities_with_cost=len(costs),
     )

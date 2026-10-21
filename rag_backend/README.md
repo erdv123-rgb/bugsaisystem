@@ -147,7 +147,7 @@ backend **refuses to start** unless both are real secrets of at least 16 charact
 | Role | Dashboard | Projects | Document workspace |
 |------|-----------|----------|--------------------|
 | `admin` | `/dashboard/admin` | Opens every project; creates projects (without coordinates) and manages members. Admin API: users, roles, activate/deactivate, all documents' metadata, delete any document, system overview. **Cannot set the project location.** | Own: upload, list, delete, query |
-| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), enters and edits the PERT-CPM activities, is the **only role that sets the project location**, manages members, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
+| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, is the **only role that sets the project location**, manages members, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
 | `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, links logbook lines to activities (records progress), reviews PERT-CPM revisions, manages members. | Own: upload, list, delete, query |
 | `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline, revisions and activities (read-only), progress (planned/actual %, slippage, S-curve, activity table), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
 | `pending` | `/dashboard/pending` | None | None |
@@ -402,8 +402,8 @@ deleted immediately afterwards.
 | `POST /projects/{id}/documents` | manager | Multipart `document_type=pert_cpm` + `file`: the baseline of a project created without one (409 when it already has one) |
 | `POST /projects/{id}/pert-cpm/revisions` | manager | Multipart `file` + optional `change_summary`: a revision awaiting review |
 | `POST /projects/{id}/pert-cpm/revisions/{revision_id}/review` | manager, member site engineer | `{ "decision", "note" }`, once; "confirmed_significant" alerts the managers and notifies the contractors |
-| `PUT /projects/{id}/activities` | manager | Replace the PERT-CPM activity list (CPM dates computed on the backend) |
-| `POST /projects/{id}/activities/import` | manager | Preview of the item table of the baseline (or of an optional multipart `file`), .xlsx or .csv only: rows, skipped TOTAL/subtotal rows, section headings as work groups. Saves nothing; the stored file is not changed |
+| `POST /projects/{id}/activities/import` | manager | Preview of the schedule read from the baseline (or an optional multipart `file`), .xlsx or .csv only, exactly as Save would store it: codes (repeats get `-1`, `-2`…), predecessors, planned dates (CPM from a Predecessor column, else Start/Finish columns, else the Excel bar chart), how they were found (`basis`), renamed codes, ambiguous predecessors, skipped rows, warnings and the `import_hash` (SHA-256 of the file). Refused with what to fix (missing or partial No. of Days, unknown predecessors, no dates). Saves nothing; the stored file is not changed |
+| `PUT /projects/{id}/activities` | manager | Multipart `import_hash` (+ the chosen `file` again, or nothing for the baseline): reads the same file again and replaces the whole activity list with its schedule (409 when the file is not the previewed one). Typed activity lists are refused (422): activities come only from an imported file |
 | `PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` | manager | Set the map location / search an address for it |
 | `GET /admin/users` | admin | All accounts with role and status |
 | `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` |
@@ -512,7 +512,9 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
 - **Day convention:** an activity of D days runs on `planned_start .. planned_finish`
   (inclusive), and progress is counted at the end of each day.
 - **Planned % of an activity on day d:** 0 before `planned_start`, 100 from `planned_finish`
-  on, otherwise `(d − planned_start + 1) / D × 100` (day 1 of a 4-day activity = 25%). A
+  on, otherwise `(d − planned_start + 1) / (planned_finish − planned_start + 1) × 100`, linear
+  over the stored planned dates (day 1 of a 4-day CPM activity = 25%; dates imported from the
+  file's Start/Finish columns or bar chart may span more or fewer days than its No. of Days). A
   milestone (D = 0) is 0% before its date and 100% from it.
 - **Accomplishment entered:** a quantity in the activity's unit when the activity has a
   quantity above 0 (counted as `quantity / activity quantity × 100`, as on the SWA), otherwise
