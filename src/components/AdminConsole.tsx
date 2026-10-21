@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
 import { ROLE_LABELS } from "@/lib/roles";
+import { confirmsDeletion, deletionPrompt, deletionSummary, userDeletionUrl } from "@/lib/user-deletion";
 
 type AdminUser = {
   username: string;
@@ -100,6 +101,30 @@ export default function AdminConsole({ currentUsername }: { currentUsername: str
     router.refresh(); // refresh the overview numbers
   }
 
+  async function deleteUser(user: AdminUser) {
+    const typed = window.prompt(deletionPrompt(user.username), "");
+    if (typed === null) return;
+    if (!confirmsDeletion(typed, user.username)) {
+      setUsersStatus(`Not deleted: type ${user.username} exactly to confirm.`);
+      return;
+    }
+    setBusy(true);
+    setUsersStatus("");
+    const response = await requestJson<{ username: string; counts: Record<string, number> }>(
+      userDeletionUrl(user.username),
+      { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm_username: typed.trim() }) },
+      "Could not delete the account.",
+    );
+    setBusy(false);
+    if (!response.ok) {
+      if (!handleAuthFailure(response.status)) setUsersStatus(response.message);
+      return;
+    }
+    setUsersStatus(deletionSummary(response.data.username, response.data.counts));
+    await Promise.all([loadUsers(), loadDocuments()]);
+    router.refresh(); // refresh the overview numbers
+  }
+
   async function deleteDocument(document: AdminDocument) {
     if (!window.confirm(`Delete "${document.filename}" (owner: ${document.owner})? This cannot be undone.`)) return;
     setBusy(true);
@@ -146,6 +171,9 @@ export default function AdminConsole({ currentUsername }: { currentUsername: str
                           <button type="button" className="button-quiet" disabled={busy || isSelf} onClick={() => updateUser(user, { is_active: !user.is_active })}>
                             {user.is_active ? "Deactivate" : "Activate"}
                           </button>
+                          {!isSelf && (
+                            <button type="button" className="button-quiet admin-delete-user" disabled={busy} onClick={() => deleteUser(user)}>Delete account</button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -161,7 +189,7 @@ export default function AdminConsole({ currentUsername }: { currentUsername: str
       <section className="section" aria-label="Document management">
         <p className="kicker">Document and system management</p>
         <div className="panel">
-          <div><h2>All documents</h2><p>File names and owners only. Document content stays private to its owner; deleting removes the file from search and answers.</p></div>
+          <div><h2>Personal documents</h2><p>The users&apos; own workspace documents: file names and owners only. Document content stays private to its owner; deleting removes the file from search and answers. Project files are project data and are not shown here.</p></div>
           {documents === null ? <p className="empty">Loading documents...</p> : documents.length === 0 ? <p className="empty">No documents yet.</p> : (
             <div className="table-scroll">
               <table className="data-table">

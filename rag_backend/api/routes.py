@@ -19,7 +19,9 @@ from rag_backend.api.schemas import (
     AdminDocumentSummary,
     AdminOverview,
     AdminUserSummary,
+    AdminUserDeleteRequest,
     AdminUserUpdate,
+    DeletedUserResponse,
     AssignableUserResponse,
     AlertSourceResponse,
     AuthProvidersResponse,
@@ -99,6 +101,7 @@ from rag_backend.database.repositories import (
     PertCpmRevisionRepository,
     ProjectActivityRepository,
     ProjectRepository,
+    UserDeletionRepository,
     UserRepository,
     link_values,
 )
@@ -500,6 +503,60 @@ async def admin_update_user(
 
     updated = await users.update_user(target, role=payload.role, is_active=payload.is_active)
     return _admin_summary(updated)
+
+
+@router.delete("/admin/users/{username}", response_model=DeletedUserResponse)
+async def admin_delete_user(
+    username: str,
+    payload: AdminUserDeleteRequest,
+    current_user: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> DeletedUserResponse:
+    """Delete a user account (admins only), confirmed by typing its username. The account, its
+    project memberships, its contractor notifications and its personal workspace documents are
+    removed in one transaction (the documents' vectors and files after the commit); all project
+    history stays. Its sessions end at once: a session needs the account. Deactivating stays the
+    way to suspend an account without deleting it."""
+    users = UserRepository(db_session)
+    try:
+        target = await users.get_by_username(normalize_username(username))
+    except ValueError:
+        target = None
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    if payload.confirm_username.strip() != target.username:
+        raise HTTPException(status_code=422, detail=f'Type the username "{target.username}" to confirm the deletion.')
+    if target.username == current_user.username:
+        raise HTTPException(status_code=409, detail="You cannot delete your own account.")
+    deletion = UserDeletionRepository(db_session)
+    if target.role == ADMIN and target.is_active and await deletion.count_active_admins() <= 1:
+        raise HTTPException(status_code=409, detail="This is the last active administrator and cannot be deleted.")
+
+    deleted, role = target.username, target.role
+    try:
+        counts, files = await deletion.delete(target)
+    except Exception:
+        logger.exception("Deleting user %s failed; nothing was removed", deleted)
+        raise HTTPException(status_code=500, detail="The account could not be deleted. Nothing was removed; please try again.") from None
+
+    for file in files:
+        try:
+            await asyncio.to_thread(vector_store_service.delete_file, str(file.file_id))
+        except Exception as error:
+            logger.warning("Vectors of document %s of deleted user %s could not be removed: %s", file.file_id, deleted, error)
+        if file.storage_key:
+            try:
+                await asyncio.to_thread(document_storage.delete, file.storage_key)
+            except Exception as error:
+                logger.warning("Stored file %s of deleted user %s could not be removed: %s", file.storage_key, deleted, error)
+    # Stage 7 turns this into a proper audit log.
+    logger.info(
+        "User %s (%s) deleted by %s at %s: %s", deleted, role, current_user.username,
+        datetime.now(timezone.utc).isoformat(), ", ".join(f"{name} {count}" for name, count in counts.items()),
+    )
+    return DeletedUserResponse(username=deleted, counts=counts)
 
 
 # --- Document workspace -----------------------------------------------------------------
@@ -1525,10 +1582,12 @@ async def mark_notification_read(
     return _notification_response(row)
 
 
-def _letter_response(letter: ProjectLetter, recipient: User, read_at, revision_number: int | None) -> ProjectLetterResponse:
+def _letter_response(letter: ProjectLetter, recipient: User | None, read_at, revision_number: int | None) -> ProjectLetterResponse:
+    """recipient is None once the recipient's account was deleted; the letter keeps their username."""
     return ProjectLetterResponse(
         id=str(letter.id), project_id=str(letter.project_id), sender=letter.sender_username,
-        recipient_id=str(recipient.id), recipient_username=recipient.username, recipient_name=recipient.name,
+        recipient_id=str(recipient.id) if recipient else None, recipient_username=letter.recipient_username,
+        recipient_name=recipient.name if recipient else None, recipient_deleted=recipient is None,
         category=letter.category, subject=letter.subject, body=letter.body, revision_number=revision_number,
         sent_at=letter.sent_at, read_at=read_at,
     )
@@ -1547,7 +1606,10 @@ async def list_project_letters(
     project = await _accessible_project(project_id, current_user, db_session)
     numbers = await _revision_numbers(db_session, project.id)
     rows = await LetterRepository(db_session).list_for_project(project.id)
-    return [_letter_response(letter, user, notification.read_at, numbers.get(letter.revision_id)) for letter, user, notification in rows]
+    return [
+        _letter_response(letter, user, notification.read_at if notification else None, numbers.get(letter.revision_id))
+        for letter, user, notification in rows
+    ]
 
 
 @router.post("/projects/{project_id}/letters", response_model=ProjectLetterResponse, status_code=201)
@@ -1573,7 +1635,7 @@ async def send_project_letter(
     letter, notification = await LetterRepository(db_session).send(
         ProjectLetter(
             id=uuid.uuid4(), project_id=project.id, sender_username=current_user.username, recipient_id=recipient.id,
-            category=payload.category, subject=payload.subject, body=payload.body, revision_id=payload.revision_id,
+            recipient_username=recipient.username, category=payload.category, subject=payload.subject, body=payload.body, revision_id=payload.revision_id,
         )
     )
     return _letter_response(letter, recipient, notification.read_at, numbers.get(letter.revision_id))

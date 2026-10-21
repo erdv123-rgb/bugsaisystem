@@ -131,9 +131,11 @@ export type ProjectLetter = {
   id: string;
   project_id: string;
   sender: string;
-  recipient_id: string;
+  /** null once the recipient's account was deleted (the letter keeps their username). */
+  recipient_id: string | null;
   recipient_username: string;
   recipient_name: string | null;
+  recipient_deleted?: boolean;
   category: LetterCategory;
   subject: string;
   body: string;

@@ -3,3 +3,4 @@
 .dash-admin .stat-value.is-alert { color: var(--accent); }
 .dash-admin .row-muted td { color: var(--muted); }
 .dash-admin .self-note { color: var(--muted); font-size: .8rem; }
+.dash-admin .admin-delete-user { color: #a23b1d; margin-left: 8px; }

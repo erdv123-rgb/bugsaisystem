@@ -176,6 +176,20 @@ class DeletedDocumentResponse(BaseModel):
     deleted: str
 
 
+class AdminUserDeleteRequest(BaseModel):
+    """Deleting an account is confirmed by typing its username exactly."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm_username: str = Field(min_length=1, max_length=255)
+
+
+class DeletedUserResponse(BaseModel):
+    username: str
+    # memberships, notifications, letters_kept (letters to the user, kept with their username), documents
+    counts: dict[str, int]
+
+
 class AdminUserUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -537,9 +551,10 @@ class ProjectLetterResponse(BaseModel):
     id: str
     project_id: str
     sender: str
-    recipient_id: str
+    recipient_id: str | None  # None once the recipient's account was deleted
     recipient_username: str
     recipient_name: str | None
+    recipient_deleted: bool = False
     category: LetterCategory
     subject: str
     body: str

@@ -1,5 +1,6 @@
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
 from sqlalchemy import delete, func, or_, select, update
@@ -527,10 +528,12 @@ class LetterRepository:
         return letter, notification
 
     async def list_for_project(self, project_id: uuid.UUID) -> list[tuple]:
+        """(letter, recipient, notification); the recipient and notification are None once the
+        recipient's account was deleted (the letter stays, with the recipient's username)."""
         result = await self.session.execute(
             select(ProjectLetter, User, ContractorNotification)
-            .join(User, User.id == ProjectLetter.recipient_id)
-            .join(ContractorNotification, ContractorNotification.letter_id == ProjectLetter.id)
+            .outerjoin(User, User.id == ProjectLetter.recipient_id)
+            .outerjoin(ContractorNotification, ContractorNotification.letter_id == ProjectLetter.id)
             .where(ProjectLetter.project_id == project_id)
             .order_by(ProjectLetter.sent_at.desc())
         )
@@ -675,6 +678,57 @@ class DailyLogbookRepository:
         )
         count, latest = result.one()
         return int(count or 0), latest
+
+
+@dataclass(frozen=True)
+class DeletedWorkspaceFile:
+    """A personal workspace document of a deleted account, to clean up after the commit."""
+
+    file_id: uuid.UUID
+    storage_key: str | None
+
+
+class UserDeletionRepository:
+    """Deletes a user account in ONE transaction. Removed: the account, its project memberships,
+    its contractor notifications and its personal workspace documents (metadata; their vectors
+    and files are removed by the caller after the commit). Kept: all project history; it records
+    usernames (uploads, entries, reviews, links, letters), and a letter's recipient_id becomes
+    NULL while the letter keeps the recipient's username."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def count_active_admins(self) -> int:
+        result = await self.session.execute(
+            select(func.count()).select_from(User).where(User.role == ADMIN, User.is_active.is_(True))
+        )
+        return int(result.scalar_one())
+
+    async def delete(self, user: User) -> tuple[dict[str, int], list[DeletedWorkspaceFile]]:
+        session = self.session
+        try:
+            documents = (
+                await session.execute(select(DocumentMetadata).where(DocumentMetadata.user_id == user.username, _WORKSPACE_DOCUMENT))
+            ).scalars().all()
+            files = [DeletedWorkspaceFile(document.file_id, document.storage_key) for document in documents]
+            counts = {
+                "memberships": (await session.execute(delete(ProjectMember).where(ProjectMember.user_id == user.id))).rowcount,
+                "notifications": (
+                    await session.execute(delete(ContractorNotification).where(ContractorNotification.recipient_id == user.id))
+                ).rowcount,
+                "letters_kept": (
+                    await session.execute(update(ProjectLetter).where(ProjectLetter.recipient_id == user.id).values(recipient_id=None))
+                ).rowcount,
+                "documents": len(files),
+            }
+            if files:
+                await session.execute(delete(DocumentMetadata).where(DocumentMetadata.file_id.in_([f.file_id for f in files])))
+            await session.execute(delete(User).where(User.id == user.id))
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        return counts, files
 
 
 class ProjectDeletionRepository:

@@ -4,7 +4,7 @@ migration that drifts from them would only fail on the real PostgreSQL database)
 import importlib.util
 from pathlib import Path
 
-from rag_backend.database.models import ACTIVITY_SOURCE_CHECK_SQL, NOTIFICATION_FIELDS_CHECK_SQL, ProjectActivity
+from rag_backend.database.models import ACTIVITY_SOURCE_CHECK_SQL, NOTIFICATION_FIELDS_CHECK_SQL, ProjectActivity, ProjectLetter
 from rag_backend.services.roles import NOTIFICATION_KINDS
 
 VERSIONS = Path(__file__).resolve().parent.parent / "migrations" / "versions"
@@ -37,10 +37,20 @@ def test_0013_follows_0012_and_matches_the_activity_model() -> None:
     assert ProjectActivity.__table__.c.total_float.nullable is True
 
 
-def test_0013_is_the_only_head() -> None:
+def test_0014_follows_0013_and_matches_the_letter_model() -> None:
+    migration = load("0014_keep_letters_of_deleted_users.py")
+    assert migration.down_revision == load("0013_imported_schedules.py").revision
+    assert len(migration.revision) <= 32
+    columns = ProjectLetter.__table__.c
+    assert columns.recipient_id.nullable is True and columns.recipient_username.nullable is False
+    (foreign_key,) = columns.recipient_id.foreign_keys
+    assert (foreign_key.name, foreign_key.ondelete) == (migration.FOREIGN_KEY, "SET NULL")
+
+
+def test_0014_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0013_imported_schedules"}
+    assert heads == {"0014_keep_letters_of_deleted"}

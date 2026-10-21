@@ -323,7 +323,9 @@ class ManagerAlert(Base):
 
 
 class ProjectLetter(Base):
-    """A letter a manager sent to a contractor who is a member of the project."""
+    """A letter a manager sent to a contractor who is a member of the project. It is project
+    history: when the recipient's account is deleted, recipient_id becomes NULL and the letter
+    keeps the recipient's username."""
 
     __tablename__ = "project_letters"
     __table_args__ = (CheckConstraint(_in_list("category", LETTER_CATEGORIES), name="ck_project_letters_category"),)
@@ -333,9 +335,10 @@ class ProjectLetter(Base):
         Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
     )
     sender_username: Mapped[str] = mapped_column(String(255), nullable=False)
-    recipient_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    recipient_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL", name="fk_project_letters_recipient_id"), nullable=True, index=True
     )
+    recipient_username: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(32), nullable=False)
     subject: Mapped[str] = mapped_column(String(200), nullable=False)
     body: Mapped[str] = mapped_column(String(5000), nullable=False)

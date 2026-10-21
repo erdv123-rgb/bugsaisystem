@@ -410,7 +410,8 @@ deleted immediately afterwards.
 | `PUT /projects/{id}/activities` | manager | Multipart `import_hash` (+ the chosen `file` again, or nothing for the baseline): reads the same file again and replaces the whole activity list with its schedule (409 when the file is not the previewed one). Typed activity lists are refused (422): activities come only from an imported file |
 | `PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` | manager | Set the map location / search an address for it |
 | `GET /admin/users` | admin | All accounts with role and status |
-| `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` |
+| `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` (deactivating suspends an account without deleting it) |
+| `DELETE /admin/users/{username}` | admin | `{ "confirm_username": "<the username>" }`: deletes the account in one transaction with its project memberships, contractor notifications and personal workspace documents (their vectors and files after the commit); its sessions end at once. **All project history stays** (it records usernames; a letter keeps its recipient's username, `recipient_id` becomes NULL). 409 for one's own account or the last active administrator; the deletion is logged |
 | `GET /admin/documents` | admin | Metadata (file name, owner, date) of every user's personal documents (never project files) |
 | `DELETE /admin/documents/{file_id}` | admin | Delete a personal document (vectors + metadata); a project file answers 404 |
 | `GET /health` (no prefix) | none | Status of PostgreSQL and Qdrant (503 if either is down) |
