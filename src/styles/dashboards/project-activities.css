@@ -25,6 +25,19 @@
 .pa-edit-table .pa-wide { min-width: 240px; }
 .pa-planned { color: var(--muted); font-size: .76rem; white-space: nowrap; }
 .pa-add { margin-top: 10px; width: auto; }
+
+/* Import from the PERT-CPM Excel/CSV file: a preview under review until Save. */
+.pa-import { border: 1px solid var(--line); border-radius: 8px; margin-top: 14px; padding: 10px 12px; }
+.pa-import h3 { font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; margin: 0; }
+.pa-import-actions { align-items: end; display: flex; flex-wrap: wrap; gap: 8px 14px; margin-top: 10px; }
+.pa-import-actions label { display: grid; font-size: .8rem; gap: 4px; }
+.pa-import-actions button { width: auto; }
+.pa-imported { background: #eef1ea; border-radius: 8px; display: grid; font-size: .85rem; gap: 6px; line-height: 1.45; margin-top: 12px; padding: 10px 12px; }
+.pa-imported p { margin: 0; }
+.pa-imported .pa-warning { margin: 0; }
+.pa-imported button { justify-self: start; width: auto; }
+.pa-check { color: #7a3412; font-size: .76rem; min-width: 200px; }
+.pa-check ul { margin: 0; padding-left: 16px; }
 .pa-review { border-top: 1px solid var(--line); display: grid; gap: 10px; margin-top: 18px; padding-top: 14px; }
 .pa-review h2 { font-size: .95rem; }
 .pa-problem { color: #a23b1d; font-size: .88rem; margin: 0; }

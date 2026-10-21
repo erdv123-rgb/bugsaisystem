@@ -12,8 +12,8 @@ type Props = {
   canEdit: boolean;
 };
 
-// The project's PERT-CPM activities as typed in by a manager from the contractor's PERT-CPM.
-// They are labelled as typed-in data: nothing here was extracted from the uploaded file. The
+// The project's PERT-CPM activities as entered by a manager from the contractor's PERT-CPM (typed
+// in, or imported from its Excel/CSV item table and reviewed before saving). The
 // planned dates are computed by the backend (CPM) from the project start date. Everyone else
 // (contractors too) views them read-only. This card never edits: managers set up and edit the
 // schedule on its own page (Schedule setup).
@@ -49,7 +49,7 @@ export default function ProjectActivities({ projectId, data, canEdit }: Props) {
       ) : (
         <>
           <p className="pa-source">
-            Entered by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(manilaDate(data.saved_at))}` : ""}. Typed in from the contractor&apos;s PERT-CPM, not extracted from the uploaded file. Planned dates are calculated from the project start date (CPM).
+            Entered by {data.entered_by}{data.saved_at ? ` on ${formatProjectDate(manilaDate(data.saved_at))}` : ""} from the contractor&apos;s PERT-CPM (typed in, or imported from its Excel/CSV item table and reviewed before saving). The uploaded file is not changed. Planned dates are calculated from the project start date (CPM).
           </p>
           {summary.exceeds_end_date && summary.planned_finish && (
             <p className="pa-warning" role="alert">

@@ -47,6 +47,7 @@ export default async function ScheduleSetupPage({ params }: { params: Promise<{ 
               projectEnd={project.end_date}
               initialRows={rowsFromSaved(saved.activities)}
               originalFileUrl={pertCpmFileUrl(project.id)}
+              baselineFilename={project.pert_cpm.filename}
             />
           ) : (
             <p className="pd-card-empty">Upload the original PERT-CPM file for this project before setting up its schedule.</p>

@@ -113,12 +113,12 @@ describe("activities on the project page and the editor", () => {
     for (const odd of [null, {}, { project_id: PROJECT_ID }, "text"]) assert.equal(parseProjectActivities(odd), null);
   });
 
-  it("labels the data as typed in, never extracted from the file", () => {
+  it("labels the data as entered by the manager, typed in or imported and reviewed", () => {
     const card = source("src/components/ProjectActivities.tsx");
-    assert.match(card, /Typed in from the contractor&apos;s PERT-CPM, not extracted from the uploaded file\./);
+    assert.match(card, /\(typed in, or imported from its Excel\/CSV item table and reviewed before saving\)\. The uploaded file is not changed\./);
     assert.match(card, /summary\.exceeds_end_date && summary\.planned_finish &&/);
     const editor = source("src/components/ActivityEditor.tsx");
-    assert.match(editor, /are not extracted from the uploaded file, which stays unchanged/);
+    assert.match(editor, /type them in, or import the item table of its Excel or CSV file and review it\. The uploaded file stays unchanged\./);
     assert.doesNotMatch(editor + card, /ocr|extracted from the file automatically|llama/i);
   });
 
