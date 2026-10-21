@@ -8,6 +8,8 @@ import { REVISION_STATUS_LABELS, revisionFileUrl, revisionReviewUrl, revisionsUr
 import type { PertCpmRevision } from "@/lib/dashboard-feeds";
 import { formatFileSize, PERT_CPM_ACCEPT } from "@/lib/pert-cpm-upload";
 import { formatProjectDate } from "@/lib/project-home";
+import { pertCpmPreviewKind } from "@/lib/project-detail";
+import PertCpmPdfViewer from "@/components/PertCpmPdfViewer";
 import "@/styles/dashboards/project-revisions.css";
 import { manilaDate } from "@/lib/local-date";
 
@@ -34,6 +36,7 @@ export default function PertCpmRevisions({ projectId, revisions, hasBaseline, ca
   const [message, setMessage] = useState("");
   const [problem, setProblem] = useState("");
   const [reviews, setReviews] = useState<Record<string, { decision: string; note: string }>>({});
+  const [viewing, setViewing] = useState("");
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -108,12 +111,22 @@ export default function PertCpmRevisions({ projectId, revisions, hasBaseline, ca
         <ul className="pr-list">
           {revisions.map((revision) => {
             const draft = reviews[revision.id] ?? { decision: "", note: "" };
+            const fileUrl = revisionFileUrl(projectId, revision.id);
+            const kind = pertCpmPreviewKind(revision.content_type);
+            const open = viewing === revision.id;
             return (
               <li key={revision.id} className={`pr-item pr-${revision.review_status}`}>
                 <p className="pr-meta">Revision {revision.revision_number} · {formatProjectDate(manilaDate(revision.submitted_at))} · by {revision.submitted_by} · <strong>{REVISION_STATUS_LABELS[revision.review_status]}</strong></p>
                 <p>
-                  <a href={revisionFileUrl(projectId, revision.id)} target="_blank" rel="noopener">{revision.filename}</a> ({formatFileSize(revision.size_bytes)})
+                  <a href={fileUrl} target="_blank" rel="noopener">{revision.filename}</a> ({formatFileSize(revision.size_bytes)})
+                  {kind !== "download" && (
+                    <> · <button type="button" className="pr-view-button" onClick={() => setViewing(open ? "" : revision.id)} aria-expanded={open}>{open ? "Hide file" : "View file"}</button></>
+                  )}
                 </p>
+                {/* One revision file is open at a time; PDFs show their pages side by side like the baseline. */}
+                {open && kind === "pdf" && <div className="pr-file"><PertCpmPdfViewer key={fileUrl} url={fileUrl} filename={revision.filename} /></div>}
+                {/* eslint-disable-next-line @next/next/no-img-element -- the original uploaded image, shown as-is */}
+                {open && kind === "image" && <div className="pr-file"><img className="pd-pert-image" src={fileUrl} alt={`PERT-CPM revision ${revision.revision_number}: ${revision.filename}`} /></div>}
                 {revision.change_summary && <p className="pr-text"><span>Summary of changes:</span> {revision.change_summary}</p>}
                 {revision.review_status !== "pending_review" && (
                   <p className="pr-text"><span>Review by {revision.reviewed_by}{revision.reviewed_at ? ` on ${formatProjectDate(manilaDate(revision.reviewed_at))}` : ""}:</span> {revision.review_note}</p>

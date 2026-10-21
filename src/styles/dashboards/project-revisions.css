@@ -12,6 +12,9 @@
 .pr-pending_review { border-left-color: #c58a2b; }
 .pr-confirmed_significant { border-left-color: #a23b1d; }
 .pr-item .pr-meta { color: var(--muted); font-size: .76rem; }
+.pr-view-button { background: transparent; border: 1px solid var(--line); border-radius: 6px; color: var(--ink); cursor: pointer; font-size: .78rem; padding: 2px 8px; }
+.pr-view-button:hover, .pr-view-button:focus-visible { border-color: var(--ink); }
+.pr-file { margin: 10px 0 4px; }
 .pr-text { white-space: pre-wrap; }
 .pr-text span { color: var(--muted); }
 .pr-review { border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 8px; margin: 10px 0 0; padding: 10px 12px; }

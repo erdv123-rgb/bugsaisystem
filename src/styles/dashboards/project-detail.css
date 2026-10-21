@@ -24,7 +24,6 @@
 /* PERT-CPM baseline: the original file. */
 .pd-main h2 { margin-bottom: 12px; }
 .pd-pert { margin: 0; }
-.pd-pert-frame { background: #fff; border: 1px solid var(--line); border-radius: 8px; display: block; height: 78vh; min-height: 520px; width: 100%; }
 .pd-pert-image { background: #fff; border: 1px solid var(--line); border-radius: 8px; display: block; height: auto; max-width: 100%; }
 .pd-pert figcaption { align-items: center; color: var(--muted); display: flex; flex-wrap: wrap; font-size: .8rem; gap: 6px 16px; justify-content: space-between; margin-top: 10px; }
 .pd-empty { border: 1px dashed var(--line); border-radius: 10px; padding: 32px 24px; text-align: center; }
@@ -82,7 +81,6 @@
 
 @media (max-width: 960px) {
   .pd-grid, .pd-lower { grid-template-columns: 1fr; }
-  .pd-pert-frame { height: 70vh; min-height: 420px; }
 }
 
 /* AI construction recommendations (generated on request, each with the data it is based on). */

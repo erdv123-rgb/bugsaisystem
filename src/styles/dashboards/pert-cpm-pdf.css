@@ -1,0 +1,79 @@
+/* Horizontal PERT-CPM PDF viewer (src/components/PertCpmPdfViewer.tsx): all pages side by side in
+   one strip on a neutral grey backdrop, toolbar above. The pages stay white paper in light and
+   dark themes; the toolbar follows the app's colours. */
+
+.pp-viewer {
+  --pp-backdrop: #5d6260;
+  --pp-divider: rgba(0, 0, 0, .35);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+  height: 75vh;
+  min-height: 380px;
+  overflow: hidden;
+}
+.pp-viewer:fullscreen, .pp-viewer.is-expanded { border-radius: 0; height: 100vh; min-height: 0; width: 100vw; }
+.pp-viewer.is-expanded { inset: 0; position: fixed; z-index: 1000; }
+
+.pp-toolbar { align-items: center; border-bottom: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 8px 10px; }
+.pp-group { align-items: center; display: flex; gap: 4px; min-width: 0; }
+.pp-end { margin-left: auto; }
+.pp-pages { max-width: 100%; overflow-x: auto; }
+.pp-button {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: .8rem;
+  line-height: 1.2;
+  min-width: 30px;
+  padding: 5px 9px;
+  white-space: nowrap;
+}
+.pp-button:hover:not(:disabled), .pp-button:focus-visible { border-color: var(--ink); }
+.pp-button:disabled { cursor: default; opacity: .45; }
+.pp-button.is-current { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+.pp-page-label { font-size: .82rem; font-variant-numeric: tabular-nums; min-width: 7.5em; text-align: center; white-space: nowrap; }
+.pp-zoom { color: var(--muted); font-size: .8rem; font-variant-numeric: tabular-nums; min-width: 3.4em; text-align: center; }
+.pp-download { color: var(--ink); font-size: .82rem; white-space: nowrap; }
+
+.pp-state { align-items: center; color: var(--muted); display: flex; flex: 1; flex-direction: column; font-size: .9rem; gap: 6px; justify-content: center; padding: 24px; text-align: center; }
+.pp-state p { line-height: 1.45; margin: 0; }
+.pp-state strong { color: var(--ink); }
+
+/* The strip scrolls sideways; the horizontal scrollbar is always shown so fitting to the height
+   never makes it appear and disappear. */
+.pp-scroll {
+  background: var(--pp-backdrop);
+  cursor: grab;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  outline: none;
+  overflow-x: scroll;
+  touch-action: pan-x pan-y;
+  user-select: none;
+}
+.pp-scroll:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.pp-scroll.is-dragging { cursor: grabbing; }
+.pp-strip { display: flex; flex: none; margin: auto; }
+.pp-page { background: #fff; flex: none; position: relative; }
+.pp-page + .pp-page::after { background: var(--pp-divider); content: ""; inset: 0 auto 0 0; pointer-events: none; position: absolute; width: 1px; }
+.pp-page-number { color: #9aa29e; font-size: 2rem; left: 50%; position: absolute; top: 50%; transform: translate(-50%, -50%); }
+.pp-page-canvas, .pp-page-canvas canvas { display: block; height: 100%; inset: 0; position: absolute; width: 100%; }
+.pp-page-problem { color: #8a3b1d; font-size: .85rem; margin: 0; padding: 12px; }
+.pp-hint { color: var(--muted); font-size: .78rem; margin: 0; padding: 6px 10px; }
+
+@media (prefers-color-scheme: dark) {
+  .pp-viewer { --pp-backdrop: #2f3331; --pp-divider: rgba(0, 0, 0, .6); }
+}
+
+@media (max-width: 900px) {
+  .pp-viewer { height: 70vh; }
+  .pp-end { margin-left: 0; }
+}

@@ -56,7 +56,7 @@ describe("PERT-CPM viewer (the original file, never redrawn)", () => {
 
   it("embeds the original file and shows an honest empty state without a baseline", () => {
     const viewer = source("src/components/PertCpmViewer.tsx");
-    assert.match(viewer, /<iframe className="pd-pert-frame" src=\{url\}/);
+    assert.match(viewer, /\{kind === "pdf" && <PertCpmPdfViewer key=\{url\} url=\{url\} filename=\{baseline\.filename\} \/>\}/);
     assert.match(viewer, /<img className="pd-pert-image" src=\{url\}/);
     assert.match(viewer, /No PERT-CPM baseline yet\./);
     assert.doesNotMatch(viewer, /ocr|parse|extract|embed\(/i);
