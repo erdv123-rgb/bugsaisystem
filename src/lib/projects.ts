@@ -56,7 +56,7 @@ export async function loadProjectDetail(projectId: string): Promise<ProjectDetai
   return (await response.json()) as ProjectDetail;
 }
 
-/** The project's contractor-entered PERT-CPM activities (GET /api/v1/projects/{id}/activities). */
+/** The project's PERT-CPM activities, imported by a manager (GET /api/v1/projects/{id}/activities). */
 export async function loadProjectActivities(projectId: string): Promise<ProjectActivities | { error: string }> {
   const response = await proxyToBackend(`/api/v1/projects/${projectId}/activities`);
   if (response.status === 401) redirect("/");

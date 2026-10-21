@@ -1,68 +1,73 @@
-# Document-based RAG System
+# Construction Project Monitoring System
 
-A local / internal system for authorized users (site engineers, administrators,
-contractors, managers). Users sign in, upload project documents, and ask questions
-that are answered **only** from their own documents.
+An internal web system for monitoring construction projects in the Philippines. Each project
+has its PERT-CPM schedule (the contractor's file, verified by the manager), Daily Construction
+Logbooks read from scanned sheets, actual progress against the plan (planned vs. actual %,
+slippage, S-curve, status), weather at the site, letters and notifications, and AI
+recommendations grounded only in the project's own data. Every rule is enforced by the backend.
+
+## Roles
+
+| Role | What they do |
+|------|--------------|
+| **Manager** | Opens every project. Creates projects with the PERT-CPM file, uploads and reviews PERT-CPM revisions, imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, sets the site location, is the **only role that manages project members**, deletes projects, sends letters to contractors, gets the Alerts. |
+| **Site engineer** | Works on the projects they are a member of: uploads, reviews and verifies Daily Logbooks, links logbook lines to activities with the day's accomplishment (actual progress), reviews PERT-CPM revisions, sees the members. |
+| **Contractor** | **View only**, on the projects they are a member of: project information, PERT-CPM baseline and revisions, schedule, progress, weather and map, members; receives Notifications (letters, progress status changes, confirmed plan changes). No logbooks. |
+| **Admin** | **Accounts and security only**: approves accounts, assigns roles, activates, deactivates and deletes accounts, manages the users' personal documents, sees the system overview. Sees **no project data** and has no project pages. |
+| Pending | Signed in with Google, waiting for an administrator to assign a role. No access. |
+
+Details: "Roles" below and `rag_backend/services/roles.py`.
 
 ## Architecture
 
 ```text
-Browser ──► Next.js (frontend + server-side API routes) ──► FastAPI backend
-                                                              ├── PostgreSQL  (users, document metadata)
-                                                              ├── Qdrant      (document chunks + vectors)
-                                                              └── External APIs: LlamaParse, Gemini, Cohere
+Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI backend
+                                                              ├── PostgreSQL  (users, projects, schedules, logbooks, progress, letters, ...)
+                                                              ├── Files       (original PERT-CPM files, logbook scans; DOCUMENT_STORAGE_DIR)
+                                                              ├── Qdrant      (vectors of the personal workspace documents)
+                                                              └── External APIs: Gemini (logbook reading, recommendations, Q&A),
+                                                                  LlamaParse + Cohere (personal documents), Open-Meteo, Nominatim
 ```
 
-Document flow:
-
-1. **Upload**: the file is validated, then parsed to Markdown by **LlamaParse**.
-2. The Markdown is split into chunks and embedded with **Gemini embeddings**.
-3. Chunks are stored in **Qdrant** together with the owner's `user_id` and the `file_id`.
-4. A metadata row (file ID, file name, owner, upload date) is stored in **PostgreSQL**.
-
-Question flow:
-
-1. The question is embedded with Gemini and searched in Qdrant, **filtered by the
-   signed-in user's `user_id`** (and by `file_id` when one document is selected).
-2. **Cohere Rerank** (`rerank-v3.5`) re-orders the results.
-3. **Gemini** (`GEMINI_CHAT_MODEL`) writes an answer grounded only in those chunks.
+- **PERT-CPM:** the original file is stored unchanged. The schedule is imported from the
+  file's item table (.xlsx/.csv) as a read-only preview and saved by the manager; planned
+  dates come from its predecessors (CPM), its Start/Finish columns or its Excel bar chart.
+  PDFs are shown with their pages side by side.
+- **Daily Logbook:** the site engineer uploads a scan; Gemini reads it into the official
+  form's fields; the site engineer reviews and verifies it. Verified activity lines are linked
+  to PERT-CPM activities with that day's accomplishment (confident matches are pre-selected).
+- **Progress:** planned % from the stored planned dates, actual % from the linked
+  accomplishment, weighted by amount (or duration); status changes notify the contractors.
+- **Personal document workspace:** a user's own documents (parsed with LlamaParse, embedded
+  with Gemini, stored in Qdrant) and AI Q&A answered only from them. Project files are never
+  part of it.
 
 ### Frontend (`src/`)
 
-Routes (Next.js App Router):
-
 | Path | Who | Content |
 |------|-----|---------|
-| `/` | everyone | Sign in (email/username + password), Continue with Google, Create your password. Signed-in users are redirected to their dashboard. |
+| `/` | everyone | Sign in (email/username + password), Continue with Google, Create your password |
 | `/dashboard` | signed in | Redirects to the dashboard of the user's role |
-| `/dashboard/admin` | `admin` | System overview, user and role management, document management, own workspace |
-| `/dashboard/site-engineer` | `site_engineer` | Construction progress and reports insights, upload, project documents, AI Q&A |
-| `/dashboard/manager` | `manager` | Project overview, progress summary and reports insights, project documents, AI insights |
-| `/dashboard/contractor` | `contractor` | View only: their projects with status and progress, Notifications (letters, progress notices, confirmed plan changes) |
-| `/dashboard/pending` | `pending` | "Account pending approval" |
+| `/dashboard/manager` | manager | Every project with its progress, Alerts, general weather |
+| `/dashboard/site-engineer` | site engineer | Their projects with progress, general weather |
+| `/dashboard/contractor` | contractor | Their projects with progress, Notifications, general weather |
+| `/dashboard/admin` | admin | System overview, user and role management (incl. deleting accounts), personal documents, own workspace |
+| `/dashboard/pending` | pending | "Account pending approval" |
+| `/dashboard/projects/assign` | manager, site engineer | Projects and their members (managers create projects and manage members; site engineers view) |
+| `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, schedule, progress, weather and map, letters, AI recommendations |
+| `/dashboard/projects/[id]/schedule` | manager | Schedule setup: import the schedule from the PERT-CPM Excel/CSV file |
+| `/dashboard/projects/[id]/logbooks[/id]` | manager, member site engineers | Daily Logbooks: upload, review, verify, link to the PERT-CPM |
+| `/dashboard/forms[/…]` | signed in | The official forms (PERT-CPM, SWA, weekly and monthly reports, Daily Logbook) |
 
-- Each dashboard page is a server component that loads its data from the backend
-  endpoint for that dashboard (`GET /api/v1/dashboards/<slug>`), which only accepts the
-  matching database role. Opening another role's URL is refused by the backend and the
-  page redirects to the user's own dashboard; signed-out users go to `/`.
-- "Progress", "reports", "assigned project information" and "construction updates" are
-  question shortcuts answered by the AI from the user's **own** documents. There is no
-  separate project/progress database.
-- `app/api/*` are server-side route handlers. The browser only ever calls these; they
-  forward to the backend (`BACKEND_API_URL`) and attach the API key and the user's
-  session token on the server.
-- `lib/backend.ts` is the server-side proxy, `lib/dashboard.ts` the server-side dashboard
-  guard, `lib/roles.ts` the role labels and dashboard paths, `lib/api-client.ts` turns any
-  error into a readable message.
-- Components: `components/LoginView.tsx`, `DashboardShell.tsx` (shared masthead and sign
-  out), `DocumentWorkspace.tsx` (upload, Q&A, own documents), `AdminConsole.tsx`, `StatGrid.tsx`.
-- Styles: `app/globals.css` (design tokens and base elements only),
-  `styles/components.css` (shared components), `styles/auth/login.css`,
-  `styles/dashboards/{admin,site-engineer,manager,contractor}.css`.
+- Pages are server components that load their data from the backend; `app/api/*` route
+  handlers forward the browser's calls to the backend (`BACKEND_API_URL`) with the API key
+  and the user's session token, server-side only.
+- `lib/*.ts` hold the page rules and parsers (unit-tested in `tests/frontend`); the backend
+  checks every permission again.
 
 ### Backend (`rag_backend/`)
 
-FastAPI app with Alembic migrations (`migrations/`) for PostgreSQL.
+FastAPI app with Alembic migrations (`migrations/`, head `0014`) for PostgreSQL.
 
 ## Folder structure
 
@@ -71,44 +76,39 @@ FastAPI app with Alembic migrations (`migrations/`) for PostgreSQL.
 ├── docker-compose.yml        PostgreSQL, Qdrant and the backend
 ├── Dockerfile                Backend image (Python 3.12, runs as a non-root user)
 ├── .env.example              All settings with safe placeholder values
-├── requirements.txt          Backend production dependencies
+├── requirements.txt          Backend production dependencies (incl. openpyxl for the schedule import)
 ├── requirements-dev.txt      Test dependencies
 ├── pytest.ini
-├── migrations/               Alembic migrations (document_metadata, users, Google + roles)
+├── migrations/               Alembic migrations 0001-0014
 ├── rag_backend/
 │   ├── main.py               App setup, startup security checks, error handlers, /health
 │   ├── manage_users.py       Command-line tool to manage accounts and roles
 │   ├── api/
 │   │   ├── routes.py         /api/v1 endpoints
 │   │   └── schemas.py        Request and response models
-│   ├── config/
-│   │   └── settings.py       Settings from environment variables / .env
+│   ├── config/settings.py    Settings from environment variables / .env
 │   ├── database/
-│   │   ├── init_db.py        (unused helper; the schema is managed by Alembic)
-│   │   ├── models.py         DocumentMetadata, User
+│   │   ├── models.py         Users, projects, members, documents, activities, revisions, alerts,
+│   │   │                     letters, notifications, logbooks, line links, progress status
 │   │   ├── postgres.py       Async engine and sessions
 │   │   └── repositories.py
-│   ├── middleware/
-│   │   ├── __init__.py       X-API-Key check (Next.js server ↔ backend)
-│   │   └── auth.py           Signed-in user from the session token; role checks
+│   ├── middleware/           X-API-Key check; signed-in user and role checks
 │   └── services/
-│       ├── auth_service.py   Password hashing and session tokens
-│       ├── google_oauth_service.py  Sign in with Google (OpenID Connect)
-│       ├── embedding_service.py
-│       ├── errors.py
-│       ├── file_validation.py
-│       ├── ingestion_service.py
-│       ├── llm_service.py
-│       ├── parser_service.py
-│       ├── rag_service.py
-│       ├── rerank_service.py
-│       ├── roles.py          The four roles plus "pending"
-│       └── vector_store_service.py
+│       ├── roles.py                  Roles and every permission constant
+│       ├── auth_service.py, google_oauth_service.py   Passwords, sessions, Google sign-in
+│       ├── document_storage.py, file_validation.py    Original files and upload checks
+│       ├── schedule_import.py, schedule_build.py, pert_cpm.py   PERT-CPM import and CPM
+│       ├── logbook_extraction.py     Reading Daily Logbook scans (Gemini)
+│       ├── progress.py, local_time.py               Planned vs. actual progress, Manila dates
+│       ├── weather_service.py, weather_advisory.py, geocoding_service.py
+│       ├── project_context.py, recommendation_service.py   Grounded AI recommendations
+│       └── parser_service.py, embedding_service.py, ingestion_service.py, vector_store_service.py,
+│           rerank_service.py, rag_service.py, llm_service.py, errors.py   Personal document Q&A
 ├── src/
-│   ├── app/                  Pages (/, /dashboard/<role>) and /api route handlers
-│   ├── components/           LoginView, DashboardShell, DocumentWorkspace, AdminConsole, StatGrid
-│   ├── lib/                  backend proxy, dashboard guard, roles, API client
-│   └── styles/               components.css, auth/login.css, dashboards/<role>.css
+│   ├── app/                  Pages and /api route handlers
+│   ├── components/           Page components (project page cards, viewers, consoles, forms)
+│   ├── lib/                  Page rules, parsers and the server-side backend proxy
+│   └── styles/
 └── tests/                    Backend tests (pytest) and frontend tests (tests/frontend)
 ```
 

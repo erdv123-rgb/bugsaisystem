@@ -32,11 +32,11 @@ PROJECT_DELETER_ROLES: tuple[str, ...] = (MANAGER,)
 PROJECT_MEMBER_MANAGER_ROLES: tuple[str, ...] = (MANAGER,)
 # Roles that may set a project's map location (also the coordinates when creating a project).
 PROJECT_LOCATION_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
-# Roles that may enter and edit a project's PERT-CPM activities. The manager types them in
-# from the contractor's schedule after verifying it outside the system. Everyone else who
-# can open the project may view them.
+# Roles that may import a project's schedule (PERT-CPM activities) from the item table of the
+# contractor's PERT-CPM Excel/CSV file, after verifying the schedule outside the system. Nothing
+# is typed in or edited. Everyone else who can open the project may view the activities.
 PROJECT_ACTIVITY_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
-# Where an activity's work happens (optional, entered by the manager).
+# Where an activity's work happens (optional, read from the file's Work Setting column).
 WORK_SETTINGS: tuple[str, ...] = ("outdoor", "indoor", "mixed")
 # How activity data entered the system: "manual" for schedules typed in before the import
 # existed (kept as they are); new schedules are only imported from the item table of the
