@@ -1,7 +1,7 @@
 """A manager creates a project together with its PERT-CPM file (project + baseline, no member)."""
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from rag_backend.api import routes
 from rag_backend.database.models import DocumentMetadata, Project, ProjectMember
@@ -83,6 +83,25 @@ async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, sto
     assert document.project_id == project.id and document.document_type == "pert_cpm"
     assert stored(storage) == [PDF]  # original file, unchanged
     assert not vector_store.collection_exists()  # not indexed
+
+
+async def test_the_project_and_its_baseline_are_saved_with_foreign_keys_enforced(client, people, storage, session_factory) -> None:  # noqa: F811
+    # Regression: the baseline document references the project, so the project must be inserted
+    # first. SQLite only checks that with PRAGMA foreign_keys=ON (as PostgreSQL always does).
+    async with session_factory() as session:
+        assert (await session.execute(text("PRAGMA foreign_keys"))).scalar_one() == 1
+
+    created = await submit(client, people["headers"]["ana"])
+    assert created.status_code == 201, created.text
+    assert created.json()["pert_cpm"]["filename"] == "pert-cpm.pdf"
+    async with session_factory() as session:
+        [document] = (await session.execute(select(DocumentMetadata))).scalars().all()
+    assert str(document.project_id) == created.json()["id"]
+
+    again = await submit(client, people["headers"]["ana"], {**DETAILS, "name": "Same code"}, content=PDF + b"% again")
+    assert again.status_code == 409
+    assert again.json()["detail"] == "A project with this project code already exists."
+    assert await counts(session_factory) == (1, 0, 1)
 
 
 async def test_the_assigned_contractor_can_open_the_new_project(client, people, storage) -> None:  # noqa: F811

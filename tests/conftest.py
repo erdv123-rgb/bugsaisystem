@@ -32,6 +32,7 @@ os.environ.update(
 import httpx  # noqa: E402
 import pytest  # noqa: E402
 from qdrant_client import QdrantClient  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from rag_backend.api import routes  # noqa: E402
@@ -100,6 +101,15 @@ class FakeLLM:
 @pytest.fixture
 async def session_factory(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
+
+    # SQLite ignores foreign keys unless asked, PostgreSQL never does: enforce them on every
+    # connection so insert and delete order problems fail here, not only in production.
+    @event.listens_for(engine.sync_engine, "connect")
+    def enforce_foreign_keys(dbapi_connection, _record) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
     yield async_sessionmaker(engine, expire_on_commit=False)
