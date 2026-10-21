@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import asdict
 from datetime import date, datetime, timezone
+import hashlib
 import logging
 from functools import lru_cache
 
@@ -79,6 +80,7 @@ from rag_backend.api.schemas import (
     RecommendationItemResponse,
     RemovedProjectMemberResponse,
     ReplaceProjectActivitiesRequest,
+    ImportedActivityResponse,
     ReviewRevisionRequest,
     ScheduleImportResponse,
     SendLetterRequest,
@@ -213,7 +215,8 @@ from rag_backend.services.progress import (
     uses_quantity,
 )
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, planned_dates, summarize
-from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ScheduleImportError, import_schedule_table
+from rag_backend.services.schedule_build import ImportedSchedule, build_schedule
+from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, import_schedule_table
 from rag_backend.services.project_context import build_project_context
 from rag_backend.services.recommendation_service import RecommendationEngine, RecommendationUnavailableError
 from rag_backend.services.weather_advisory import MISSING_PROJECT_DATA, weather_advisories
@@ -1710,33 +1713,53 @@ async def import_project_activities(
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> ScheduleImportResponse:
-    """Read the item table of the project's PERT-CPM baseline (or of a chosen .xlsx/.csv file) for
-    the manager to review in the editor. A preview only: nothing is saved and the stored file is
-    never changed; the manager saves the activities with PUT /activities."""
+    """Read the schedule from the project's PERT-CPM baseline (or a chosen .xlsx/.csv file) for the
+    manager to review. A preview only: nothing is saved and the stored file is never changed; the
+    manager saves it with PUT /activities and the returned import_hash."""
     project = await _accessible_project(project_id, current_user, db_session)
+    source, filename, content = await _import_source(project, file, db_session, document_storage)
+    table, schedule = await _read_schedule(project, filename, content)
+    starts = [a.planned_start for a in schedule.activities]
+    finish = max(a.planned_finish for a in schedule.activities)
+    return ScheduleImportResponse(
+        source=source, filename=filename, import_hash=hashlib.sha256(content).hexdigest(), sheet=table.sheet,
+        header_row=table.header_row, columns=table.columns, basis=schedule.basis,
+        activities=[ImportedActivityResponse(**asdict(activity)) for activity in schedule.activities],
+        renamed_codes=schedule.renamed_codes, ambiguous_predecessors=schedule.ambiguous_predecessors,
+        critical_path=schedule.critical_path, planned_start=min(starts), planned_finish=finish,
+        project_end_date=project.end_date, days_beyond_end=max((finish - project.end_date).days, 0),
+        skipped=[asdict(row) for row in table.skipped], warnings=schedule.warnings,
+    )
+
+
+async def _import_source(
+    project: Project, file: UploadFile | None, db_session: AsyncSession, document_storage: DocumentStorage
+) -> tuple[str, str, bytes]:
+    """("baseline" | "upload", file name, content): a chosen file, else the stored baseline."""
     baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
     if baseline is None:
-        raise HTTPException(status_code=409, detail="Upload the original PERT-CPM file for this project before entering its activities.")
-
+        raise HTTPException(status_code=409, detail="Upload the original PERT-CPM file for this project before importing its schedule.")
     if file is not None:
-        source = "upload"
         filename, _, content = await _read_valid_upload(file)
-    else:
-        source = "baseline"
-        filename = baseline.filename
-        if not baseline.storage_key or not await asyncio.to_thread(document_storage.exists, baseline.storage_key):
-            logger.error("Stored PERT-CPM file is missing for document %s", baseline.file_id)
-            raise HTTPException(status_code=404, detail="The PERT-CPM file could not be found.")
-        path = document_storage.path(baseline.storage_key)
-        if (await asyncio.to_thread(lambda: path.stat().st_size)) > MAX_IMPORT_BYTES:
-            raise HTTPException(status_code=422, detail=f"The file is too large to import ({MAX_IMPORT_BYTES // (1024 * 1024)} MB at most).")
-        content = await asyncio.to_thread(path.read_bytes)
+        return "upload", filename, content
+    if not baseline.storage_key or not await asyncio.to_thread(document_storage.exists, baseline.storage_key):
+        logger.error("Stored PERT-CPM file is missing for document %s", baseline.file_id)
+        raise HTTPException(status_code=404, detail="The PERT-CPM file could not be found.")
+    path = document_storage.path(baseline.storage_key)
+    if (await asyncio.to_thread(lambda: path.stat().st_size)) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=422, detail=f"The file is too large to import ({MAX_IMPORT_BYTES // (1024 * 1024)} MB at most).")
+    return "baseline", baseline.filename, await asyncio.to_thread(path.read_bytes)
+
+
+async def _read_schedule(project: Project, filename: str, content: bytes) -> tuple[ImportedTable, ImportedSchedule]:
+    def read() -> tuple[ImportedTable, ImportedSchedule]:
+        table = import_schedule_table(filename, content, project.start_date)
+        return table, build_schedule(table, project.start_date)
 
     try:
-        table = await asyncio.to_thread(import_schedule_table, filename, content)
+        return await asyncio.to_thread(read)
     except ScheduleImportError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
-    return ScheduleImportResponse(source=source, filename=filename, **asdict(table))
 
 
 # --- Construction recommendations --------------------------------------------------------

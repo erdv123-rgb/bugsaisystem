@@ -16,6 +16,7 @@ from rag_backend.database.models import DocumentMetadata, ProjectActivity
 from rag_backend.services.schedule_import import MAX_ACTIVITIES, ScheduleImportError, import_schedule_table
 
 from test_pert_cpm_submission import DETAILS, PDF, storage, stored, submit  # noqa: F401
+from test_schedule_build import bar_chart_workbook
 from test_project_members import create_project, people  # noqa: F401
 
 HEADER = ["Item No.", "Work Description", "Unit", "Quantity", "(Discounted)\nUnit Cost", "(Discounted)\nContract Amount", "wt%", "No. of Days"]
@@ -173,7 +174,8 @@ def import_url(project: str) -> str:
 
 
 async def xlsx_project(client, people, code="PRJ-IMP-1") -> str:  # noqa: F811
-    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": code}, filename="pert-cpm.xlsx", content=pert_cpm_workbook())
+    """A project whose baseline is the PERT-CPM workbook with its bar chart (test_schedule_build)."""
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": code}, filename="pert-cpm.xlsx", content=bar_chart_workbook())
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
@@ -194,9 +196,16 @@ async def test_the_manager_previews_the_baseline_and_nothing_is_saved(client, pe
     body = response.json()
     assert body["source"] == "baseline"
     assert body["filename"] == "pert-cpm.xlsx"
-    assert [row["item_no"] for row in body["rows"]] == ["1.1", "1.2", "2.1", "2.2"]
-    assert body["rows"][0]["work_group"] == "I GENERAL REQUIREMENTS"
-    assert len(body["skipped"]) == 2
+    assert body["import_hash"] == before_files[0]  # the SHA-256 of the stored file
+    assert body["basis"] == "bar_chart"
+    assert [a["code"] for a in body["activities"]] == ["1.1", "1.2", "2.1", "2.2"]
+    first = body["activities"][0]
+    assert (first["work_group"], first["planned_start"], first["planned_finish"], first["total_float"]) == (
+        "I GENERAL REQUIREMENTS", "2025-03-28", "2025-04-30", None
+    )
+    assert body["critical_path"] is None
+    assert (body["planned_start"], body["planned_finish"]) == ("2025-03-28", "2025-07-31")
+    assert [row["reason"] for row in body["skipped"]] == ["total or subtotal row"]
 
     # A preview only: no activities, no new files or document records, the stored file unchanged.
     assert await counts(session_factory) == before_counts == (0, 1)
@@ -213,8 +222,14 @@ async def test_a_chosen_csv_file_is_previewed_without_being_stored(client, peopl
     response = await client.post(import_url(project), headers=people["headers"]["ana"], files={"file": ("revised.csv", content)})
     assert response.status_code == 200, response.text
     body = response.json()
-    assert (body["source"], body["filename"], body["has_predecessors"]) == ("upload", "revised.csv", True)
-    assert [row["predecessors"] for row in body["rows"]] == [[], ["A"]]
+    assert (body["source"], body["filename"], body["basis"]) == ("upload", "revised.csv", "dependencies")
+    assert [a["predecessors"] for a in body["activities"]] == [[], ["A"]]
+    # CPM from the project start (2026-01-05): A 01-05..01-14, B 01-15..01-19, both critical.
+    assert [(a["planned_start"], a["planned_finish"], a["is_critical"]) for a in body["activities"]] == [
+        ("2026-01-05", "2026-01-14", True), ("2026-01-15", "2026-01-19", True)
+    ]
+    assert body["critical_path"] == ["A", "B"]
+    assert body["import_hash"] == hashlib.sha256(content).hexdigest()
     assert await counts(session_factory) == before
     assert len(stored(storage)) == files_before
 
@@ -249,3 +264,7 @@ async def test_an_unreadable_chosen_file_gets_a_clear_error(client, people, stor
     assert "Only Excel (.xlsx) and CSV files can be imported" in response.json()["detail"]
     response = await client.post(import_url(project), headers=people["headers"]["ana"], files={"file": ("plan.xlsx", b"not a zip")})
     assert response.status_code == 400  # the upload checks refuse content that is not .xlsx
+    # A table without dependencies, dates or bars: refused with what the file needs.
+    response = await client.post(import_url(project), headers=people["headers"]["ana"], files={"file": ("plan.csv", b"Item No.,Work Description,No. of Days\n1,Excavation,10\n")})
+    assert response.status_code == 422
+    assert "The planned dates could not be found in the file" in response.json()["detail"]

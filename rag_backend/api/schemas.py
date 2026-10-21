@@ -415,10 +415,14 @@ class ReplaceProjectActivitiesRequest(BaseModel):
     activities: list[ProjectActivityInput] = Field(min_length=1, max_length=500)
 
 
-class ImportedActivityRowResponse(BaseModel):
-    """One row of the PERT-CPM item table, as read from the file (a preview; nothing is saved)."""
+ScheduleBasis = Literal["dependencies", "dates", "bar_chart"]
+
+
+class ImportedActivityResponse(BaseModel):
+    """One activity of the imported schedule, exactly as Save stores it (a preview; nothing is saved)."""
 
     row_number: int
+    code: str
     item_no: str | None
     work_group: str | None
     description: str
@@ -427,9 +431,14 @@ class ImportedActivityRowResponse(BaseModel):
     unit_cost: float | None
     amount: float | None
     weight_percent: float | None
-    duration_days: float | None
+    duration_days: int
     predecessors: list[str]
-    notes: list[str]
+    work_setting: WorkSetting | None
+    planned_start: date
+    planned_finish: date
+    total_float: int | None
+    is_critical: bool
+    warnings: list[str]
 
 
 class SkippedImportRowResponse(BaseModel):
@@ -439,16 +448,26 @@ class SkippedImportRowResponse(BaseModel):
 
 
 class ScheduleImportResponse(BaseModel):
-    """The item table found in a PERT-CPM .xlsx/.csv file. Only a preview: the manager reviews
-    and edits it, and saves the activities separately."""
+    """The schedule read from a PERT-CPM .xlsx/.csv file, exactly as Save would store it. Only a
+    preview: nothing is saved until the manager saves it with this import_hash."""
 
     source: Literal["baseline", "upload"]
     filename: str
+    # SHA-256 of the file: Save re-reads the same file and refuses a different one.
+    import_hash: str
     sheet: str | None
     header_row: int
     columns: list[str]
-    has_predecessors: bool
-    rows: list[ImportedActivityRowResponse]
+    basis: ScheduleBasis
+    activities: list[ImportedActivityResponse]
+    renamed_codes: list[str]
+    ambiguous_predecessors: list[str]
+    # None when the schedule has no dependencies (dates from columns or the bar chart).
+    critical_path: list[str] | None
+    planned_start: date
+    planned_finish: date
+    project_end_date: date
+    days_beyond_end: int
     skipped: list[SkippedImportRowResponse]
     warnings: list[str]
 
