@@ -895,3 +895,84 @@ class ProjectProgressResponse(BaseModel):
     activities: list[ActivityProgressResponse]
     curve: list[CurvePointResponse]
     orphaned: list[OrphanedProgressResponse]
+
+
+class SheetPeriodResponse(BaseModel):
+    label: str
+    start: date
+    end: date
+    start_day: int  # offset from the sheet's first day
+    end_day: int  # exclusive
+    has_actual: bool  # starts on or before the latest verified logbook
+
+
+class SheetWorkDayResponse(BaseModel):
+    log_date: date
+    day: int
+    weather_factor: float
+    heavy_rain_hours: int
+    credit: float  # percentage points of the activity earned that day
+    completed: bool
+    lines: list[str]  # the approved logbook lines (empty for contractors, who see no logbooks)
+
+
+class SheetRowResponse(BaseModel):
+    code: str
+    item_no: str | None
+    work_group: str | None
+    description: str
+    unit: str | None
+    quantity: float | None
+    unit_cost: float | None
+    amount: float | None
+    weight_percent: float
+    duration_days: int
+    planned_start: date
+    planned_finish: date
+    start_day: int
+    end_day: int
+    is_critical: bool
+    late_critical: bool
+    actual_percent: float
+    completed_on: date | None
+    planned_periods: list[float]
+    actual_periods: list[float | None]
+    work_days: list[SheetWorkDayResponse]
+
+
+class SheetResourceResponse(BaseModel):
+    name: str
+    periods: list[int | None]
+
+
+class ProgressSheetResponse(BaseModel):
+    """The project's progress in the official PERT-CPM layout (services/progress_sheet.py).
+    available is False without PERT-CPM activities; every other field is then empty."""
+
+    available: bool
+    project_name: str
+    location: str
+    duration_days: int
+    project_start: date
+    project_end: date
+    first_day: date | None
+    total_days: int
+    weighting: Literal["amount", "duration"] | None
+    latest_verified_date: date | None
+    verified_logbooks: int
+    total_cost: float | None
+    periods_from_file: bool  # the bar chart's own period headers (else calendar months)
+    shows_logbook_lines: bool
+    periods: list[SheetPeriodResponse]
+    rows: list[SheetRowResponse]
+    planned_percent: list[float]
+    planned_cumulative: list[float]
+    planned_amount: list[float] | None
+    planned_amount_cumulative: list[float] | None
+    actual_percent: list[float | None]
+    actual_cumulative: list[float | None]
+    actual_amount: list[float | None] | None
+    actual_amount_cumulative: list[float | None] | None
+    manpower: list[SheetResourceResponse]
+    equipment: list[SheetResourceResponse]
+    logbook_days: list[int]

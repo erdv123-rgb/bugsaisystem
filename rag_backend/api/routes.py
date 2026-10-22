@@ -42,6 +42,7 @@ from rag_backend.api.schemas import (
     LogbookLineResponse,
     LogbookLinksResponse,
     OrphanedProgressResponse,
+    ProgressSheetResponse,
     ProjectProgressResponse,
     SaveLineLinkRequest,
     SaveLineLinksRequest,
@@ -107,6 +108,7 @@ from rag_backend.database.repositories import (
     UserDeletionRepository,
     UserRepository,
     link_values,
+    weather_clock,
 )
 from rag_backend.middleware import verify_api_key
 from rag_backend.database.models import (
@@ -195,6 +197,8 @@ from rag_backend.services.vector_store_service import QdrantVectorStoreService
 from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient
 from rag_backend.services.logbook_extraction import (
     ACTIVITY_CATEGORIES,
+    EQUIPMENT_TYPES,
+    MANPOWER_ROLES,
     MAX_SCAN_BYTES,
     REVIEW_THRESHOLD,
     LogbookDataError,
@@ -225,6 +229,7 @@ from rag_backend.services.progress import (
     project_progress,
     status_message,
 )
+from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, build_sheet, logbook_counts
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, import_schedule_table
@@ -2712,3 +2717,55 @@ async def get_project_progress(
     if day == local_time.today():
         await record_progress_status(project.id, progress, db_session)
     return response
+
+
+@router.get("/projects/{project_id}/progress/sheet", response_model=ProgressSheetResponse)
+async def get_progress_sheet(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_workspace_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProgressSheetResponse:
+    """The progress in the official PERT-CPM layout: planned from the baseline, actual from the
+    verified logbooks only (up to the latest one). Contractors see the numbers and work days but
+    not the logbook lines (they see no logbooks)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    empty = ProgressSheetResponse(
+        available=False, project_name=project.name, location=project.location, duration_days=(project.end_date - project.start_date).days + 1,
+        project_start=project.start_date, project_end=project.end_date, first_day=None, total_days=0, weighting=None,
+        latest_verified_date=None, verified_logbooks=0, total_cost=None, periods_from_file=False, shows_logbook_lines=False,
+        periods=[], rows=[], planned_percent=[], planned_cumulative=[], planned_amount=None, planned_amount_cumulative=None,
+        actual_percent=[], actual_cumulative=[], actual_amount=None, actual_amount_cumulative=None, manpower=[], equipment=[], logbook_days=[],
+    )
+    if not activities:
+        return empty
+    values = await DailyLogbookRepository(db_session).verified_values(project.id)
+    links = await LogbookLineLinkRepository(db_session).list_activity_links(project.id)
+    latest = max(values, default=None)
+    today = local_time.today()
+    progress = project_progress(
+        [_planned(a) for a in activities], [_approved(link) for link in links], max(today, latest or today),
+        logbooks={log_date: weather_clock(data) for log_date, data in values.items()}, actual_through=latest, project_start=project.start_date,
+    )
+    if progress is None:
+        return empty
+    stored = await ProjectActivityRepository(db_session).list_periods(project.id)
+    sheet = build_sheet(
+        project_name=project.name, location=project.location, project_start=project.start_date, project_end=project.end_date,
+        activities=[
+            SheetActivity(
+                code=a.code, item_no=a.item_no, work_group=a.work_group, description=a.description, unit=a.unit, quantity=a.quantity,
+                unit_cost=a.unit_cost, amount=a.amount, duration_days=a.duration_days, planned_start=a.planned_start,
+                planned_finish=a.planned_finish, is_critical=a.is_critical,
+            )
+            for a in activities
+        ],
+        saved_periods=[PeriodInput(p.label, p.start_date, p.end_date) for p in stored],
+        progress=progress,
+        counts=[logbook_counts(log_date, data) for log_date, data in values.items()],
+        latest=latest,
+        show_lines=current_user.role in LOGBOOK_VIEWER_ROLES,
+        manpower_order=MANPOWER_ROLES,
+        equipment_order=EQUIPMENT_TYPES,
+    )
+    return ProgressSheetResponse(available=True, periods_from_file=bool(stored), shows_logbook_lines=current_user.role in LOGBOOK_VIEWER_ROLES, **asdict(sheet))
