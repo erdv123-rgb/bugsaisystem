@@ -5,9 +5,8 @@ export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ projectId: string; logbookId: string }> };
 
-// Save several lines' links with their accomplishment together ("Save all matched lines"). The
-// backend allows only the project's member site engineers, checks every line first and saves all
-// of them or none.
+// Approve several lines together ("Approve all proposed"). The backend allows only the project's
+// member site engineers, checks every line first and saves all of them or none.
 export async function PUT(request: Request, { params }: Context) {
   const { projectId, logbookId } = await params;
   if (!isUuid(projectId) || !isUuid(logbookId)) return Response.json({ detail: "Logbook not found." }, { status: 404 });

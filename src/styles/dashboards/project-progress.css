@@ -70,10 +70,12 @@
 .pg-link-form label { display: grid; flex: 1 1 220px; font-size: .76rem; gap: 3px; }
 .pg-link-form label span, .pg-link-form small { color: var(--muted); }
 .pg-link-form select, .pg-link-form input { border: 1px solid var(--line); border-radius: 6px; font-size: .85rem; padding: 6px 8px; width: 100%; }
-.pg-suggest { align-items: center; display: flex; flex: 1 1 100%; flex-wrap: wrap; font-size: .78rem; gap: 6px; }
 .pg-link-actions { display: flex; gap: 8px; }
-/* Automatic matching: a pre-selected (not yet saved) activity, and saving every complete line. */
-.pg-line-state .pg-auto { color: #2f5d46; font-weight: 600; }
+.pg-link-form .pg-check { align-items: center; display: flex; flex: 1 1 100%; gap: 6px; }
+.pg-link-form .pg-check input { width: auto; }
+/* The AI's proposal for a line, and approving every proposed line together. */
+.pg-match { font-size: .8rem; margin-top: 4px !important; }
+.pg-match span { color: var(--muted); }
 .pg-save-all { align-items: center; display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 10px; }
 .pg-save-all button { width: auto; }
 .pg-save-all small { color: var(--muted); font-size: .76rem; }

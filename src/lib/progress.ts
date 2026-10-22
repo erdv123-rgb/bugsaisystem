@@ -1,17 +1,18 @@
-// Actual progress (Stage 2): verified Daily Logbook lines linked to PERT-CPM activities, and the
-// project's planned vs. actual progress (GET/PUT /api/v1/projects/{id}/logbooks/{id}/links,
-// GET /api/v1/projects/{id}/progress). The backend computes every percentage and checks every
-// link; these helpers only parse its answers, suggest matches and give immediate feedback.
-// No imports at runtime, so they are unit-tested directly.
+// Actual progress: the AI's matches of verified Daily Logbook lines to PERT-CPM activities, the
+// site engineer's approvals, and the project's planned vs. actual progress
+// (GET/PUT /api/v1/projects/{id}/logbooks/{id}/links, POST .../matches, GET .../progress). The
+// backend matches the lines, computes every percentage and checks every approval; these helpers
+// only parse its answers and shape the requests. Nothing is typed in: an approved match makes the
+// logbook date a work day of the activity. No imports at runtime, so they are unit-tested directly.
 
+/** The site engineer's approved match of a line. */
 export type LineLink = {
   id: string;
   link_type: "activity" | "not_activity";
   activity_code: string | null;
-  quantity: number | null;
-  unit: string | null;
-  percent: number | null;
-  /** The code is no longer in the contractor's PERT-CPM (kept, not counted). */
+  /** The line says the activity was completed, and that was approved (100% from this date). */
+  completed: boolean;
+  /** The code is no longer in the PERT-CPM (kept, not counted). */
   activity_missing: boolean;
   entered_by: string;
   entered_at: string;
@@ -19,27 +20,43 @@ export type LineLink = {
   updated_at: string;
 };
 
-export type LogbookLine = { category: string; line_index: number; text: string; link: LineLink | null };
+export type MatchCategory = "proposed" | "needs_review" | "unmatched";
+export type MatchDecision = "pending" | "approved" | "changed" | "rejected" | "not_activity";
 
-export type LinkableActivity = {
-  code: string;
-  description: string;
-  unit: string | null;
-  quantity: number | null;
-  uses_quantity: boolean;
-  /** Everything recorded so far on the activity (percent, all logbooks, this line included). */
-  recorded_percent: number;
-  planned_start: string;
-  planned_finish: string;
+/** The AI's proposal for a line: only a proposal until the site engineer approves it. */
+export type LineMatch = {
+  activity_code: string | null;
+  confidence: number;
+  reason: string;
+  status_hint: "started" | "ongoing" | "completed" | null;
+  /** From the backend's threshold: "proposed" at or above it, "needs_review" below, "unmatched" without an activity. */
+  category: MatchCategory;
+  decision: MatchDecision;
+  decided_by: string | null;
+  model: string;
 };
+
+export type LogbookLine = {
+  category: string;
+  line_index: number;
+  text: string;
+  /** The line's own text says the activity was completed (only then can a completion be approved). */
+  states_completion: boolean;
+  match: LineMatch | null;
+  link: LineLink | null;
+};
+
+export type LinkableActivity = { code: string; description: string; work_group: string | null; planned_start: string; planned_finish: string };
 
 export type LogbookLinks = {
   logbook_id: string;
   log_date: string;
   linkable: boolean;
+  /** The AI has matched the lines (false: it failed, or the logbook was verified before matching existed). */
+  matched: boolean;
+  match_threshold: number;
   lines: LogbookLine[];
   activities: LinkableActivity[];
-  glossary: [string, string][];
 };
 
 export type ProgressStatus = "far_ahead" | "ahead" | "on_track" | "behind" | "critical";
@@ -96,33 +113,44 @@ export function logbookLinksUrl(projectId: string, logbookId: string): string {
 export function logbookLinkUrl(projectId: string, logbookId: string, linkId: string): string {
   return `${logbookLinksUrl(projectId, logbookId)}/${encodeURIComponent(linkId)}`;
 }
-/** Several lines saved together (all or none). */
+/** Several lines approved together (all or none). */
 export function logbookLinksBatchUrl(projectId: string, logbookId: string): string {
   return `${logbookLinksUrl(projectId, logbookId)}/batch`;
+}
+/** Run the AI matching ("Match lines" / "Match again"). */
+export function logbookMatchesUrl(projectId: string, logbookId: string): string {
+  return `/api/projects/${encodeURIComponent(projectId)}/logbooks/${encodeURIComponent(logbookId)}/matches`;
+}
+/** Reject a line's AI match. */
+export function logbookRejectUrl(projectId: string, logbookId: string): string {
+  return `${logbookMatchesUrl(projectId, logbookId)}/reject`;
 }
 
 // --- Reading the backend's answers ----------------------------------------------------------------
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const isLink = (value: unknown): value is LineLink =>
-  isObject(value) && typeof value.id === "string" && (value.link_type === "activity" || value.link_type === "not_activity");
+  isObject(value) && typeof value.id === "string" && (value.link_type === "activity" || value.link_type === "not_activity") && typeof value.completed === "boolean";
+const MATCH_CATEGORIES: MatchCategory[] = ["proposed", "needs_review", "unmatched"];
+const isMatch = (value: unknown): value is LineMatch =>
+  isObject(value) && (value.activity_code === null || typeof value.activity_code === "string") && typeof value.confidence === "number" &&
+  typeof value.reason === "string" && MATCH_CATEGORIES.includes(value.category as MatchCategory) && typeof value.decision === "string";
 const isLine = (value: unknown): value is LogbookLine =>
-  isObject(value) && typeof value.category === "string" && typeof value.line_index === "number" && typeof value.text === "string" && (value.link === null || isLink(value.link));
+  isObject(value) && typeof value.category === "string" && typeof value.line_index === "number" && typeof value.text === "string" &&
+  typeof value.states_completion === "boolean" && (value.link === null || isLink(value.link)) && (value.match === null || isMatch(value.match));
 const isActivity = (value: unknown): value is LinkableActivity =>
-  isObject(value) && typeof value.code === "string" && typeof value.description === "string" && typeof value.uses_quantity === "boolean" && typeof value.recorded_percent === "number";
+  isObject(value) && typeof value.code === "string" && typeof value.description === "string";
 
 export function parseLogbookLinks(raw: unknown): LogbookLinks | null {
   if (!isObject(raw) || typeof raw.logbook_id !== "string" || typeof raw.linkable !== "boolean") return null;
-  const glossary = Array.isArray(raw.glossary)
-    ? raw.glossary.filter((pair): pair is [string, string] => Array.isArray(pair) && pair.length === 2 && pair.every((item) => typeof item === "string"))
-    : [];
   return {
     logbook_id: raw.logbook_id,
     log_date: typeof raw.log_date === "string" ? raw.log_date : "",
     linkable: raw.linkable,
+    matched: raw.matched === true,
+    match_threshold: typeof raw.match_threshold === "number" ? raw.match_threshold : 0.75,
     lines: Array.isArray(raw.lines) ? raw.lines.filter(isLine) : [],
     activities: Array.isArray(raw.activities) ? raw.activities.filter(isActivity) : [],
-    glossary,
   };
 }
 
@@ -207,164 +235,51 @@ export function progressSummary(progress: ProjectProgress | { error: string }): 
   };
 }
 
-// --- Match suggestions (never applied automatically) ----------------------------------------------
+// --- The site engineer's decisions on the AI's matches (checked again by the backend) -----------------
 
-/** `words`: how many of the description's words are in the line (absent for a code match). */
-export type MatchSuggestion = { code: string; reason: string; score: number; words?: number };
-
-/** At least this share of the activity description's words must appear in the line. */
-export const MIN_WORD_SCORE = 0.34;
-const STOP_WORDS = new Set(["of", "the", "and", "for", "to", "in", "on", "at", "a", "an", "with", "w", "by", "from", "is", "are"]);
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** Lower-case words with the glossary's abbreviations written out (e.g. "conc." -> "concrete"). */
-export function normalizeWords(text: string, glossary: [string, string][] = []): string[] {
-  let expanded = ` ${text} `;
-  for (const [term, meaning] of glossary) {
-    expanded = expanded.replace(new RegExp(`(^|[\\s(,;])${escapeRegExp(term)}(?=$|[\\s),;:])`, "gi"), (_, before: string) => `${before}${meaning}`);
-  }
-  return (expanded.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((word) => !STOP_WORDS.has(word));
-}
-
-/**
- * Up to three likely activities for a logbook line, best first. A code counts only when it
- * appears in the line as a separate token, case-sensitive, and contains a digit or is at least
- * 3 characters long (so a code "A" does not match the word "a"). Otherwise the share of the
- * activity description's words found in the line, glossary abbreviations written out.
- */
-export function suggestMatches(text: string, activities: Pick<LinkableActivity, "code" | "description">[], glossary: [string, string][] = []): MatchSuggestion[] {
-  const tokens = new Set(text.split(/[^A-Za-z0-9.\-/]+/).map((token) => token.replace(/[.,;:]+$/, "")));
-  const lineWords = new Set(normalizeWords(text, glossary));
-  const suggestions: MatchSuggestion[] = [];
-  for (const activity of activities) {
-    const codeIsDistinct = /\d/.test(activity.code) || activity.code.length >= 3;
-    if (codeIsDistinct && tokens.has(activity.code)) {
-      suggestions.push({ code: activity.code, reason: "code in the line", score: 2 });
-      continue;
-    }
-    const words = [...new Set(normalizeWords(activity.description, glossary).filter((word) => word.length >= 3))];
-    if (words.length === 0) continue;
-    const shared = words.filter((word) => lineWords.has(word));
-    const score = shared.length / words.length;
-    if (score >= MIN_WORD_SCORE) suggestions.push({ code: activity.code, reason: `${shared.length} matching ${shared.length === 1 ? "word" : "words"}`, score, words: shared.length });
-  }
-  return suggestions.sort((a, b) => b.score - a.score || a.code.localeCompare(b.code)).slice(0, 3);
-}
-
-// --- Automatic matching (pre-selected only; the site engineer saves every link) ---------------------
-
-/** A description match is confident with at least this share of the description's words in the line, */
-export const AUTO_WORD_SCORE = 0.75;
-/** ...at least this many of them, */
-export const AUTO_MIN_WORDS = 2;
-/** ...and this far ahead of the next activity. Weaker matches stay suggestions. */
-export const AUTO_MARGIN = 0.2;
-
-export type AutoMatch = { code: string; reason: string };
-
-/** The activity to pre-select for a line, or null. Confident when exactly one activity code is
- *  in the line, or when one description clearly matches (see the thresholds above). */
-export function autoMatch(text: string, activities: Pick<LinkableActivity, "code" | "description">[], glossary: [string, string][] = []): AutoMatch | null {
-  const suggestions = suggestMatches(text, activities, glossary);
-  const byCode = suggestions.filter((item) => item.words === undefined);
-  if (byCode.length === 1) return { code: byCode[0].code, reason: "activity code in the line" };
-  if (byCode.length > 1) return null; // several codes: the engineer chooses
-  const [best, next] = suggestions;
-  if (!best || best.score < AUTO_WORD_SCORE || (best.words ?? 0) < AUTO_MIN_WORDS) return null;
-  if (best.score - (next?.score ?? 0) < AUTO_MARGIN - 1e-9) return null;
-  return { code: best.code, reason: `${best.words} of the activity's words in the line` };
-}
-
-/** What a line's form holds: the chosen activity (or NOT_ACTIVITY), the day's accomplishment as
- *  typed, and whether the activity was pre-selected automatically and not changed since. */
-export type LineDraft = { choice: string; value: string; auto: boolean };
 export const NOT_ACTIVITY = "__not_activity";
-
-/** The form of a line: its saved link, else the confident automatic match (pre-selected, with no
- *  accomplishment yet), else empty ("Not linked"). Nothing is saved by pre-selecting. */
-export function initialDraft(line: LogbookLine, activities: Pick<LinkableActivity, "code" | "description">[], glossary: [string, string][] = []): LineDraft {
-  const link = line.link;
-  if (link?.link_type === "not_activity") return { choice: NOT_ACTIVITY, value: "", auto: false };
-  if (link) return { choice: link.activity_code ?? "", value: String(link.quantity ?? link.percent ?? ""), auto: false };
-  const match = autoMatch(line.text, activities, glossary);
-  return match ? { choice: match.code, value: "", auto: true } : { choice: "", value: "", auto: false };
-}
 
 export const lineKey = (line: Pick<LogbookLine, "category" | "line_index">) => `${line.category}#${line.line_index}`;
 
-/** "Save all matched lines": every line with an activity and a valid accomplishment that differs
- *  from what is saved. Lines with an activity but no (or no valid) accomplishment are left out and
- *  listed with the reason; the backend checks the whole batch again (totals across its lines). */
-export function batchLinks(lines: LogbookLine[], drafts: Record<string, LineDraft>, activities: LinkableActivity[]) {
-  const byCode = new Map(activities.map((activity) => [activity.code, activity]));
-  const links: ReturnType<typeof buildLinkBody>[] = [];
-  const incomplete: { key: string; reason: string }[] = [];
-  for (const line of lines) {
-    const key = lineKey(line);
-    const draft = drafts[key];
-    const activity = draft ? byCode.get(draft.choice) : undefined;
-    if (!draft || !activity) continue;
-    const issue = checkAccomplishment(activity, draft.value, line.link);
-    if (issue) {
-      incomplete.push({ key, reason: issue });
-      continue;
-    }
-    const value = Number(draft.value.trim());
-    const saved = line.link;
-    if (saved?.link_type === "activity" && saved.activity_code === activity.code && (saved.quantity ?? saved.percent) === value) continue;
-    links.push(buildLinkBody(line, { kind: "activity", activity, value }));
-  }
-  return { links, incomplete };
+/** The activity chosen for a line before anything is saved: its approved link, else the AI's
+ *  proposal still waiting for a decision (pre-selected, never saved by itself), else nothing. */
+export function initialChoice(line: Pick<LogbookLine, "link" | "match">): string {
+  if (line.link) return line.link.link_type === "not_activity" ? NOT_ACTIVITY : line.link.activity_code ?? "";
+  const match = line.match;
+  return match && match.decision === "pending" && match.activity_code ? match.activity_code : "";
 }
 
-// --- Accomplishment input (checked again by the backend) -------------------------------------------
+/** "92%" (the model's own confidence, not a measured accuracy). */
+export const formatConfidence = (confidence: number) => `${Math.round(confidence * 100)}%`;
 
-/** The accomplishment as a percent of the activity. */
-export function shareOf(activity: Pick<LinkableActivity, "uses_quantity" | "quantity">, value: number): number {
-  return activity.uses_quantity && activity.quantity ? (value / activity.quantity) * 100 : value;
+/** What the line counts for now, in words. */
+export function lineState(line: Pick<LogbookLine, "link" | "match">): string {
+  const { link, match } = line;
+  if (link?.link_type === "not_activity") return "Not a PERT-CPM activity";
+  if (link) return `Approved: ${link.activity_code}${link.completed ? ", completed" : ""}`;
+  if (!match) return "Not matched yet";
+  if (match.decision === "rejected") return "Match rejected: not counted";
+  if (match.category === "unmatched") return "No matching PERT-CPM activity found";
+  return `${match.category === "proposed" ? "Proposed" : "Needs review"}: ${match.activity_code} (${formatConfidence(match.confidence)} confidence)`;
 }
 
-/** The first problem with an accomplishment, or null. `current` is this line's saved link (it is replaced). */
-export function checkAccomplishment(activity: LinkableActivity, input: string, current: LineLink | null): string | null {
-  const text = input.trim();
-  if (text === "") return activity.uses_quantity ? `Enter the quantity done that day (${activity.unit ?? "units"}).` : "Enter the percent of the activity done that day.";
-  const value = Number(text);
-  if (!Number.isFinite(value)) return "Enter a number.";
-  if (activity.uses_quantity) {
-    if (value < 0) return "Enter a quantity of 0 or more.";
-  } else if (value < 0 || value > 100) return "Enter a percent from 0 to 100.";
-  let already = activity.recorded_percent;
-  if (current?.link_type === "activity" && current.activity_code === activity.code) {
-    already -= current.quantity !== null ? shareOf(activity, current.quantity) : current.percent ?? 0;
-  }
-  const total = already + shareOf(activity, value);
-  if (total > 100 + 1e-9) {
-    const left = Math.max(100 - already, 0);
-    return activity.uses_quantity && activity.quantity
-      ? `Activity ${activity.code} would reach ${Number(total.toFixed(2))}%. At most ${Number(((left / 100) * activity.quantity).toFixed(2))} ${activity.unit ?? "units"} can still be recorded.`
-      : `Activity ${activity.code} would reach ${Number(total.toFixed(2))}%. At most ${Number(left.toFixed(2))}% can still be recorded.`;
-  }
-  return null;
-}
-
-/** The request body for one line's link. */
-export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { kind: "activity"; activity: LinkableActivity; value: number } | { kind: "not_activity" }) {
+/** The request body approving a line as work on an activity (optionally its stated completion),
+ *  or marking it as not a PERT-CPM activity. */
+export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { kind: "activity"; code: string; completed: boolean } | { kind: "not_activity" }) {
   if (choice.kind === "not_activity") return { category: line.category, line_index: line.line_index, link_type: "not_activity" };
-  return {
-    category: line.category,
-    line_index: line.line_index,
-    link_type: "activity",
-    activity_code: choice.activity.code,
-    ...(choice.activity.uses_quantity ? { quantity: choice.value } : { percent: choice.value }),
-  };
+  return { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
 }
 
-/** "20 cu.m.", "15%" or "Not a PERT-CPM activity". */
-export function describeLink(link: LineLink): string {
-  if (link.link_type === "not_activity") return "Not a PERT-CPM activity";
-  const amount = link.quantity !== null ? `${link.quantity} ${link.unit ?? "units"}` : `${link.percent ?? 0}%`;
-  return `${link.activity_code}: ${amount}`;
+/** "Approve all proposed": the lines whose AI match is at or above the threshold and still waits
+ *  for a decision. A stated completion is never approved in bulk (approve it on its line). */
+export function proposedBatch(lines: LogbookLine[]) {
+  return lines
+    .filter((line) => !line.link && line.match?.category === "proposed" && line.match.decision === "pending" && line.match.activity_code)
+    .map((line) => buildLinkBody(line, { kind: "activity", code: line.match?.activity_code ?? "", completed: false }));
 }
+
+/** The request body of a line (reject its match). */
+export const lineBody = (line: Pick<LogbookLine, "category" | "line_index">) => ({ category: line.category, line_index: line.line_index });
 
 // --- S-curve geometry ----------------------------------------------------------------------------------
 

@@ -7,7 +7,7 @@ import LogbookDocument from "@/components/forms/LogbookDocument";
 import { requestJson } from "@/lib/api-client";
 import {
   acceptSuggestion, confirmed, countProblem, declineSuggestion, edited, hasSuggestion, LOGBOOK_STATUS_LABELS, logbookFileUrl, logbooksPagePath, logbookUrl,
-  logbookVerifyUrl, openSuggestions, slotLabel, typed, valuesNeedingReview, WEATHER_SLOTS,
+  logbookVerifyUrl, openSuggestions, slotLabel, typed, valuesNeedingReview, verifiedMessage, WEATHER_SLOTS,
 } from "@/lib/daily-logbooks";
 import type { LogbookDetail } from "@/lib/daily-logbooks";
 import { ACTIVITY_CATEGORY_PAIRS, CONCERNS, EQUIPMENT_LEFT, EQUIPMENT_RIGHT, MANPOWER_LEFT, MANPOWER_RIGHT, VISITOR_GENDERS, WEATHER_CONDITIONS } from "@/lib/forms/definitions";
@@ -89,7 +89,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
     }
     setData(response.data.data);
     setStatus(response.data.status);
-    setMessage(verify ? "Logbook verified. It is now part of the project's monitoring data." : "Corrections saved. The logbook still needs to be verified.");
+    setMessage(verify ? verifiedMessage(response.data.line_matching) : "Corrections saved. The logbook still needs to be verified.");
     router.refresh();
   }
 

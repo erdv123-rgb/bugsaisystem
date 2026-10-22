@@ -3,22 +3,16 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
-  buildLinkBody,
   canRecordProgress,
-  checkAccomplishment,
   curveGeometry,
-  describeLink,
   formatPercent,
   formatSigned,
   logbookLinksUrl,
   logbookLinkUrl,
   nearestIndex,
-  normalizeWords,
-  parseLogbookLinks,
   parseProjectProgress,
   PROGRESS_STATUS_LABELS,
   statusRule,
-  suggestMatches,
   WEIGHTING_LABELS,
 } from "../../src/lib/progress.ts";
 import { manilaDate, manilaToday, PROJECT_TIME_ZONE } from "../../src/lib/local-date.ts";
@@ -27,80 +21,6 @@ const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url),
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const LOGBOOK_ID = "22222222-2222-4222-8222-222222222222";
 const LINK_ID = "33333333-3333-4333-8333-333333333333";
-const GLOSSARY = [["conc.", "Concrete"], ["ftg.", "Footing"], ["CHB", "Concrete Hollow Block"]];
-
-const excavation = { code: "A1", description: "Excavation for footings", unit: "cu.m.", quantity: 50, uses_quantity: true, recorded_percent: 40, planned_start: "2026-01-05", planned_finish: "2026-01-14" };
-const pouring = { code: "B2", description: "Pouring of footing concrete", unit: null, quantity: null, uses_quantity: false, recorded_percent: 70, planned_start: "2026-01-15", planned_finish: "2026-01-19" };
-const link = (changes = {}) => ({
-  id: LINK_ID, link_type: "activity", activity_code: "A1", quantity: 20, unit: "cu.m.", percent: null, activity_missing: false,
-  entered_by: "juan", entered_at: "2026-01-10T08:00:00Z", updated_by: "juan", updated_at: "2026-01-10T08:00:00Z", ...changes,
-});
-
-describe("match suggestions (never applied automatically)", () => {
-  const activities = [excavation, pouring, { code: "A", description: "Site clearing", uses_quantity: false, recorded_percent: 0 }, { code: "CHB1", description: "Masonry walls", uses_quantity: false, recorded_percent: 0 }];
-
-  it("puts an activity code written in the line first", () => {
-    const [first] = suggestMatches("A1 excavation of footings, grid 1-4", activities, GLOSSARY);
-    assert.deepEqual(first, { code: "A1", reason: "code in the line", score: 2 });
-    assert.equal(suggestMatches("Laying of CHB1 walls", activities)[0].code, "CHB1");
-  });
-
-  it("does not take a one-letter code from an ordinary word", () => {
-    assert.ok(!suggestMatches("A crew cleaned a site", activities).some((item) => item.code === "A" && item.reason === "code in the line"));
-    assert.ok(!suggestMatches("a1 dug", activities).some((item) => item.reason === "code in the line")); // codes are case-sensitive
-  });
-
-  it("matches description words, with glossary abbreviations written out", () => {
-    const suggestions = suggestMatches("Pouring of conc. ftg. F-1", activities, GLOSSARY);
-    assert.equal(suggestions[0].code, "B2");
-    assert.equal(suggestions[0].reason, "3 matching words");
-    assert.deepEqual(normalizeWords("Pouring of conc. ftg.", GLOSSARY), ["pouring", "concrete", "footing"]);
-    // Without the glossary only "pouring" is shared (1 of 3 words): below the minimum, so nothing.
-    assert.deepEqual(suggestMatches("Pouring of conc. ftg.", activities), []);
-  });
-
-  it("offers nothing below the minimum word share, and at most three", () => {
-    assert.deepEqual(suggestMatches("Housekeeping and hauling of debris", activities, GLOSSARY), []);
-    const many = Array.from({ length: 5 }, (_, n) => ({ code: `X${n}`, description: "Concrete works" }));
-    assert.equal(suggestMatches("concrete works", many).length, 3);
-  });
-});
-
-describe("accomplishment input (checked again by the backend)", () => {
-  it("asks for the activity's unit or a percent", () => {
-    assert.equal(checkAccomplishment(excavation, "", null), "Enter the quantity done that day (cu.m.).");
-    assert.equal(checkAccomplishment(pouring, " ", null), "Enter the percent of the activity done that day.");
-    assert.equal(checkAccomplishment(excavation, "ten", null), "Enter a number.");
-    assert.equal(checkAccomplishment(excavation, "-1", null), "Enter a quantity of 0 or more.");
-    assert.equal(checkAccomplishment(pouring, "120", null), "Enter a percent from 0 to 100.");
-    assert.equal(checkAccomplishment(excavation, "30", null), null); // 40% + 60% = 100%
-  });
-
-  it("refuses a total above 100% and says what is left", () => {
-    assert.equal(checkAccomplishment(excavation, "31", null), "Activity A1 would reach 102%. At most 30 cu.m. can still be recorded.");
-    assert.equal(checkAccomplishment(pouring, "40", null), "Activity B2 would reach 110%. At most 30% can still be recorded.");
-  });
-
-  it("replaces the line's own saved value when correcting it", () => {
-    // 40% recorded includes this line's 20 cu.m. (40%): correcting it to 50 cu.m. reaches exactly 100%.
-    assert.equal(checkAccomplishment(excavation, "50", link({ quantity: 20 })), null);
-    assert.match(checkAccomplishment(excavation, "50", link({ quantity: 10 })), /would reach 120%/);
-    assert.equal(checkAccomplishment(pouring, "100", link({ activity_code: "B2", quantity: null, percent: 70, unit: null })), null);
-  });
-
-  it("builds the request body for each choice", () => {
-    const line = { category: "Civil/ Structural Works", line_index: 2 };
-    assert.deepEqual(buildLinkBody(line, { kind: "activity", activity: excavation, value: 12.5 }), { ...line, link_type: "activity", activity_code: "A1", quantity: 12.5 });
-    assert.deepEqual(buildLinkBody(line, { kind: "activity", activity: pouring, value: 15 }), { ...line, link_type: "activity", activity_code: "B2", percent: 15 });
-    assert.deepEqual(buildLinkBody(line, { kind: "not_activity" }), { ...line, link_type: "not_activity" });
-  });
-
-  it("describes a saved link", () => {
-    assert.equal(describeLink(link()), "A1: 20 cu.m.");
-    assert.equal(describeLink(link({ quantity: null, unit: null, percent: 15 })), "A1: 15%");
-    assert.equal(describeLink(link({ link_type: "not_activity", activity_code: null })), "Not a PERT-CPM activity");
-  });
-});
 
 describe("status labels and numbers", () => {
   it("labels the backend's statuses and states its thresholds", () => {
@@ -158,19 +78,6 @@ describe("S-curve points", () => {
 });
 
 describe("reading the backend's answers", () => {
-  it("keeps only well-formed lines, links and activities", () => {
-    const parsed = parseLogbookLinks({
-      logbook_id: LOGBOOK_ID, log_date: "2026-01-10", linkable: true,
-      lines: [{ category: "Civil/ Structural Works", line_index: 0, text: "A1 dig", link: link() }, { category: "x", line_index: "0", text: "bad", link: null }],
-      activities: [excavation, { code: "Z" }],
-      glossary: [["RSB", "Reinforcing Steel Bar"], ["bad"]],
-    });
-    assert.equal(parsed.lines.length, 1);
-    assert.deepEqual(parsed.activities.map((item) => item.code), ["A1"]);
-    assert.deepEqual(parsed.glossary, [["RSB", "Reinforcing Steel Bar"]]);
-    assert.equal(parseLogbookLinks({ linkable: true }), null);
-  });
-
   it("reads the progress answer, including 'not available'", () => {
     const progress = parseProjectProgress({
       available: true, as_of: "2026-01-10", weighting: "duration", planned_percent: 40, actual_percent: 26.67, slippage: -13.33, status: "behind",
@@ -252,16 +159,6 @@ describe("pages, routes and roles", () => {
     const projectPage = source("src/app/dashboard/projects/[projectId]/page.tsx");
     assert.match(projectPage, /loadProjectProgress\(project\.id, today\)/);
     assert.match(projectPage, /<ProjectProgress progress=\{progress\} \/>/);
-  });
-
-  it("never links automatically: a suggestion only fills the choice, the site engineer saves", () => {
-    const panel = source("src/components/LogbookActivityLinks.tsx");
-    assert.match(panel, /onClick=\{\(\) => setDraft\(line, \{ choice: item\.code \}\)\}/);
-    assert.doesNotMatch(panel, /useEffect/);
-    // Only the Save link and Save all buttons send links.
-    assert.equal((panel.match(/method: "PUT"/g) ?? []).length, 2);
-    assert.match(panel, /onClick=\{\(\) => save\(line\)\}/);
-    assert.match(panel, /onClick=\{saveAll\}/);
   });
 
   it("draws the S-curve with a legend, end labels, a crosshair and keyboard reading", () => {

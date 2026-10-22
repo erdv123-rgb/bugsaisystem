@@ -34,7 +34,17 @@ export type LogbookDetail = LogbookSummary & {
   reviewed_by: string | null;
   updated_at: string;
   review_threshold: number;
+  /** After verifying: whether the AI matched the activity lines to the PERT-CPM. */
+  line_matching?: "matched" | "unavailable" | "not_needed" | null;
 };
+
+/** What the site engineer reads after verifying (the AI matching never blocks the verification). */
+export function verifiedMessage(lineMatching: LogbookDetail["line_matching"]): string {
+  const verified = "Logbook verified. It is now part of the project's monitoring data.";
+  if (lineMatching === "matched") return `${verified} The AI matched its activity lines to the PERT-CPM: approve, change or reject each match below.`;
+  if (lineMatching === "unavailable") return `${verified} The AI could not match its activity lines right now: use "Match lines" below, or choose each activity yourself.`;
+  return verified;
+}
 
 export const LOGBOOK_STATUS_LABELS: Record<LogbookStatus, string> = {
   needs_review: "Needs review",
