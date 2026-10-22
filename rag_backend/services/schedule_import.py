@@ -285,8 +285,8 @@ def _parse_period(value: object, project_start: date | None) -> _Period | None:
             return _Period(start, end)
         return None
     if match := re.fullmatch(_MONTH + r"[\s,.'-]*(\d{2}|\d{4})?", lowered):
-        if match[2]:
-            return _month_period(_year(match[2], None), _month(match[1]))
+        if match[2] and (year := _year(match[2], None)) is not None:
+            return _month_period(year, _month(match[1]))
         return _Period(None, None, month=_month(match[1]))
     single = parse_date(text, project_start.year if project_start else None)
     return _Period(single, None) if single else None
@@ -312,11 +312,8 @@ def _resolve_months(periods: list[tuple[int, _Period]], project_start: date | No
     return resolved
 
 
-def _shift_year(period: _Period, years: int) -> _Period:
-    def shift(day: date | None) -> date | None:
-        return _safe_date(day.year + years, day.month, day.day) if day else None
-
-    return _Period(shift(period.start), shift(period.end), period.month)
+def _next_year(day: date) -> date | None:
+    return _safe_date(day.year + 1, day.month, day.day)
 
 
 def _column_dates(
@@ -333,23 +330,26 @@ def _column_dates(
         found = [(c, p) for c in time_columns if c < len(cells) and (p := _parse_period(cells[c].value, project_start))]
         if len(found) >= len(best):  # the lower (finer) row wins a tie
             best, best_cells = found, cells
-    periods = [(c, p) for c, p in _resolve_months(best, project_start) if p.start is not None]
-    if not periods or (len(periods) == 1 and periods[0][1].end is None):
+    # (column, first day, last day or None: up to the next period)
+    periods: list[tuple[int, date, date | None]] = [
+        (c, p.start, p.end) for c, p in _resolve_months(best, project_start) if p.start is not None
+    ]
+    if not periods or (len(periods) == 1 and periods[0][2] is None):
         return {}
     for index in range(1, len(periods)):
-        column, period = periods[index]
-        previous = periods[index - 1][1]
-        if period.start > previous.start:
+        column, start, end = periods[index]
+        _, previous_start, previous_end = periods[index - 1]
+        if start > previous_start:
             continue
-        shifted = _shift_year(period, 1)
-        previous_end = previous.end or previous.start
-        if shifted.start and previous.start < shifted.start <= previous_end + timedelta(days=31):
-            periods[index] = (column, shifted)
+        shifted = _next_year(start)
+        previous_last = previous_end or previous_start
+        if shifted and previous_start < shifted <= previous_last + timedelta(days=31):
+            periods[index] = (column, shifted, _next_year(end) if end else None)
             warnings.append(
                 f"The period header “{_text(best_cells[column].value)}” comes after "
-                f"{previous_end:%B %Y}, so it was read as {shifted.start:%B %Y}. Check the year in the file."
+                f"{previous_last:%B %Y}, so it was read as {shifted:%B %Y}. Check the year in the file."
             )
-    starts = [p.start for _, p in periods]
+    starts = [start for _, start, _ in periods]
     if any(later <= earlier for earlier, later in zip(starts, starts[1:])):
         return {}
 
@@ -366,10 +366,10 @@ def _column_dates(
         default=-1,
     )
     mapping: dict[int, tuple[date, date]] = {}
-    for index, (column, period) in enumerate(periods):
+    for index, (column, start, end) in enumerate(periods):
         if index + 1 < len(periods):
             span = periods[index + 1][0] - column
-            end = period.end or periods[index + 1][1].start - timedelta(days=1)
+            last_day = end or periods[index + 1][1] - timedelta(days=1)
         else:
             # The last header covers as many columns as the one before it (or, alone, the rest),
             # but not past the end of the chart.
@@ -377,13 +377,13 @@ def _column_dates(
             if band_end >= column:
                 remaining = min(remaining, band_end - column + 1)
             span = max(1, min(column - periods[index - 1][0], remaining)) if index > 0 else remaining
-            end = period.end or period.start + (period.start - periods[index - 1][1].start) - timedelta(days=1)
-        if end < period.start:
+            last_day = end or start + (start - periods[index - 1][1]) - timedelta(days=1)
+        if last_day < start:
             return {}
-        days = (end - period.start).days + 1
+        days = (last_day - start).days + 1
         for part in range(span):
-            first = period.start + timedelta(days=part * days // span)
-            last = period.start + timedelta(days=(part + 1) * days // span - 1)
+            first = start + timedelta(days=part * days // span)
+            last = start + timedelta(days=(part + 1) * days // span - 1)
             mapping[column + part] = (first, max(first, last))
     return mapping
 
@@ -540,7 +540,11 @@ def _read_table(
                 finish=finish,
                 work_setting=setting,
                 notes=notes,
-                **values,
+                quantity=values["quantity"],
+                unit_cost=values["unit_cost"],
+                amount=values["amount"],
+                weight_percent=values["weight_percent"],
+                duration_days=values["duration_days"],
             )
         )
         bar_cells[number] = cells
