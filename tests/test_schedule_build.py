@@ -214,6 +214,42 @@ def test_month_names_without_a_year_count_on_from_the_project_start() -> None:
     assert dates["2.2"] == (date(2026, 1, 1), date(2026, 2, 28))
 
 
+def test_period_headers_written_like_the_contractors_file_are_all_read() -> None:
+    """Shaped like the Gents Dormitory PERT-CPM: the period headers in the row under the header,
+    dashes with a space on one side only, the month repeated, the year not advanced after
+    December, a row of day counts that ends where the chart ends, a cell further right."""
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(HEADER + ["84 CALENDAR DAYS"])
+    # Two columns per period, one for the 21 days of January.
+    sheet.append([None] * len(HEADER) + ["October 30, 2025 -November 30, 2025", None, "December 1- December 31, 2025", None, "January 1 -21, 2025"])
+    sheet.append([None] * len(HEADER) + ["16", "32", "47", "63", "84"])
+    sheet.append(["1", "Mobilization/ Demobilization", "l.s", 1, 50000, 50000, 20, 8])
+    sheet.append(["2", "Excavation", "cu.m", 100, 3000, 300000, 30, 31])
+    sheet.append(["3", "Painting Works", "sq.m", 100, 5000, 500000, 50, 37])
+    for row, columns in ((4, (0, 4)), (5, (1, 2)), (6, (3, 4))):
+        for column in columns:
+            sheet.cell(row=row, column=len(HEADER) + 1 + column).fill = BAR
+    sheet.cell(row=7, column=len(HEADER) + 7, value="Prepared by:")  # beyond the chart
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    built = schedule(buffer.getvalue(), "pert-cpm.xlsx", start=date(2025, 10, 30))
+    assert built.basis == BASIS_BAR_CHART
+    first, second, third = built.activities
+    assert (first.planned_start, first.planned_finish) == (date(2025, 10, 30), date(2026, 1, 21))
+    assert first.warnings == [
+        "The bar is drawn in 2 separate parts; the planned dates run from the first part to the last (84 days, while No. of Days is 8)."
+    ]
+    assert (second.planned_start, second.planned_finish) == (date(2025, 11, 15), date(2025, 12, 15))
+    # January is one column wide (the day counts end there), not two like December.
+    assert (third.planned_start, third.planned_finish) == (date(2025, 12, 16), date(2026, 1, 21))
+    assert second.warnings == third.warnings == []
+    assert built.warnings == [
+        "The period header “January 1 -21, 2025” comes after December 2025, so it was read as January 2026. Check the year in the file."
+    ]
+
+
 def test_a_row_without_a_bar_is_refused_by_row_number() -> None:
     content = bar_chart_workbook(bars={"1.1": [0], "1.2": [0, 1], "2.1": [1, 2]})
     with pytest.raises(ScheduleImportError, match=r"No schedule bar was found on row 10"):

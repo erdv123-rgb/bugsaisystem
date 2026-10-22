@@ -269,7 +269,9 @@ def _parse_period(value: object, project_start: date | None) -> _Period | None:
         days = 7 if match[1] in ("week", "wk") else 1
         start = project_start + timedelta(days=(n - 1) * days)
         return _Period(start, start + timedelta(days=days - 1))
-    parts = re.split(r"\s+(?:-|to)\s+|\s*[–—]\s*", lowered)
+    # A dash with a space on at least one side ("July 1- July 31", "September 1 -30"); a dash
+    # without spaces belongs to a date (28-Mar-25, 2025-03-28).
+    parts = re.split(r"\s+to\s+|\s*[–—]\s*|\s+-\s*|\s*-\s+", lowered)
     if len(parts) == 2:
         left, right = parts
         if match := re.fullmatch(r"(\d{1,2}),?\s*(\d{4})?", right):  # "March 28 - 30, 2025"
@@ -310,30 +312,70 @@ def _resolve_months(periods: list[tuple[int, _Period]], project_start: date | No
     return resolved
 
 
-def _column_dates(band: list[list[_Cell]], time_columns: list[int], project_start: date | None) -> dict[int, tuple[date, date]]:
+def _shift_year(period: _Period, years: int) -> _Period:
+    def shift(day: date | None) -> date | None:
+        return _safe_date(day.year + years, day.month, day.day) if day else None
+
+    return _Period(shift(period.start), shift(period.end), period.month)
+
+
+def _column_dates(
+    band: list[list[_Cell]], time_columns: list[int], project_start: date | None, warnings: list[str]
+) -> dict[int, tuple[date, date]]:
     """Each time column's first and last day, from the band row with the most period headers.
     A header covers the empty header cells to its right (merged cells); its days are split evenly
-    between those columns. No mapping when the headers are not in date order."""
+    between those columns. A header after December that kept the old year ("January 1 - 21, 2025"
+    after "December 1 - 31, 2025") is read in the next year, with a warning. No mapping when the
+    headers are not in date order."""
     best: list[tuple[int, _Period]] = []
+    best_cells: list[_Cell] = []
     for cells in band:
         found = [(c, p) for c in time_columns if c < len(cells) and (p := _parse_period(cells[c].value, project_start))]
         if len(found) >= len(best):  # the lower (finer) row wins a tie
-            best = found
+            best, best_cells = found, cells
     periods = [(c, p) for c, p in _resolve_months(best, project_start) if p.start is not None]
     if not periods or (len(periods) == 1 and periods[0][1].end is None):
         return {}
+    for index in range(1, len(periods)):
+        column, period = periods[index]
+        previous = periods[index - 1][1]
+        if period.start > previous.start:
+            continue
+        shifted = _shift_year(period, 1)
+        previous_end = previous.end or previous.start
+        if shifted.start and previous.start < shifted.start <= previous_end + timedelta(days=31):
+            periods[index] = (column, shifted)
+            warnings.append(
+                f"The period header “{_text(best_cells[column].value)}” comes after "
+                f"{previous_end:%B %Y}, so it was read as {shifted.start:%B %Y}. Check the year in the file."
+            )
     starts = [p.start for _, p in periods]
     if any(later <= earlier for earlier, later in zip(starts, starts[1:])):
         return {}
 
+    # Where the chart ends: the last cell with a value or a fill in the other header rows (a row
+    # of day numbers or weeks under the period headers ends where the chart ends).
+    band_end = max(
+        (
+            c
+            for cells in band
+            if cells is not best_cells
+            for c in time_columns
+            if c < len(cells) and (cells[c].filled or _text(cells[c].value))
+        ),
+        default=-1,
+    )
     mapping: dict[int, tuple[date, date]] = {}
     for index, (column, period) in enumerate(periods):
         if index + 1 < len(periods):
             span = periods[index + 1][0] - column
             end = period.end or periods[index + 1][1].start - timedelta(days=1)
         else:
-            # The last header covers as many columns as the one before it (or, alone, the rest).
+            # The last header covers as many columns as the one before it (or, alone, the rest),
+            # but not past the end of the chart.
             remaining = max(time_columns) - column + 1
+            if band_end >= column:
+                remaining = min(remaining, band_end - column + 1)
             span = max(1, min(column - periods[index - 1][0], remaining)) if index > 0 else remaining
             end = period.end or period.start + (period.start - periods[index - 1][1].start) - timedelta(days=1)
         if end < period.start:
@@ -519,13 +561,21 @@ def _read_table(
     if bars:
         width = max((len(cells) for cells in [*band, *bar_cells.values()]), default=0)
         time_columns = list(range(max(found.values()) + 1, width))
-        dates = _column_dates(band, time_columns, project_start) if time_columns else {}
+        dates = _column_dates(band, time_columns, project_start, warnings) if time_columns else {}
         period_columns = len(dates)
         for row in imported:
             cells = bar_cells[row.row_number]
             on = [c for c in sorted(dates) if c < len(cells) and (cells[c].filled or _text(cells[c].value))]
             if on:
                 row.bar = (dates[on[0]][0], dates[on[-1]][1])
+                parts = 1 + sum(1 for left, right in zip(on, on[1:]) if right - left > 1)
+                if parts > 1:
+                    days = (row.bar[1] - row.bar[0]).days + 1
+                    row.notes.append(
+                        f"The bar is drawn in {parts} separate parts; the planned dates run from the first part "
+                        f"to the last ({days} days"
+                        + (f", while No. of Days is {row.duration_days:g})." if row.duration_days is not None else ").")
+                    )
 
     columns = [name for name in _HEADER_ALIASES if name in found]
     return ImportedTable(sheet, header_row, columns, "predecessors" in found, imported, skipped, warnings, period_columns)
