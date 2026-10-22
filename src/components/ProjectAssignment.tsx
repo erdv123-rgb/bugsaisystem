@@ -267,7 +267,8 @@ export default function ProjectAssignment({ access, username, initialProjects, l
                 <h2>{selected.name}</h2>
                 <p>{selected.project_code} · {projectStatusLabel(selected.status)} · {formatProjectDate(selected.start_date)} – {formatProjectDate(selected.end_date)}</p>
                 <p><Link href={`/dashboard/projects/${selected.id}`}>Open project page</Link></p>
-                {canDelete && <p><DeleteProjectButton key={selected.id} projectId={selected.id} projectCode={selected.project_code} projectName={selected.name} /></p>}
+                {/* A div, not a p: the button brings its <dialog>, whose block content may not sit in a <p>. */}
+                {canDelete && <div className="assign-delete"><DeleteProjectButton key={selected.id} projectId={selected.id} projectCode={selected.project_code} projectName={selected.name} /></div>}
               </div>
               {notice && <p className={`assign-notice assign-notice--${notice.kind}`} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
 

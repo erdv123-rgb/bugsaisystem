@@ -80,7 +80,8 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
             <div><dt>Baseline</dt><dd>{project.pert_cpm ? "PERT-CPM uploaded" : "No PERT-CPM yet"}</dd></div>
           </dl>
           {canDeleteProjects(user.role) && (
-            <p className="pd-card-note"><DeleteProjectButton projectId={project.id} projectCode={project.project_code} projectName={project.name} /></p>
+            // A div, not a p: the button brings its <dialog>, whose block content may not sit in a <p>.
+            <div className="pd-card-note"><DeleteProjectButton projectId={project.id} projectCode={project.project_code} projectName={project.name} /></div>
           )}
         </section>
 

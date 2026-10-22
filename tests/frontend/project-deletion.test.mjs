@@ -75,7 +75,9 @@ describe("deleting a project (managers only; the backend checks again)", () => {
     const list = source("src/app/dashboard/projects/assign/page.tsx");
     assert.match(list, /canDelete=\{canDeleteProjects\(user\.role\)\}/);
     assert.match(list, /const message = deletedMessage\(deleted\);/);
-    assert.match(source("src/components/ProjectAssignment.tsx"), /\{canDelete && <p><DeleteProjectButton/);
+    // In a div: the button's <dialog> holds block content, which a <p> may not contain (hydration error).
+    assert.match(projectPage, /<div className="pd-card-note"><DeleteProjectButton/);
+    assert.match(source("src/components/ProjectAssignment.tsx"), /\{canDelete && <div className="assign-delete"><DeleteProjectButton/);
     const dialog = source("src/components/DeleteProjectButton.tsx");
     assert.match(dialog, /const ready = summary !== null && confirmsDeletion\(typed, projectCode\);/);
     assert.match(dialog, /disabled=\{!ready \|\| busy !== ""\}/);

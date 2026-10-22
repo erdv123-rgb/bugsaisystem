@@ -26,6 +26,7 @@
 
 /* Selected project. */
 .assign-project p { color: var(--muted); font-size: .9rem; margin: 4px 0 0; }
+.assign-project .assign-delete { margin: 4px 0 0; }
 .assign-members { border: 1px solid var(--line); border-radius: 10px; list-style: none; margin: 0; padding: 0; }
 .assign-members li { align-items: center; background: #fff; display: flex; gap: 12px; justify-content: space-between; padding: 10px 14px; }
 .assign-members li + li { border-top: 1px solid var(--line); }
