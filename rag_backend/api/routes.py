@@ -116,6 +116,7 @@ from rag_backend.database.models import (
     ProjectActivity,
     ProjectLetter,
     ProjectMember,
+    ProjectSchedulePeriod,
     User,
 )
 from rag_backend.middleware.auth import (
@@ -1756,7 +1757,7 @@ async def replace_project_activities(
         raise HTTPException(
             status_code=409, detail="The file is not the one that was previewed. Import it again and check the preview before saving."
         )
-    _, schedule = await _read_schedule(project, filename, content)
+    table, schedule = await _read_schedule(project, filename, content)
 
     user = await _signed_in_account(current_user, db_session)
     rows = [
@@ -1770,7 +1771,11 @@ async def replace_project_activities(
         )
         for index, item in enumerate(schedule.activities)
     ]
-    await ProjectActivityRepository(db_session).replace(project.id, rows)
+    periods = [
+        ProjectSchedulePeriod(project_id=project.id, sort_order=index, label=period.label, start_date=period.start, end_date=period.end)
+        for index, period in enumerate(table.periods)
+    ]
+    await ProjectActivityRepository(db_session).replace(project.id, rows, periods)
     response = await _activities_response(project, db_session)
     # A changed plan changes the planned % and so the progress status.
     await update_progress_status(project.id, db_session)

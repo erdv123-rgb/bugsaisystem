@@ -107,6 +107,15 @@ class SkippedRow:
     text: str
 
 
+@dataclass(frozen=True)
+class ImportedPeriod:
+    """A period header of the bar chart as written, with the dates it was read as."""
+
+    label: str
+    start: date
+    end: date
+
+
 @dataclass
 class ImportedTable:
     sheet: str | None
@@ -118,6 +127,7 @@ class ImportedTable:
     warnings: list[str]
     # Time columns mapped to dates from their period headers (Excel bar charts), 0 when none.
     period_columns: int = 0
+    periods: list[ImportedPeriod] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -316,14 +326,23 @@ def _next_year(day: date) -> date | None:
     return _safe_date(day.year + 1, day.month, day.day)
 
 
+def _period_label(value: object) -> str:
+    """The header as written (a date cell as a written date)."""
+    if isinstance(value, datetime):
+        value = value.date()
+    if isinstance(value, date):
+        return f"{value:%B} {value.day}, {value.year}"
+    return (_text(value) or "")[:100]
+
+
 def _column_dates(
     band: list[list[_Cell]], time_columns: list[int], project_start: date | None, warnings: list[str]
-) -> dict[int, tuple[date, date]]:
-    """Each time column's first and last day, from the band row with the most period headers.
-    A header covers the empty header cells to its right (merged cells); its days are split evenly
-    between those columns. A header after December that kept the old year ("January 1 - 21, 2025"
-    after "December 1 - 31, 2025") is read in the next year, with a warning. No mapping when the
-    headers are not in date order."""
+) -> tuple[dict[int, tuple[date, date]], list[ImportedPeriod]]:
+    """Each time column's first and last day, from the band row with the most period headers,
+    and the periods those headers were read as. A header covers the empty header cells to its
+    right (merged cells); its days are split evenly between those columns. A header after
+    December that kept the old year ("January 1 - 21, 2025" after "December 1 - 31, 2025") is
+    read in the next year, with a warning. Nothing when the headers are not in date order."""
     best: list[tuple[int, _Period]] = []
     best_cells: list[_Cell] = []
     for cells in band:
@@ -335,7 +354,7 @@ def _column_dates(
         (c, p.start, p.end) for c, p in _resolve_months(best, project_start) if p.start is not None
     ]
     if not periods or (len(periods) == 1 and periods[0][2] is None):
-        return {}
+        return {}, []
     for index in range(1, len(periods)):
         column, start, end = periods[index]
         _, previous_start, previous_end = periods[index - 1]
@@ -351,7 +370,7 @@ def _column_dates(
             )
     starts = [start for _, start, _ in periods]
     if any(later <= earlier for earlier, later in zip(starts, starts[1:])):
-        return {}
+        return {}, []
 
     # Where the chart ends: the last cell with a value or a fill in the other header rows (a row
     # of day numbers or weeks under the period headers ends where the chart ends).
@@ -366,6 +385,7 @@ def _column_dates(
         default=-1,
     )
     mapping: dict[int, tuple[date, date]] = {}
+    read: list[ImportedPeriod] = []
     for index, (column, start, end) in enumerate(periods):
         if index + 1 < len(periods):
             span = periods[index + 1][0] - column
@@ -379,13 +399,14 @@ def _column_dates(
             span = max(1, min(column - periods[index - 1][0], remaining)) if index > 0 else remaining
             last_day = end or start + (start - periods[index - 1][1]) - timedelta(days=1)
         if last_day < start:
-            return {}
+            return {}, []
+        read.append(ImportedPeriod(_period_label(best_cells[column].value), start, last_day))
         days = (last_day - start).days + 1
         for part in range(span):
             first = start + timedelta(days=part * days // span)
             last = start + timedelta(days=(part + 1) * days // span - 1)
             mapping[column + part] = (first, max(first, last))
-    return mapping
+    return mapping, read
 
 
 def _is_filled(cell) -> bool:
@@ -562,10 +583,11 @@ def _read_table(
 
     # The bar chart: the time columns right of the item table.
     period_columns = 0
+    periods: list[ImportedPeriod] = []
     if bars:
         width = max((len(cells) for cells in [*band, *bar_cells.values()]), default=0)
         time_columns = list(range(max(found.values()) + 1, width))
-        dates = _column_dates(band, time_columns, project_start, warnings) if time_columns else {}
+        dates, periods = _column_dates(band, time_columns, project_start, warnings) if time_columns else ({}, [])
         period_columns = len(dates)
         for row in imported:
             cells = bar_cells[row.row_number]
@@ -582,7 +604,7 @@ def _read_table(
                     )
 
     columns = [name for name in _HEADER_ALIASES if name in found]
-    return ImportedTable(sheet, header_row, columns, "predecessors" in found, imported, skipped, warnings, period_columns)
+    return ImportedTable(sheet, header_row, columns, "predecessors" in found, imported, skipped, warnings, period_columns, periods)
 
 
 def import_schedule_table(filename: str, content: bytes, project_start: date | None = None) -> ImportedTable:

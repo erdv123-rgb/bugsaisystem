@@ -248,6 +248,13 @@ def test_period_headers_written_like_the_contractors_file_are_all_read() -> None
     assert built.warnings == [
         "The period header “January 1 -21, 2025” comes after December 2025, so it was read as January 2026. Check the year in the file."
     ]
+    # The headers as written, with the dates they were read as (saved with the schedule).
+    table = import_schedule_table("pert-cpm.xlsx", buffer.getvalue(), date(2025, 10, 30))
+    assert [(p.label, p.start, p.end) for p in table.periods] == [
+        ("October 30, 2025 -November 30, 2025", date(2025, 10, 30), date(2025, 11, 30)),
+        ("December 1- December 31, 2025", date(2025, 12, 1), date(2025, 12, 31)),
+        ("January 1 -21, 2025", date(2026, 1, 1), date(2026, 1, 21)),
+    ]
 
 
 def test_a_row_without_a_bar_is_refused_by_row_number() -> None:

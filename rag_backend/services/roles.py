@@ -95,6 +95,10 @@ PROGRESS_EDITOR_ROLES: tuple[str, ...] = (SITE_ENGINEER,)
 # "activity": the line is work on a PERT-CPM activity; "not_activity": e.g. housekeeping.
 LINE_LINK_TYPES: tuple[str, ...] = ("activity", "not_activity")
 LINE_LINK_ACTIONS: tuple[str, ...] = ("created", "updated", "removed")
+# The AI's match of a verified logbook line (logbook_line_matches): a status hint only when the
+# line's text says so, and the site engineer's decision on the proposal.
+LINE_MATCH_HINTS: tuple[str, ...] = ("started", "ongoing", "completed")
+LINE_MATCH_DECISIONS: tuple[str, ...] = ("pending", "approved", "changed", "rejected", "not_activity")
 # When the project's progress status changes to far ahead, ahead, behind or critical, these
 # members of the project are notified (contractor_notifications, kind "progress_status").
 PROGRESS_NOTIFICATION_ROLES: tuple[str, ...] = (CONTRACTOR,)

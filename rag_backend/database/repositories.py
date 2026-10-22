@@ -13,6 +13,7 @@ from rag_backend.database.models import (
     DocumentMetadata,
     LogbookLineLink,
     LogbookLineLinkHistory,
+    LogbookLineMatch,
     ManagerAlert,
     PertCpmRevision,
     Project,
@@ -20,6 +21,7 @@ from rag_backend.database.models import (
     ProjectLetter,
     ProjectMember,
     ProjectProgressStatus,
+    ProjectSchedulePeriod,
     User,
 )
 from rag_backend.services.progress import NOTIFIED_STATUSES
@@ -383,15 +385,26 @@ class ProjectActivityRepository:
         )
         return list(result.scalars().all())
 
-    async def replace(self, project_id: uuid.UUID, activities: list[ProjectActivity]) -> None:
-        """Replace the project's whole activity list in one transaction (all or nothing)."""
+    async def replace(
+        self, project_id: uuid.UUID, activities: list[ProjectActivity], periods: list[ProjectSchedulePeriod] | None = None
+    ) -> None:
+        """Replace the project's whole activity list and the bar chart's period headers in one
+        transaction (all or nothing)."""
         try:
             await self.session.execute(delete(ProjectActivity).where(ProjectActivity.project_id == project_id))
+            await self.session.execute(delete(ProjectSchedulePeriod).where(ProjectSchedulePeriod.project_id == project_id))
             self.session.add_all(activities)
+            self.session.add_all(periods or [])
             await self.session.commit()
         except Exception:
             await self.session.rollback()
             raise
+
+    async def list_periods(self, project_id: uuid.UUID) -> list[ProjectSchedulePeriod]:
+        result = await self.session.execute(
+            select(ProjectSchedulePeriod).where(ProjectSchedulePeriod.project_id == project_id).order_by(ProjectSchedulePeriod.sort_order)
+        )
+        return list(result.scalars().all())
 
 
 class PertCpmRevisionRepository:
@@ -765,6 +778,7 @@ class ProjectDeletionRepository:
         return [
             ("logbook link history", LogbookLineLinkHistory, LogbookLineLinkHistory.project_id == project_id),
             ("logbook links", LogbookLineLink, LogbookLineLink.project_id == project_id),
+            ("logbook line matches", LogbookLineMatch, LogbookLineMatch.project_id == project_id),
             ("daily logbooks", DailyLogbook, DailyLogbook.project_id == project_id),
             (
                 "notifications", ContractorNotification,
@@ -774,6 +788,7 @@ class ProjectDeletionRepository:
             ("letters", ProjectLetter, ProjectLetter.project_id == project_id),
             ("PERT-CPM revisions", PertCpmRevision, PertCpmRevision.project_id == project_id),
             ("activities", ProjectActivity, ProjectActivity.project_id == project_id),
+            ("schedule periods", ProjectSchedulePeriod, ProjectSchedulePeriod.project_id == project_id),
             ("progress status", ProjectProgressStatus, ProjectProgressStatus.project_id == project_id),
             ("members", ProjectMember, ProjectMember.project_id == project_id),
             ("documents", DocumentMetadata, DocumentMetadata.file_id.in_(document_ids)),
@@ -871,6 +886,7 @@ def link_values(link: LogbookLineLink) -> dict:
         "quantity": link.quantity,
         "unit": link.unit,
         "percent": link.percent,
+        "completed": bool(link.completed),
         "line_text": link.line_text,
     }
 

@@ -6,6 +6,7 @@ maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pen
 """
 
 import hashlib
+import uuid
 from datetime import date
 
 import pytest
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from conftest import login
 from rag_backend.database.models import DocumentMetadata, Project, ProjectActivity, ProjectMember
-from rag_backend.database.repositories import UserRepository
+from rag_backend.database.repositories import ProjectActivityRepository, UserRepository
 from rag_backend.services.auth_service import hash_password
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, critical_path, planned_dates
 from rag_backend.services.progress import PlannedActivity, planned_percent
@@ -138,6 +139,27 @@ async def test_the_bar_chart_baseline_is_saved_with_its_dates(client, people, st
     assert (summary["planned_start"], summary["planned_finish"], summary["project_duration_days"], summary["critical_path"]) == (
         "2025-03-28", "2025-07-31", 126, None
     )
+
+
+async def test_the_bar_chart_period_headers_are_saved_with_the_schedule(client, people, storage, session_factory) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": "PRJ-PERIODS"}, filename="pert-cpm.xlsx", content=bar_chart_workbook())
+    project = response.json()["id"]
+    preview = (await client.post(import_url(project), headers=people["headers"]["ana"])).json()
+    assert (await client.put(activities_url(project), headers=people["headers"]["ana"], data={"import_hash": preview["import_hash"]})).status_code == 200
+
+    async def periods() -> list[tuple]:
+        async with session_factory() as session:
+            return [(p.label, p.start_date, p.end_date) for p in await ProjectActivityRepository(session).list_periods(uuid.UUID(project))]
+
+    assert await periods() == [
+        ("March 28 - April 30, 2025", date(2025, 3, 28), date(2025, 4, 30)),
+        ("May 1 - May 31, 2025", date(2025, 5, 1), date(2025, 5, 31)),
+        ("June 1 - June 30, 2025", date(2025, 6, 1), date(2025, 6, 30)),
+        ("July 1 - July 31, 2025", date(2025, 7, 1), date(2025, 7, 31)),
+    ]
+    # A schedule without a bar chart replaces them with none (the sheet then uses calendar months).
+    assert (await save(client, people["headers"]["ana"], project)).status_code == 200
+    assert await periods() == []
 
 
 @pytest.mark.parametrize(

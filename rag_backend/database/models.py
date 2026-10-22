@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     func,
     true,
 )
@@ -30,6 +31,8 @@ from rag_backend.services.roles import (
     LETTER_CATEGORIES,
     LINE_LINK_ACTIONS,
     LINE_LINK_TYPES,
+    LINE_MATCH_DECISIONS,
+    LINE_MATCH_HINTS,
     LOGBOOK_STATUSES,
     NOTIFICATION_KINDS,
     PENDING,
@@ -251,6 +254,29 @@ class ProjectActivity(Base):
     )
 
 
+class ProjectSchedulePeriod(Base):
+    """One period header of the bar chart in the imported PERT-CPM Excel file ("March 28, 2025
+    -April 30, 2025"), with the dates it was read as. Saved and replaced together with the
+    project's activities. A schedule without period headers has none: the progress sheet then
+    uses calendar months from the project start."""
+
+    __tablename__ = "project_schedule_periods"
+    __table_args__ = (
+        UniqueConstraint("project_id", "sort_order", name="uq_project_schedule_periods_order"),
+        CheckConstraint("end_date >= start_date", name="ck_project_schedule_periods_dates"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The header as written in the file (a typo in it is kept; the dates are what it was read as).
+    label: Mapped[str] = mapped_column(String(100), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+
+
 def _utcnow() -> datetime:
     # Set by the app (microseconds) so events created close together keep their order.
     return datetime.now(timezone.utc)
@@ -464,28 +490,31 @@ class DailyLogbook(Base):
     )
 
 
+LINE_LINK_FIELDS_CHECK_SQL = (
+    "(link_type = 'activity' AND activity_code IS NOT NULL AND (quantity IS NULL OR percent IS NULL))"
+    " OR (link_type = 'not_activity' AND activity_code IS NULL AND quantity IS NULL AND percent IS NULL)"
+)
 LINE_LINK_CHECKS = (
     CheckConstraint(_in_list("link_type", LINE_LINK_TYPES), name="ck_logbook_line_links_type"),
     CheckConstraint("line_index >= 0", name="ck_logbook_line_links_line_index"),
     CheckConstraint("quantity IS NULL OR quantity >= 0", name="ck_logbook_line_links_quantity"),
     CheckConstraint("percent IS NULL OR (percent >= 0 AND percent <= 100)", name="ck_logbook_line_links_percent"),
-    # An activity link has a code and exactly one of quantity or percent; a line that is not a
-    # PERT-CPM activity has none of them.
-    CheckConstraint(
-        "(link_type = 'activity' AND activity_code IS NOT NULL AND (quantity IS NULL) <> (percent IS NULL))"
-        " OR (link_type = 'not_activity' AND activity_code IS NULL AND quantity IS NULL AND percent IS NULL)",
-        name="ck_logbook_line_links_fields",
-    ),
+    # An activity link has a code. Links saved before progress was computed from work days may
+    # also carry one of quantity or percent (kept, no longer counted); new links carry neither.
+    # A line that is not a PERT-CPM activity has none of them.
+    CheckConstraint(LINE_LINK_FIELDS_CHECK_SQL, name="ck_logbook_line_links_fields"),
+    CheckConstraint("completed = false OR link_type = 'activity'", name="ck_logbook_line_links_completed"),
 )
 
 
 class LogbookLineLink(Base):
-    """One activity line of a VERIFIED Daily Logbook, linked by the site engineer to a PERT-CPM
-    activity together with that day's accomplishment (Stage 2, actual progress).
+    """One activity line of a VERIFIED Daily Logbook, linked to a PERT-CPM activity: the site
+    engineer's approved match (actual progress). Each logbook date with an approved match is a
+    work day of that activity (services/progress.py); nothing is typed in.
 
     The logbook itself is never changed: the line is identified by its category and its index
     in the verified values, and its text is kept as it was. The activity is referenced by its
-    CODE, not by the project_activities row, because the contractor's save replaces those rows;
+    CODE, not by the project_activities row, because a schedule save replaces those rows;
     progress for a code that is no longer in the PERT-CPM is kept and reported, never deleted.
     """
 
@@ -509,11 +538,14 @@ class LogbookLineLink(Base):
     activity_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # The logbook's date (copied, so progress can be summed by date without the logbook).
     log_date: Mapped[date] = mapped_column(Date, nullable=False)
-    # That day's accomplishment: a quantity in the activity's unit (unit kept as it was at entry)
-    # when the activity has a quantity, otherwise a percent of the activity.
+    # The day's accomplishment typed in before progress was computed from work days (a quantity
+    # in the activity's unit, or a percent). Kept as history, no longer counted; new links have none.
     quantity: Mapped[float | None] = mapped_column(Numeric(16, 3, asdecimal=False), nullable=True)
     unit: Mapped[str | None] = mapped_column(String(30), nullable=True)
     percent: Mapped[float | None] = mapped_column(Numeric(6, 3, asdecimal=False), nullable=True)
+    # The line says the activity was completed, and the site engineer approved it: the activity
+    # counts as 100% from this date.
+    completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     entered_by: Mapped[str] = mapped_column(String(255), nullable=False)
     entered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
     updated_by: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -544,3 +576,43 @@ class LogbookLineLinkHistory(Base):
     after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     changed_by: Mapped[str] = mapped_column(String(255), nullable=False)
     changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
+class LogbookLineMatch(Base):
+    """The AI's match of one activity line of a VERIFIED logbook to a PERT-CPM activity
+    (services/logbook_matching.py), and the site engineer's decision on it.
+
+    Only a proposal: nothing counts until the site engineer approves it (or chooses another
+    activity), which saves a LogbookLineLink. activity_code is None when the model found no
+    matching activity. The decision records what the site engineer did with the proposal.
+    """
+
+    __tablename__ = "logbook_line_matches"
+    __table_args__ = (
+        UniqueConstraint("logbook_id", "category", "line_index", name="uq_logbook_line_matches_line"),
+        CheckConstraint("line_index >= 0", name="ck_logbook_line_matches_line_index"),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="ck_logbook_line_matches_confidence"),
+        CheckConstraint("status_hint IS NULL OR " + _in_list("status_hint", LINE_MATCH_HINTS), name="ck_logbook_line_matches_hint"),
+        CheckConstraint(_in_list("decision", LINE_MATCH_DECISIONS), name="ck_logbook_line_matches_decision"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    logbook_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("daily_logbooks.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    category: Mapped[str] = mapped_column(String(100), nullable=False)
+    line_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    line_text: Mapped[str] = mapped_column(String(500), nullable=False)
+    activity_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # The model's self-rated confidence, not a measured accuracy.
+    confidence: Mapped[float] = mapped_column(Float, nullable=False)
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    status_hint: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    decision: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

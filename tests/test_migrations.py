@@ -4,8 +4,17 @@ migration that drifts from them would only fail on the real PostgreSQL database)
 import importlib.util
 from pathlib import Path
 
-from rag_backend.database.models import ACTIVITY_SOURCE_CHECK_SQL, NOTIFICATION_FIELDS_CHECK_SQL, ProjectActivity, ProjectLetter
-from rag_backend.services.roles import NOTIFICATION_KINDS
+from rag_backend.database.models import (
+    ACTIVITY_SOURCE_CHECK_SQL,
+    LINE_LINK_FIELDS_CHECK_SQL,
+    NOTIFICATION_FIELDS_CHECK_SQL,
+    LogbookLineLink,
+    LogbookLineMatch,
+    ProjectActivity,
+    ProjectLetter,
+    ProjectSchedulePeriod,
+)
+from rag_backend.services.roles import LINE_MATCH_DECISIONS, LINE_MATCH_HINTS, NOTIFICATION_KINDS
 
 VERSIONS = Path(__file__).resolve().parent.parent / "migrations" / "versions"
 
@@ -47,10 +56,26 @@ def test_0014_follows_0013_and_matches_the_letter_model() -> None:
     assert (foreign_key.name, foreign_key.ondelete) == (migration.FOREIGN_KEY, "SET NULL")
 
 
-def test_0014_is_the_only_head() -> None:
+def test_0015_follows_0014_and_matches_the_link_match_and_period_models() -> None:
+    migration = load("0015_progress_from_work_days.py")
+    assert migration.down_revision == load("0014_keep_letters_of_deleted_users.py").revision
+    assert len(migration.revision) <= 32
+    assert migration.FIELDS_CHECK == LINE_LINK_FIELDS_CHECK_SQL
+    assert migration.OLD_FIELDS_CHECK == load("0010_add_logbook_line_links.py").FIELDS_CHECK  # the downgrade restores 0010 exactly
+    assert migration.HINT_CHECK == "status_hint IS NULL OR status_hint IN (" + ", ".join(f"'{h}'" for h in LINE_MATCH_HINTS) + ")"
+    assert migration.DECISION_CHECK == "decision IN (" + ", ".join(f"'{d}'" for d in LINE_MATCH_DECISIONS) + ")"
+    assert LogbookLineLink.__table__.c.completed.nullable is False
+    assert {c.name for c in LogbookLineMatch.__table__.c} == {
+        "id", "project_id", "logbook_id", "category", "line_index", "line_text", "activity_code", "confidence", "reason",
+        "status_hint", "model", "created_at", "decision", "decided_by", "decided_at",
+    }
+    assert {c.name for c in ProjectSchedulePeriod.__table__.c} == {"id", "project_id", "sort_order", "label", "start_date", "end_date"}
+
+
+def test_0015_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0014_keep_letters_of_deleted"}
+    assert heads == {"0015_progress_from_work_days"}
