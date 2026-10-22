@@ -896,6 +896,42 @@ def link_values(link: LogbookLineLink) -> dict:
     }
 
 
+class LogbookLineMatchRepository:
+    """The AI's matches of verified logbook lines, and the site engineer's decision on each."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def list_for_logbook(self, logbook_id: uuid.UUID) -> list[LogbookLineMatch]:
+        result = await self.session.execute(select(LogbookLineMatch).where(LogbookLineMatch.logbook_id == logbook_id))
+        return list(result.scalars().all())
+
+    async def replace_pending(self, logbook_id: uuid.UUID, matches: list[LogbookLineMatch]) -> None:
+        """Store a new matching of the logbook in one commit. Lines the site engineer already
+        decided on keep their match and decision; every other line gets the new match."""
+        try:
+            decided = {
+                (row.category, row.line_index)
+                for row in await self.list_for_logbook(logbook_id)
+                if row.decision != "pending"
+            }
+            await self.session.execute(
+                delete(LogbookLineMatch).where(LogbookLineMatch.logbook_id == logbook_id, LogbookLineMatch.decision == "pending")
+            )
+            self.session.add_all([match for match in matches if (match.category, match.line_index) not in decided])
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    def decide(self, match: LogbookLineMatch, decision: str, decided_by: str | None) -> None:
+        """Record the site engineer's decision (committed with the link change that caused it)."""
+        match.decision = decision
+        match.decided_by = decided_by
+        match.decided_at = datetime.now(timezone.utc) if decided_by else None
+        self.session.add(match)
+
+
 class LogbookLineLinkRepository:
     """Links of verified logbook lines to PERT-CPM activities; every change is written to the
     history in the same commit."""
@@ -908,7 +944,7 @@ class LogbookLineLinkRepository:
         return list(result.scalars().all())
 
     async def list_activity_links(self, project_id: uuid.UUID) -> list[LogbookLineLink]:
-        """Every activity link (with its accomplishment) of the project, oldest date first."""
+        """Every activity link (approved match) of the project, oldest date first."""
         result = await self.session.execute(
             select(LogbookLineLink)
             .where(LogbookLineLink.project_id == project_id, LogbookLineLink.link_type == "activity")
@@ -964,7 +1000,8 @@ class LogbookLineLinkRepository:
             raise
 
     async def remove(self, link: LogbookLineLink, *, changed_by: str) -> None:
-        """Remove a link (the line becomes "not linked"); the history keeps what it was."""
+        """Remove a link (the line becomes "not linked"); the history keeps what it was. Changes
+        already added to the session (a match decision) are committed with it."""
         try:
             self.session.add(
                 LogbookLineLinkHistory(

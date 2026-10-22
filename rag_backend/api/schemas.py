@@ -709,6 +709,9 @@ class DailyLogbookResponse(DailyLogbookSummaryResponse):
     reviewed_by: str | None
     updated_at: datetime
     review_threshold: float
+    # After verifying: whether the AI matched the activity lines to the PERT-CPM ("matched"), could
+    # not ("unavailable": verified anyway, "Match again" is offered), or had nothing to match.
+    line_matching: Literal["matched", "unavailable", "not_needed"] | None = None
 
 
 class SaveLogbookReviewRequest(BaseModel):
@@ -743,16 +746,19 @@ class DeletedProjectResponse(BaseModel):
 # --- Actual progress (Stage 2) ------------------------------------------------------------------
 
 LineLinkType = Literal["activity", "not_activity"]
+LineMatchHint = Literal["started", "ongoing", "completed"]  # roles.LINE_MATCH_HINTS
+LineMatchDecision = Literal["pending", "approved", "changed", "rejected", "not_activity"]  # roles.LINE_MATCH_DECISIONS
 
 
 class LineLinkResponse(BaseModel):
+    """The site engineer's approved match of a line: its logbook date is a work day of the activity."""
+
     id: str
     link_type: LineLinkType
     activity_code: str | None
-    quantity: float | None
-    unit: str | None
-    percent: float | None
-    # The code is no longer in the contractor's PERT-CPM (the progress is kept, not counted).
+    # The line says the activity was completed, and that was approved (100% from this date).
+    completed: bool
+    # The code is no longer in the PERT-CPM (the work day is kept, not counted).
     activity_missing: bool
     entered_by: str
     entered_at: datetime
@@ -760,24 +766,37 @@ class LineLinkResponse(BaseModel):
     updated_at: datetime
 
 
+class LineMatchResponse(BaseModel):
+    """The AI's proposal for a line (only a proposal until the site engineer approves it)."""
+
+    activity_code: str | None
+    confidence: float
+    reason: str
+    status_hint: LineMatchHint | None
+    # "proposed" (confidence >= the threshold), "needs_review" (below it) or "unmatched" (no activity).
+    category: Literal["proposed", "needs_review", "unmatched"]
+    decision: LineMatchDecision
+    decided_by: str | None
+    model: str
+
+
 class LogbookLineResponse(BaseModel):
-    """One activity line of the verified logbook, with its link (None = not linked)."""
+    """One activity line of the verified logbook, with the AI's match and the approved link
+    (None = not matched yet / not linked)."""
 
     category: str
     line_index: int
     text: str
+    # The line's own text says the activity was completed: an approved link may mark it completed.
+    states_completion: bool
+    match: LineMatchResponse | None
     link: LineLinkResponse | None
 
 
 class LinkableActivityResponse(BaseModel):
     code: str
     description: str
-    unit: str | None
-    quantity: float | None
-    # True: accomplishment is entered as a quantity in `unit`; False: as a percent.
-    uses_quantity: bool
-    # Everything recorded so far on the activity, all logbooks (percent of the activity, uncapped).
-    recorded_percent: float
+    work_group: str | None
     planned_start: date
     planned_finish: date
 
@@ -787,21 +806,35 @@ class LogbookLinksResponse(BaseModel):
     log_date: date
     # Only a verified logbook can be linked; a logbook still under review has no lines here.
     linkable: bool
+    # The AI has matched this logbook's lines (False: matching failed or the logbook was verified
+    # before matching existed; the site engineer may run it with "Match lines").
+    matched: bool
+    match_threshold: float
     lines: list[LogbookLineResponse]
     activities: list[LinkableActivityResponse]
-    # Construction abbreviations (term, meaning) used for match suggestions.
-    glossary: list[tuple[str, str]]
 
 
 class SaveLineLinkRequest(BaseModel):
+    """Approve the AI's match, choose another activity, or mark the line as not a PERT-CPM
+    activity. Nothing is typed in: a quantity or percent is refused."""
+
     model_config = ConfigDict(extra="forbid")
 
     category: str = Field(min_length=1, max_length=100)
     line_index: int = Field(ge=0, le=100)
     link_type: LineLinkType
     activity_code: str | None = Field(default=None, max_length=20)
-    quantity: float | None = None
-    percent: float | None = None
+    # Approve the line's "completed": allowed only when the line's text says so.
+    completed: bool = False
+
+
+class LineRequest(BaseModel):
+    """One activity line of a verified logbook (reject its AI match)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    category: str = Field(min_length=1, max_length=100)
+    line_index: int = Field(ge=0, le=100)
 
 
 class SaveLineLinksRequest(BaseModel):

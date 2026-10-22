@@ -37,6 +37,8 @@ from rag_backend.api.schemas import (
     ProjectDeletionSummaryResponse,
     LinkableActivityResponse,
     LineLinkResponse,
+    LineMatchResponse,
+    LineRequest,
     LogbookLineResponse,
     LogbookLinksResponse,
     OrphanedProgressResponse,
@@ -95,6 +97,7 @@ from rag_backend.database.repositories import (
     DocumentMetadataRepository,
     LetterRepository,
     LogbookLineLinkRepository,
+    LogbookLineMatchRepository,
     ManagerAlertRepository,
     ProgressStatusRepository,
     ProjectDeletionRepository,
@@ -110,6 +113,7 @@ from rag_backend.database.models import (
     DailyLogbook,
     DocumentMetadata,
     LogbookLineLink,
+    LogbookLineMatch,
     ManagerAlert,
     PertCpmRevision,
     Project,
@@ -197,10 +201,18 @@ from rag_backend.services.logbook_extraction import (
     LogbookExtractionUnavailableError,
     LogbookReader,
     validate_extraction,
-    load_glossary,
     validate_reviewed_data,
     values_needing_review,
     without_suggestions,
+)
+from rag_backend.services.logbook_matching import (
+    MATCH_THRESHOLD,
+    ActivityInput,
+    LogbookLineInput,
+    LogbookLineMatcher,
+    LogbookMatchingUnavailableError,
+    match_category,
+    states_hint,
 )
 from rag_backend.services.progress import (
     SLIPPAGE_AHEAD,
@@ -209,14 +221,9 @@ from rag_backend.services.progress import (
     SLIPPAGE_FAR_AHEAD,
     ApprovedMatch,
     PlannedActivity,
-    ProgressEntry,
-    ProgressError,
     ProjectProgress,
-    check_new_entry,
     project_progress,
-    recorded_percent,
     status_message,
-    uses_quantity,
 )
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
@@ -285,6 +292,12 @@ def get_recommendation_engine() -> RecommendationEngine:
 @lru_cache(maxsize=1)
 def get_logbook_reader() -> LogbookReader:
     return LogbookReader(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
+
+
+# A verified logbook's activity lines are matched to the PERT-CPM by the same model (text only).
+@lru_cache(maxsize=1)
+def get_logbook_matcher() -> LogbookLineMatcher:
+    return LogbookLineMatcher(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
 
 
 @router.post("/auth/login", response_model=LoginResponse)
@@ -2196,7 +2209,7 @@ async def get_daily_logbook_file(
 
 async def _save_logbook_review(
     project_id: uuid.UUID, logbook_id: uuid.UUID, payload: SaveLogbookReviewRequest,
-    current_user: CurrentUser, db_session: AsyncSession, *, verify: bool,
+    current_user: CurrentUser, db_session: AsyncSession, *, verify: bool, matcher: LogbookLineMatcher | None = None,
 ) -> DailyLogbookResponse:
     logbook, document = await _project_logbook(project_id, logbook_id, current_user, db_session)
     locked = HTTPException(status_code=409, detail="This logbook is already verified and can no longer be changed.")
@@ -2221,7 +2234,16 @@ async def _save_logbook_review(
     )
     if saved is None:
         raise locked
-    return _logbook_response(saved, document)
+    response = _logbook_response(saved, document)
+    if verify and matcher is not None:
+        # The logbook is verified (committed) whatever happens next: a matching failure only
+        # leaves its lines unmatched, and the page offers "Match again".
+        try:
+            response.line_matching = await _match_lines(saved, matcher, db_session)
+        except Exception as error:  # the model, its quota or storing its proposals (rolled back there)
+            logger.warning("Line matching of verified logbook %s unavailable: %s", logbook_id, error)
+            response.line_matching = "unavailable"
+    return response
 
 
 @router.put("/projects/{project_id}/logbooks/{logbook_id}", response_model=DailyLogbookResponse)
@@ -2243,9 +2265,11 @@ async def verify_daily_logbook(
     payload: SaveLogbookReviewRequest,
     current_user: CurrentUser = Depends(require_logbook_editor),
     db_session: AsyncSession = Depends(get_db_session),
+    matcher: LogbookLineMatcher = Depends(get_logbook_matcher),
 ) -> DailyLogbookResponse:
-    """Save the final values and mark the logbook verified (refused while values need review)."""
-    return await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True)
+    """Save the final values and mark the logbook verified (refused while values need review),
+    then let the AI match its activity lines to the PERT-CPM (one Gemini call; never blocking)."""
+    return await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True, matcher=matcher)
 
 
 @router.delete("/projects/{project_id}/logbooks/{logbook_id}", response_model=DeletedLogbookResponse)
@@ -2266,15 +2290,15 @@ async def delete_daily_logbook(
     return DeletedLogbookResponse(deleted=str(logbook_id))
 
 
-# --- Actual progress (Stage 2) ------------------------------------------------------------------
-# The project's site engineer links each activity line of a VERIFIED logbook to a PERT-CPM
-# activity code (or marks it as not a PERT-CPM activity) and records that day's
-# accomplishment. The links live in their own table: the verified logbook is never changed.
-# The system only suggests matches (in the page); nothing is linked automatically. Progress,
+# --- Actual progress: matching verified logbook lines to the PERT-CPM ------------------------------
+# When a logbook is verified, Gemini matches each activity line to a PERT-CPM activity
+# (services/logbook_matching.py); a failure never blocks the verification ("Match again"). The
+# matches are only proposals: the site engineer approves, changes or rejects each one, and only an
+# approved match (a link) counts: its logbook date is a work day of the activity. Nothing is typed
+# in. Links and matches live in their own tables: the verified logbook is never changed. Progress,
 # planned vs. actual and slippage are computed here (services/progress.py), never in the page.
 
 require_progress_editor = require_roles(*PROGRESS_EDITOR_ROLES)
-_cached_glossary = lru_cache(maxsize=1)(load_glossary)
 
 
 def _logbook_lines(logbook: DailyLogbook) -> list[tuple[str, int, str]]:
@@ -2298,15 +2322,19 @@ def _planned(activity: ProjectActivity) -> PlannedActivity:
     )
 
 
-def _entry(link: LogbookLineLink) -> ProgressEntry:
-    return ProgressEntry(activity_code=link.activity_code or "", log_date=link.log_date, quantity=link.quantity, percent=link.percent)
-
-
 def _link_response(link: LogbookLineLink, codes: set[str]) -> LineLinkResponse:
     return LineLinkResponse(
-        id=str(link.id), link_type=link.link_type, activity_code=link.activity_code, quantity=link.quantity, unit=link.unit,
-        percent=link.percent, activity_missing=link.link_type == "activity" and link.activity_code not in codes,
+        id=str(link.id), link_type=link.link_type, activity_code=link.activity_code, completed=bool(link.completed),
+        activity_missing=link.link_type == "activity" and link.activity_code not in codes,
         entered_by=link.entered_by, entered_at=link.entered_at, updated_by=link.updated_by, updated_at=link.updated_at,
+    )
+
+
+def _match_response(match: LogbookLineMatch) -> LineMatchResponse:
+    return LineMatchResponse(
+        activity_code=match.activity_code, confidence=match.confidence, reason=match.reason, status_hint=match.status_hint,
+        category=match_category(match.activity_code, match.confidence), decision=match.decision, decided_by=match.decided_by,
+        model=match.model,
     )
 
 
@@ -2315,30 +2343,58 @@ async def _links_response(logbook: DailyLogbook, db_session: AsyncSession) -> Lo
     codes = {activity.code for activity in activities}
     verified = logbook.status == "verified"
     links = await LogbookLineLinkRepository(db_session).list_for_logbook(logbook.id) if verified else []
+    matches = await LogbookLineMatchRepository(db_session).list_for_logbook(logbook.id) if verified else []
     by_line = {(link.category, link.line_index): link for link in links}
-    entries = [_entry(link) for link in await LogbookLineLinkRepository(db_session).list_activity_links(logbook.project_id)]
+    match_by_line = {(match.category, match.line_index): match for match in matches}
     return LogbookLinksResponse(
         logbook_id=str(logbook.id),
         log_date=logbook.log_date,
         linkable=verified,
+        matched=bool(matches),
+        match_threshold=MATCH_THRESHOLD,
         lines=[
             LogbookLineResponse(
-                category=category, line_index=index, text=text,
+                category=category, line_index=index, text=text, states_completion=states_hint("completed", text),
+                match=_match_response(match_by_line[(category, index)]) if (category, index) in match_by_line else None,
                 link=_link_response(by_line[(category, index)], codes) if (category, index) in by_line else None,
             )
             for category, index, text in (_logbook_lines(logbook) if verified else [])
         ],
         activities=[
             LinkableActivityResponse(
-                code=activity.code, description=activity.description, unit=activity.unit, quantity=activity.quantity,
-                uses_quantity=uses_quantity(_planned(activity)),
-                recorded_percent=round(recorded_percent(_planned(activity), [e for e in entries if e.activity_code == activity.code]), 2),
+                code=activity.code, description=activity.description, work_group=activity.work_group,
                 planned_start=activity.planned_start, planned_finish=activity.planned_finish,
             )
             for activity in activities
         ],
-        glossary=_cached_glossary(),
     )
+
+
+async def _match_lines(logbook: DailyLogbook, matcher: LogbookLineMatcher, db_session: AsyncSession) -> str:
+    """Let the AI match the verified logbook's activity lines and store its proposals (lines already
+    decided keep theirs). "matched", or "not_needed" without lines or PERT-CPM activities. Raises
+    LogbookMatchingUnavailableError when the model cannot answer; nothing is stored then."""
+    lines = [LogbookLineInput(category, index, text) for category, index, text in _logbook_lines(logbook)]
+    activities = await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
+    if not lines or not activities:
+        return "not_needed"
+    matches, notes = await matcher.match(
+        lines, [ActivityInput(activity.code, activity.description, activity.work_group) for activity in activities]
+    )
+    for note in notes:
+        logger.info("Line matching of logbook %s: %s", logbook.id, note)
+    await LogbookLineMatchRepository(db_session).replace_pending(
+        logbook.id,
+        [
+            LogbookLineMatch(
+                project_id=logbook.project_id, logbook_id=logbook.id, category=match.category, line_index=match.line_index,
+                line_text=match.text[:500], activity_code=match.activity_code, confidence=match.confidence, reason=match.reason,
+                status_hint=match.status_hint, model=matcher.model_name,
+            )
+            for match in matches
+        ],
+    )
+    return "matched"
 
 
 @router.get("/projects/{project_id}/logbooks/{logbook_id}/links", response_model=LogbookLinksResponse)
@@ -2348,7 +2404,7 @@ async def get_logbook_links(
     current_user: CurrentUser = Depends(require_logbook_viewer),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> LogbookLinksResponse:
-    """The verified logbook's activity lines and their links (everyone who can open the project)."""
+    """The verified logbook's activity lines with the AI's matches and the approved links."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
     return await _links_response(logbook, db_session)
 
@@ -2357,23 +2413,43 @@ def _not_verified() -> HTTPException:
     return HTTPException(status_code=409, detail="Only verified logbooks can be linked to the PERT-CPM. Verify the logbook first.")
 
 
+@router.post("/projects/{project_id}/logbooks/{logbook_id}/matches", response_model=LogbookLinksResponse)
+async def match_logbook_lines(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_progress_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    matcher: LogbookLineMatcher = Depends(get_logbook_matcher),
+) -> LogbookLinksResponse:
+    """Run the AI matching on demand ("Match lines" / "Match again"; one Gemini call). Lines the
+    site engineer already decided on are not changed."""
+    logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    if logbook.status != "verified":
+        raise _not_verified()
+    try:
+        await _match_lines(logbook, matcher, db_session)
+    except LogbookMatchingUnavailableError as error:
+        logger.warning("Line matching of logbook %s unavailable: %s", logbook.id, error)
+        raise HTTPException(
+            status_code=503,
+            detail="The AI matching is unavailable right now. Try again later, or choose each line's activity yourself.",
+        ) from None
+    return await _links_response(logbook, db_session)
+
+
 async def _prepare_line_links(
     logbook: DailyLogbook, payloads: list[SaveLineLinkRequest], current_user: CurrentUser, db_session: AsyncSession, *, name_lines: bool
 ) -> list[tuple[LogbookLineLink, dict | None]]:
     """Check every line link before anything changes, and return the links to save with their
-    previous values (None for a new link). Each accomplishment is checked against the activity's
-    saved entries and those of the lines before it in the same request, without the links being
-    replaced. With name_lines, an error names its line (several lines saved together)."""
+    previous values (None for a new link). The lines' AI matches get the site engineer's decision
+    (approved, changed or not an activity), committed with the links. With name_lines, an error
+    names its line (several lines saved together)."""
     if logbook.status != "verified":
         raise _not_verified()
     lines = {(category, index): text for category, index, text in _logbook_lines(logbook)}
-    repository = LogbookLineLinkRepository(db_session)
-    existing = {(link.category, link.line_index): link for link in await repository.list_for_logbook(logbook.id)}
-    replaced = {existing[key].id for key in ((p.category, p.line_index) for p in payloads) if key in existing}
-    entries: dict[str, list[ProgressEntry]] = {}
-    for link in await repository.list_activity_links(logbook.project_id):
-        if link.id not in replaced:
-            entries.setdefault(link.activity_code or "", []).append(_entry(link))
+    existing = {(link.category, link.line_index): link for link in await LogbookLineLinkRepository(db_session).list_for_logbook(logbook.id)}
+    match_repository = LogbookLineMatchRepository(db_session)
+    matches = {(match.category, match.line_index): match for match in await match_repository.list_for_logbook(logbook.id)}
     activities = await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
 
     checked: list[tuple[tuple[str, int], dict]] = []
@@ -2387,29 +2463,18 @@ async def _prepare_line_links(
             raise refuse(404, "This activity line is not on the verified logbook.")
         if any(key == done for done, _ in checked):
             raise refuse(422, "This line is listed more than once.")
-        values: dict = {"link_type": payload.link_type, "activity_code": None, "quantity": None, "unit": None, "percent": None}
+        values: dict = {"link_type": payload.link_type, "activity_code": None, "quantity": None, "unit": None, "percent": None, "completed": False}
         if payload.link_type == "not_activity":
-            if payload.activity_code or payload.quantity is not None or payload.percent is not None:
-                raise refuse(422, "A line that is not a PERT-CPM activity has no activity code or accomplishment.")
+            if payload.activity_code or payload.completed:
+                raise refuse(422, "A line that is not a PERT-CPM activity has no activity code or completion.")
         else:
             code = (payload.activity_code or "").strip()
             activity = next((a for a in activities if a.code == code), None) or next((a for a in activities if a.code.lower() == code.lower()), None)
             if activity is None:
                 raise refuse(422, f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
-            planned = _planned(activity)
-            try:
-                check_new_entry(planned, entries.get(activity.code, []), quantity=payload.quantity, percent=payload.percent)
-            except ProgressError as error:
-                raise refuse(422, str(error)) from None
-            values.update(
-                activity_code=activity.code,
-                quantity=payload.quantity if uses_quantity(planned) else None,
-                unit=activity.unit if uses_quantity(planned) else None,
-                percent=None if uses_quantity(planned) else payload.percent,
-            )
-            entries.setdefault(activity.code, []).append(
-                ProgressEntry(activity_code=activity.code, log_date=logbook.log_date, quantity=values["quantity"], percent=values["percent"])
-            )
+            if payload.completed and not states_hint("completed", lines[key]):
+                raise refuse(422, "The line does not say that the activity was completed, so it cannot be approved as completed.")
+            values.update(activity_code=activity.code, completed=payload.completed)
         checked.append((key, values))
 
     # Everything is valid: only now are links created or changed.
@@ -2428,6 +2493,13 @@ async def _prepare_line_links(
                 setattr(link, name, value)
             link.updated_by = current_user.username
             changes.append((link, before))
+        match = matches.get(key)
+        if match is not None:
+            if values["link_type"] == "not_activity":
+                decision = "not_activity"
+            else:
+                decision = "approved" if values["activity_code"] == match.activity_code else "changed"
+            match_repository.decide(match, decision, current_user.username)
     return changes
 
 
@@ -2449,7 +2521,8 @@ async def save_logbook_line_link(
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> LogbookLinksResponse:
-    """Link one line (or correct its link) with that day's accomplishment (member site engineer)."""
+    """Approve a line's match, choose another activity, or mark the line as not a PERT-CPM
+    activity (member site engineer)."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
     [(link, before)] = await _prepare_line_links(logbook, [payload], current_user, db_session, name_lines=False)
     try:
@@ -2469,15 +2542,44 @@ async def save_logbook_line_links(
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> LogbookLinksResponse:
-    """Save several lines' links with their accomplishment together ("Save all matched lines"):
-    all are checked first and saved in one commit, or none is, and the progress status (with its
-    notices) is updated once."""
+    """Save several lines together ("Approve all proposed"): all are checked first and saved in
+    one commit, or none is, and the progress status (with its notices) is updated once."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
     changes = await _prepare_line_links(logbook, payload.links, current_user, db_session, name_lines=True)
     try:
         await LogbookLineLinkRepository(db_session).save_many(changes, changed_by=current_user.username)
     except IntegrityError as error:
         raise _concurrent_link_error(error, logbook) from None
+    response = await _links_response(logbook, db_session)
+    await update_progress_status(logbook.project_id, db_session)
+    return response
+
+
+@router.post("/projects/{project_id}/logbooks/{logbook_id}/matches/reject", response_model=LogbookLinksResponse)
+async def reject_logbook_line_match(
+    project_id: uuid.UUID,
+    logbook_id: uuid.UUID,
+    payload: LineRequest,
+    current_user: CurrentUser = Depends(require_progress_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> LogbookLinksResponse:
+    """Reject the AI's match of a line: the line stays unmatched and counts for nothing. A link it
+    had is removed (the history keeps it)."""
+    logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
+    if logbook.status != "verified":
+        raise _not_verified()
+    key = (payload.category, payload.line_index)
+    repository = LogbookLineMatchRepository(db_session)
+    match = next((item for item in await repository.list_for_logbook(logbook.id) if (item.category, item.line_index) == key), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail="This line has no AI match to reject.")
+    repository.decide(match, "rejected", current_user.username)
+    links = LogbookLineLinkRepository(db_session)
+    link = next((item for item in await links.list_for_logbook(logbook.id) if (item.category, item.line_index) == key), None)
+    if link is not None:
+        await links.remove(link, changed_by=current_user.username)  # commits the decision too
+    else:
+        await db_session.commit()
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
     return response
@@ -2491,7 +2593,8 @@ async def remove_logbook_line_link(
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> LogbookLinksResponse:
-    """Remove a link and its accomplishment (the line becomes "not linked"; the history is kept)."""
+    """Undo an approval: the link is removed (the line becomes "not linked"; the history is kept)
+    and the line's AI match is back to waiting for a decision."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
     if logbook.status != "verified":
         raise _not_verified()
@@ -2499,6 +2602,10 @@ async def remove_logbook_line_link(
     link = next((item for item in await repository.list_for_logbook(logbook.id) if item.id == link_id), None)
     if link is None:
         raise HTTPException(status_code=404, detail="Link not found.")
+    matches = LogbookLineMatchRepository(db_session)
+    match = next((item for item in await matches.list_for_logbook(logbook.id) if (item.category, item.line_index) == (link.category, link.line_index)), None)
+    if match is not None:
+        matches.decide(match, "pending", None)
     await repository.remove(link, changed_by=current_user.username)
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)

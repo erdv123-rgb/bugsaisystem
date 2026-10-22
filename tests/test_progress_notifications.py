@@ -117,7 +117,7 @@ async def test_saving_a_link_notifies_the_project_contractor_once(client, people
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging", "B2 pouring"]))["id"]
     juan = people["headers"]["juan"]
 
-    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)).status_code == 200
+    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
     # Planned 100% (all past). Actual: one work day of A1's 10 = 10% x 2/3 = 6.67%.
     today = local_time.today().isoformat()
     (notice,) = await contractor_notices(client, people)
@@ -126,7 +126,7 @@ async def test_saving_a_link_notifies_the_project_contractor_once(client, people
     assert notice["progress"]["message"] == f"As of {today} the project is critically behind schedule: planned 100%, actual 6.67%, slippage -93.33%."
 
     # Saving the line again keeps the status: nothing new.
-    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=30)).status_code == 200
+    assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
     assert len(await contractor_notices(client, people)) == 1
 
     # Only the project's contractor is notified.
@@ -143,9 +143,9 @@ async def test_back_on_track_sends_nothing_and_a_pert_cpm_change_notifies(client
     await save_activities(client, people, project_id)
     juan = people["headers"]["juan"]
     first = (await logbook_with_lines(client, people, project_id, model, "2026-01-05", ["A1 digging"]))["id"]
-    await link(client, juan, project_id, first, 0, link_type="activity", activity_code="A1", quantity=1)  # 6.67%: behind, 1 notice
+    await link(client, juan, project_id, first, 0, link_type="activity", activity_code="A1")  # 6.67%: behind, 1 notice
     second = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
-    await link(client, juan, project_id, second, 0, link_type="activity", activity_code="A1", quantity=1)  # 13.33%: on track
+    await link(client, juan, project_id, second, 0, link_type="activity", activity_code="A1")  # 13.33%: on track
     assert [item["progress"]["status"] for item in await contractor_notices(client, people)] == ["behind"]
 
     # The plan gains Z0 (2 days from the start, already due): by duration (A1 10, B2 5, Z0 2) planned
@@ -176,7 +176,7 @@ async def test_the_notice_shows_the_manila_date_at_23_30_utc(client, people, pro
     at_utc(monkeypatch, 2026, 1, 6, 23, 30)  # 2026-01-07 07:30 in Manila
     await save_activities(client, people, project_id)
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
-    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=5)
+    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")
     (notice,) = await contractor_notices(client, people)
     # On 2026-01-07 A1 is planned 30% (day 3 of 10): 30% x 2/3 = 20%. Actual 10% x 2/3 = 6.67%.
     assert notice["progress"]["message"] == "As of 2026-01-07 the project is behind schedule: planned 20%, actual 6.67%, slippage -13.33%."
@@ -196,7 +196,7 @@ async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(cl
     for day in (5, 6):
         at_utc(monkeypatch, 2026, 1, day, 3, 0)
         logbook = (await logbook_with_lines(client, people, project_id, model, f"2026-01-0{day}", ["A1 digging"]))["id"]
-        await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=1)
+        await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")
     # On 01-06 A1 is planned 20% (day 2 of 10) x 2/3 = 13.33%; two work days: actual 20% x 2/3 = 13.33%.
     assert (await client.get(progress_url, headers=juan)).json()["status"] == "on_track"
     assert await contractor_notices(client, people) == []
@@ -229,7 +229,7 @@ async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(cl
 async def test_letters_still_appear_beside_progress_notices(client, people, project_id, model) -> None:  # noqa: F811
     await save_activities(client, people, project_id)
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]
-    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
+    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")
     sent = await client.post(
         f"/api/v1/projects/{project_id}/letters", headers=people["headers"]["ana"],
         json={"recipient_id": people["ids"]["pedro"], "category": "project_concern", "subject": "Slippage", "body": "Please submit a catch-up plan."},

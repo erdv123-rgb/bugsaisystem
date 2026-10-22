@@ -28,7 +28,7 @@ async def viewed(client, people, project_id, model, weather):  # noqa: F811
     revision = (await upload_revision(client, ana, project_id)).json()
     assert (await review(client, ana, project_id, revision["id"])).status_code == 200
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]
-    assert (await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)).status_code == 200
+    assert (await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
     return project_id, revision["id"], logbook
 
 

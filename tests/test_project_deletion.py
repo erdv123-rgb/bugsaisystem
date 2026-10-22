@@ -7,6 +7,7 @@ contractor, nobody pending. The project from test_daily_logbooks has juan and pe
 
 import logging
 import uuid
+from datetime import date
 
 import pytest
 from sqlalchemy import func, literal_column, select
@@ -17,6 +18,7 @@ from rag_backend.database.models import (
     DocumentMetadata,
     LogbookLineLink,
     LogbookLineLinkHistory,
+    LogbookLineMatch,
     ManagerAlert,
     PertCpmRevision,
     Project,
@@ -24,8 +26,10 @@ from rag_backend.database.models import (
     ProjectLetter,
     ProjectMember,
     ProjectProgressStatus,
+    ProjectSchedulePeriod,
 )
 from rag_backend.database.repositories import ProjectDeletionRepository
+from rag_backend.services.logbook_matching import LlmLineMatch, LlmLineMatches
 from rag_backend.services.roles import MANAGER, PROJECT_DELETER_ROLES
 
 from test_daily_logbooks import model, project_id, stored_files, storage  # noqa: F401
@@ -43,6 +47,8 @@ PROJECT_TABLES = {
     "logbooks": (DailyLogbook, lambda pid: DailyLogbook.project_id == pid),
     "links": (LogbookLineLink, lambda pid: LogbookLineLink.project_id == pid),
     "link history": (LogbookLineLinkHistory, lambda pid: LogbookLineLinkHistory.project_id == pid),
+    "line matches": (LogbookLineMatch, lambda pid: LogbookLineMatch.project_id == pid),
+    "schedule periods": (ProjectSchedulePeriod, lambda pid: ProjectSchedulePeriod.project_id == pid),
     "alerts": (ManagerAlert, lambda pid: ManagerAlert.project_id == pid),
     "letters": (ProjectLetter, lambda pid: ProjectLetter.project_id == pid),
     "progress status": (ProjectProgressStatus, lambda pid: ProjectProgressStatus.project_id == pid),
@@ -65,10 +71,15 @@ async def rows(session_factory, project: str) -> dict[str, int]:
     return counts
 
 
-async def full_project(client, people, project, model) -> None:  # noqa: F811
-    """Members, PERT-CPM baseline and activities, a revision, a verified logbook with links (and
-    their history, a progress status and notice), and a manager's letter (with its notification)."""
+async def full_project(client, people, project, model, session_factory) -> None:  # noqa: F811
+    """Members, PERT-CPM baseline, activities and bar chart periods, a revision, a verified logbook
+    with the AI's matches and links (and their history, a progress status and notice), and a
+    manager's letter (with its notification)."""
     await save_activities(client, people, project)  # uploads the baseline file, then the activities
+    async with session_factory() as session:  # as saved with a bar chart's period headers
+        session.add(ProjectSchedulePeriod(project_id=uuid.UUID(project), sort_order=0, label="January 2026", start_date=date(2026, 1, 1), end_date=date(2026, 1, 31)))
+        await session.commit()
+    model.matching.answer = LlmLineMatches(matches=[LlmLineMatch(line_id="L1", activity_code="A1", confidence=0.9, reason="Digging is A1.")])
     revision = await upload_revision(client, people["headers"]["ana"], project)
     assert revision.status_code == 201, revision.text
     # Confirmed as a plan change: the managers' alert and the contractor's plan change notice.
@@ -76,8 +87,8 @@ async def full_project(client, people, project, model) -> None:  # noqa: F811
     assert confirmed.status_code == 200, confirmed.text
     logbook = (await logbook_with_lines(client, people, project, model, "2026-01-10", ["A1 digging", "Housekeeping"]))["id"]
     juan = people["headers"]["juan"]
-    await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
-    await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=25)
+    await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")
+    await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")
     await link(client, juan, project, logbook, 1, link_type="not_activity")
     sent = await client.post(
         f"/api/v1/projects/{project}/letters", headers=people["headers"]["ana"],
@@ -89,7 +100,7 @@ async def full_project(client, people, project, model) -> None:  # noqa: F811
 @pytest.fixture
 async def two_projects(client, people, project_id, model, session_factory):  # noqa: F811
     """The project to delete (every kind of data) and another project with its own data."""
-    await full_project(client, people, project_id, model)
+    await full_project(client, people, project_id, model, session_factory)
     other = await create_project(client, people["headers"]["ana"], "PRJ-KEEP")
     await assign(client, people, other, "pedro")
     await save_activities(client, people, other)

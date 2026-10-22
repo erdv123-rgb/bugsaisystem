@@ -51,6 +51,7 @@ from rag_backend.services.logbook_extraction import (
     values_needing_review,
     without_suggestions,
 )
+from rag_backend.services.logbook_matching import LlmLineMatches, LogbookLineMatcher
 from rag_backend.services.project_context import MISSING_DATA
 from rag_backend.services.roles import LOGBOOK_UPLOADER_ROLES, SITE_ENGINEER
 
@@ -122,9 +123,14 @@ def storage(client, tmp_path):
 
 @pytest.fixture
 def model(client):
+    """The fake Gemini reading the scans. Its `matching` is the fake Gemini matching the verified
+    lines to the PERT-CPM (by default it matches nothing), so no test calls the real model."""
     fake = FakeModel(sample_answer())
     reader = LogbookReader(fake, model_name="fake-gemini")
     app.dependency_overrides[routes.get_logbook_reader] = lambda: reader
+    fake.matching = FakeModel(LlmLineMatches())
+    matcher = LogbookLineMatcher(fake.matching, model_name="fake-gemini")
+    app.dependency_overrides[routes.get_logbook_matcher] = lambda: matcher
     return fake
 
 

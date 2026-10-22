@@ -85,6 +85,12 @@ class LineMatch:
         return match_category(self.activity_code, self.confidence)
 
 
+def states_hint(hint: str, text: str) -> bool:
+    """The line's own text says it ("completed" needs a word such as completed, finished, done)."""
+    words = _HINT_WORDS.get(hint)
+    return words is not None and words.search(text) is not None
+
+
 def match_category(activity_code: str | None, confidence: float) -> str:
     """"proposed" (confident enough to pre-select), "needs_review" or "unmatched" (no activity)."""
     if not activity_code:
@@ -168,7 +174,7 @@ def validate_matches(
             reason = f'The model proposed "{written}", which is not an activity code of this schedule.'[:MAX_REASON]
             confidence = 0.0
         hint = clean_text(item.status_hint, 20).lower() or None
-        if hint is not None and (code is None or hint not in LINE_MATCH_HINTS or not _HINT_WORDS[hint].search(line.text)):
+        if hint is not None and (code is None or hint not in LINE_MATCH_HINTS or not states_hint(hint, line.text)):
             if code is not None:
                 notes.append(f"{line_id}: the status hint '{hint}' is not stated in the line; dropped.")
             hint = None
