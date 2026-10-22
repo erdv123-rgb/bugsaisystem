@@ -11,7 +11,7 @@ recommendations grounded only in the project's own data. Every rule is enforced 
 | Role | What they do |
 |------|--------------|
 | **Manager** | Opens every project. Creates projects with the PERT-CPM file, uploads and reviews PERT-CPM revisions, imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, sets the site location, is the **only role that manages project members**, deletes projects, sends letters to contractors, gets the Alerts. |
-| **Site engineer** | Works on the projects they are a member of: uploads, reviews and verifies Daily Logbooks, links logbook lines to activities with the day's accomplishment (actual progress), reviews PERT-CPM revisions, sees the members. |
+| **Site engineer** | Works on the projects they are a member of: uploads, reviews and verifies Daily Logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members. |
 | **Contractor** | **View only**, on the projects they are a member of: project information, PERT-CPM baseline and revisions, schedule, progress, weather and map, members; receives Notifications (letters, progress status changes, confirmed plan changes). No logbooks. |
 | **Admin** | **Accounts and security only**: approves accounts, assigns roles, activates, deactivates and deletes accounts, manages the users' personal documents, sees the system overview. Sees **no project data** and has no project pages. |
 | Pending | Signed in with Google, waiting for an administrator to assign a role. No access. |
@@ -34,10 +34,12 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
   dates come from its predecessors (CPM), its Start/Finish columns or its Excel bar chart.
   PDFs are shown with their pages side by side.
 - **Daily Logbook:** the site engineer uploads a scan; Gemini reads it into the official
-  form's fields; the site engineer reviews and verifies it. Verified activity lines are linked
-  to PERT-CPM activities with that day's accomplishment (confident matches are pre-selected).
-- **Progress:** planned % from the stored planned dates, actual % from the linked
-  accomplishment, weighted by amount (or duration); status changes notify the contractors.
+  form's fields; the site engineer reviews and verifies it. On verify, Gemini matches its
+  activity lines to PERT-CPM activities; the site engineer approves, changes or rejects each match.
+- **Progress:** planned % from the stored planned dates; actual % estimated from work days
+  (verified logbook dates with an approved match, less heavy rain in working hours), weighted
+  by amount (or duration), day by day; shown in the official PERT-CPM layout and an S-curve;
+  status changes notify the contractors.
 - **Personal document workspace:** a user's own documents (parsed with LlamaParse, embedded
   with Gemini, stored in Qdrant) and AI Q&A answered only from them. Project files are never
   part of it.
@@ -54,9 +56,9 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 | `/dashboard/admin` | admin | System overview, user and role management (incl. deleting accounts), personal documents, own workspace |
 | `/dashboard/pending` | pending | "Account pending approval" |
 | `/dashboard/projects/assign` | manager, site engineer | Projects and their members (managers create projects and manage members; site engineers view) |
-| `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, schedule, progress, weather and map, letters, AI recommendations |
+| `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, progress (S-curve and the PERT-CPM progress sheet), weather and map, letters, AI recommendations |
 | `/dashboard/projects/[id]/schedule` | manager | Schedule setup: import the schedule from the PERT-CPM Excel/CSV file |
-| `/dashboard/projects/[id]/logbooks[/id]` | manager, member site engineers | Daily Logbooks: upload, review, verify, link to the PERT-CPM |
+| `/dashboard/projects/[id]/logbooks[/id]` | manager, member site engineers | Daily Logbooks: upload, review, verify, approve the AI's matches to the PERT-CPM |
 | `/dashboard/forms[/…]` | signed in | The official forms (PERT-CPM, SWA, weekly and monthly reports, Daily Logbook) |
 
 - Pages are server components that load their data from the backend; `app/api/*` route
@@ -67,7 +69,7 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 
 ### Backend (`rag_backend/`)
 
-FastAPI app with Alembic migrations (`migrations/`, head `0014`) for PostgreSQL.
+FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 
 ## Folder structure
 
@@ -79,7 +81,7 @@ FastAPI app with Alembic migrations (`migrations/`, head `0014`) for PostgreSQL.
 ├── requirements.txt          Backend production dependencies (incl. openpyxl for the schedule import)
 ├── requirements-dev.txt      Test dependencies
 ├── pytest.ini
-├── migrations/               Alembic migrations 0001-0014
+├── migrations/               Alembic migrations 0001-0015
 ├── rag_backend/
 │   ├── main.py               App setup, startup security checks, error handlers, /health
 │   ├── manage_users.py       Command-line tool to manage accounts and roles
@@ -89,7 +91,8 @@ FastAPI app with Alembic migrations (`migrations/`, head `0014`) for PostgreSQL.
 │   ├── config/settings.py    Settings from environment variables / .env
 │   ├── database/
 │   │   ├── models.py         Users, projects, members, documents, activities, revisions, alerts,
-│   │   │                     letters, notifications, logbooks, line links, progress status
+│   │   │                     letters, notifications, logbooks, line matches and links,
+│   │   │                     schedule periods, progress status
 │   │   ├── postgres.py       Async engine and sessions
 │   │   └── repositories.py
 │   ├── middleware/           X-API-Key check; signed-in user and role checks
@@ -99,7 +102,9 @@ FastAPI app with Alembic migrations (`migrations/`, head `0014`) for PostgreSQL.
 │       ├── document_storage.py, file_validation.py    Original files and upload checks
 │       ├── schedule_import.py, schedule_build.py, pert_cpm.py   PERT-CPM import and CPM
 │       ├── logbook_extraction.py     Reading Daily Logbook scans (Gemini)
-│       ├── progress.py, local_time.py               Planned vs. actual progress, Manila dates
+│       ├── logbook_matching.py       Matching verified logbook lines to PERT-CPM activities (Gemini)
+│       ├── progress.py, local_time.py               Planned vs. actual progress (work days), Manila dates
+│       ├── progress_sheet.py         The progress in the official PERT-CPM layout
 │       ├── weather_service.py, weather_advisory.py, geocoding_service.py
 │       ├── project_context.py, recommendation_service.py   Grounded AI recommendations
 │       └── parser_service.py, embedding_service.py, ingestion_service.py, vector_store_service.py,
@@ -148,8 +153,8 @@ backend **refuses to start** unless both are real secrets of at least 16 charact
 |------|-----------|----------|--------------------|
 | `admin` | `/dashboard/admin` | **None: accounts and security only.** No project is created, opened or listed, no project data (files, schedules, logbooks, progress, weather, recommendations), no member management, and an admin cannot be a project member. Admin API: users, roles, activate/deactivate, the users' personal documents (metadata, delete), system overview. The Projects navigation is hidden. | Own: upload, list, delete, query |
 | `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
-| `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, links logbook lines to activities (records progress), reviews PERT-CPM revisions, sees the members (never changes them). | Own: upload, list, delete, query |
-| `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline, revisions and activities (read-only), progress (planned/actual %, slippage, S-curve, activity table), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
+| `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members (never changes them). | Own: upload, list, delete, query |
+| `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline and revisions, progress (planned/actual %, slippage, S-curve, the PERT-CPM progress sheet without the logbook lines), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
 | `pending` | `/dashboard/pending` | None | None |
 
 Each user can open only the dashboard of their own role. Document content stays
@@ -490,27 +495,43 @@ the LlamaParse transcription of logbooks read before migration `0009`; it is emp
   upload permissions per role, wrong file types, project isolation, unreadable fields, model
   failure and timeout, draft versus verified, duplicate dates, suggestions and the original
   value being kept) and `npm test` (`tests/frontend/daily-logbooks.test.mjs`).
-- **By hand** (uses the real Gemini API: one request per upload, and the free tier allows
+- **By hand** (uses the real Gemini API: one request per upload and one per verification (line
+  matching), and the free tier allows
   about 20 requests a day per model): sign in as a Site Engineer who is a member of a
   project, open the project's **Daily logbooks**, upload a scan with its date, then review,
   correct and verify it, and open it in the official form view.
 
 ## Actual progress (verified logbooks vs. the PERT-CPM)
 
-The project's Site Engineer links each construction activity line of a **verified** Daily
-Logbook to an activity code of the contractor's PERT-CPM (`project_activities`) and records
-that day's accomplishment. A confident match is **pre-selected** and marked "auto-matched":
-exactly one activity code written in the line, or a description match with at least 75% of the
-activity's words (and at least 2) in the line, glossary abbreviations written out, at least 0.2
-ahead of the next activity. Weaker matches are only suggested; no match stays "not linked".
-Nothing is saved by matching: the logbook form has no quantity, so a link is saved only when
-the Site Engineer enters that day's accomplishment and saves the line, or uses **Save all
-matched lines** (every line with an activity and an accomplishment, in one request: all or
-none, progress status updated once). A line can also be marked "not a PERT-CPM activity"
-(for example housekeeping); lines not linked yet stay listed as "not linked". The verified
-logbook itself is never changed. Links reference the activity **code**, because the
-manager's save replaces the activity rows; progress for a code that is later removed from
-the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
+The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Logbooks are the
+**actual** data. The official logbook has no quantity or percent field, so actual progress is
+**estimated from work days**; nobody types a quantity or a percent.
+
+1. **AI matching on verify.** When the Site Engineer verifies a logbook, Gemini
+   (`GEMINI_CHAT_MODEL`, LangChain structured output, text only;
+   `rag_backend/services/logbook_matching.py`) matches each construction activity line to the
+   project's activities (code, work group, description). For each line it returns the activity
+   code or none, a confidence (0–1, the model's own rating), a one-sentence reason, and a status
+   hint (started / ongoing / completed) only when the line's text says so. The answer is
+   checked: a code not in the schedule, an answer for an unknown line or a hint whose word is
+   not in the line is dropped. `MATCH_THRESHOLD = 0.75`: at or above it a match is **proposed**,
+   below it the line **needs review**; no code leaves it **unmatched**. A matching failure
+   (quota, timeout) never blocks the verification: the page offers **Match lines** / **Match
+   again** (`POST .../matches`), which also serves logbooks verified before matching existed
+   (they are not re-matched automatically). Matching again keeps the lines already decided on.
+2. **The Site Engineer decides.** On the logbook's **Match to PERT-CPM** panel each line is
+   approved, changed to another activity, rejected, or marked "not a PERT-CPM activity" (for
+   example housekeeping). **Approve all proposed** approves only the proposed lines still
+   waiting. A stated completion is approved on its own line (a checkbox shown only when the
+   line says so). Only an approved match (a link) counts; the matches record each decision and
+   the link history keeps every change. The verified logbook itself is never changed.
+3. **Links reference the activity code**, because a schedule save replaces the activity rows;
+   work days on a code later removed from the PERT-CPM are kept and listed, but not counted.
+   Links saved before this change (with a typed quantity or percent) still count as work days;
+   their quantity or percent is kept as history and no longer counted.
+
+Gemini quota: verifying a logbook uses **one** more request (reading the scan uses one at
+upload); **Match lines** uses one. The free tier allows about 20 requests a day per model.
 
 ### Formulas (`rag_backend/services/progress.py`, computed on the backend only)
 
@@ -521,17 +542,22 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
   over the stored planned dates (day 1 of a 4-day CPM activity = 25%; dates imported from the
   file's Start/Finish columns or bar chart may span more or fewer days than its No. of Days). A
   milestone (D = 0) is 0% before its date and 100% from it.
-- **Accomplishment entered:** a quantity in the activity's unit when the activity has a
-  quantity above 0 (counted as `quantity / activity quantity × 100`, as on the SWA), otherwise
-  a percent of the activity. A value that would take the activity above 100% is refused with
-  what can still be recorded.
-- **Actual % of an activity:** the sum of its accomplishment up to the date (never above 100).
-  Actual start = first date with accomplishment above 0; actual finish = the date it reached 100%.
+- **Work day:** a verified logbook date on which the activity has an approved match. Several
+  lines for the same activity on one date count once.
+- **Weather factor:** the share of the working hours 7:00–17:00 on that logbook's weather
+  clock (10 hour slots, `am-7` … `pm-4`) **not** marked heavy rain; no weather data (or a clock
+  that could not be read) counts as 1.0. Other conditions do not reduce the day.
+- **Day credit:** `weather factor / D × 100` percentage points of the activity (D = No. of Days).
+- **Actual % of an activity:** the sum of its day credits up to the date, never above 100. An
+  approved "completed" hint makes it 100% from that date. A milestone (D = 0) earns no credit:
+  it reaches 100% only with an approved completion. Actual start = the first work day; actual
+  finish = the day it reached 100%.
 - **Weight:** `amount / total amount` when every activity that is **not a milestone** has an
   amount above 0, otherwise `duration / total duration`. Milestones (0 days) weigh 0 either
   way: they carry no work, and an amount on a milestone is left out of the total. The method
   used is shown.
-- **Project planned % and actual %:** `Σ weight × activity %`.
+- **Project planned % and actual %:** `Σ weight × activity %`, known for **every day** from the
+  project start; the actual line stops at the latest verified logbook.
 - **Slippage:** `actual % − planned %` (negative = behind), as in the monthly report.
   Status (percentage points, constants in `progress.py`):
 
@@ -543,36 +569,72 @@ the PERT-CPM is kept and listed as "no longer in the PERT-CPM", but not counted.
   | behind | ≤ −5 | `SLIPPAGE_BEHIND` |
   | critical | ≤ −15 | `SLIPPAGE_CRITICAL` |
 - **Delay days:** `max(0, finish − planned_finish)`, where finish is the actual finish, or a
-  forecast: from the current rate (`actual % / days from actual start to the last
-  accomplishment`), never before today; an activity not started after its planned start is
-  assumed to start today. **Late critical activity:** on the critical path and either delayed
-  (delay days > 0) or with an activity slippage ≤ −5 (`SLIPPAGE_BEHIND`); a critical
-  activity only slightly behind (for example −4.9) is not flagged.
-- **S-curve:** cumulative planned % and actual % per day, from the schedule's first day to
-  the later of its last day and today; the actual line stops at the latest verified logbook.
+  forecast: from the current rate (`actual % / days from actual start to the last work day`),
+  never before today; an activity not started after its planned start is assumed to start
+  today. **Late critical activity:** on the critical path and either delayed (delay days > 0)
+  or with an activity slippage ≤ −5 (`SLIPPAGE_BEHIND`); a critical activity only slightly
+  behind (for example −4.9) is not flagged.
+- **S-curve:** cumulative planned % and actual % per day, from the project start to the later
+  of the schedule's last day and today; the actual line stops at the latest verified logbook
+  and each verified logbook is marked with a dot.
+
+### The PERT-CPM progress sheet (`rag_backend/services/progress_sheet.py`)
+
+The project page shows the progress in the layout of the official PERT-CPM sheet (it replaces
+the former "PERT-CPM activities" section and the activity table):
+
+- **Header:** Name of Project, Location, Duration (calendar days from the project dates).
+- **Item table** from the baseline: Item No., Work Description, Unit, Quantity, Discounted Unit
+  Cost, Discounted Contract Amount, wt%, No. of Days; work groups as heading rows.
+- **Periods:** the bar chart's period headers saved with the schedule (as written in the file),
+  else calendar months from the project start (a first month under 15 days joins the next, as
+  on the official sample).
+- **Bar area:** the planned bar (red on the critical path) with each work day drawn over it,
+  and per period the activity's planned and actual share of the project.
+- **PLANNED / ACTUAL rows** per period: percent, cumulative percent, accomplishment and
+  cumulative accomplishment (amounts of the total cost, only when weighted by amount), and the
+  total cost. Actual values come from the work days only and stop at the latest verified
+  logbook: later periods are **blank**, not 0.
+- **Manpower and equipment:** per period, the average count per verified logbook day in the
+  period (a role missing on a logbook counts 0 that day), rounded to a whole number; blank
+  without a verified logbook in the period. Equipment marked not applicable is not counted.
+- **Per activity:** its work days (dates), weather reductions and approved lines, labelled
+  "estimated from verified daily logbooks". Contractors see the numbers and dates but not the
+  logbook lines (they see no logbooks).
+- It scrolls sideways (item columns stay in view), sets its own paper colors (readable in light
+  and dark schemes) and prints.
 
 ### Endpoints (under `/api/v1`)
 
 | Method and path | Who | Purpose |
 |-----------------|-----|---------|
-| `GET /projects/{id}/logbooks/{logbook_id}/links` | manager, member site engineer | The verified logbook's activity lines with their links, the PERT-CPM activities (with what is recorded so far) and the glossary |
-| `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "quantity" \| "percent" }`: link a line or correct its link (409 for a logbook still under review) |
-| `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines saved together ("Save all matched lines"). Every line is checked first (totals include the batch's own lines); all are saved in one commit or none, and the progress status is updated once |
-| `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Remove a link; the line becomes "not linked" |
-| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, the activity table and the S-curve points (default date: today in Manila) |
+| `GET /projects/{id}/logbooks/{logbook_id}/links` | manager, member site engineer | The verified logbook's activity lines with the AI's matches and the approved links, the threshold, whether the lines were matched, and the PERT-CPM activities |
+| `POST /projects/{id}/logbooks/{logbook_id}/matches` | member Site Engineer | Run the AI matching again (one Gemini call; 503 when unavailable). Lines already decided keep theirs |
+| `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "completed" }`: approve or change a line (a quantity or percent is refused with 422; `completed` only when the line says so; 409 for a logbook still under review) |
+| `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines together ("Approve all proposed"): all are checked first and saved in one commit or none, and the progress status is updated once |
+| `POST /projects/{id}/logbooks/{logbook_id}/matches/reject` | member Site Engineer | `{ "category", "line_index" }`: reject the line's match (a link it had is removed) |
+| `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Undo an approval; the line's match waits for a decision again |
+| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, per-activity progress (with work days) and the S-curve points (default date: today in Manila) |
+| `GET /projects/{id}/progress/sheet` | anyone who can open the project | The PERT-CPM progress sheet (logbook lines only for managers and site engineers) |
 
-Users who cannot open the project get the same 404 as the other project routes. The editor
-role is `PROGRESS_EDITOR_ROLES` in `roles.py`.
+The verify response (`POST .../verify`) also says whether the lines were matched
+(`line_matching`: matched, unavailable or not needed). Users who cannot open the project get
+the same 404 as the other project routes. The editor role is `PROGRESS_EDITOR_ROLES` in
+`roles.py`.
 
-### Database (migration `0010`)
+### Database (migrations `0010`, `0015`)
 
-- `logbook_line_links`: one row per linked line (`UNIQUE(logbook_id, category, line_index)`),
+- `logbook_line_links`: one row per decided line (`UNIQUE(logbook_id, category, line_index)`),
   with the project, the verified logbook, the line's text, `link_type`, `activity_code`,
-  `log_date`, `quantity` + `unit` **or** `percent`, `entered_by/at`, `updated_by/at`. Check
-  constraints: `quantity >= 0`, `percent` 0–100, and an activity link has a code and exactly
-  one of quantity or percent.
-- `logbook_line_link_history`: every creation, correction and removal, with the values before
-  and after, who and when (kept when a link is removed).
+  `log_date`, `completed` (an approved completion), `entered_by/at`, `updated_by/at`. Links
+  saved before `0015` may also hold `quantity` + `unit` or `percent` (kept, not counted).
+- `logbook_line_link_history`: every creation, change and removal, with the values before and
+  after, who and when (kept when a link is removed).
+- `logbook_line_matches` (`0015`): the AI's match of each line (code or none, confidence,
+  reason, status hint, model) and the Site Engineer's decision (pending, approved, changed,
+  rejected, not_activity) with who and when.
+- `project_schedule_periods` (`0015`): the bar chart's period headers (label, start, end),
+  saved and replaced with the activities. Schedules saved before have none until imported again.
 
 ### Dates
 
@@ -589,13 +651,13 @@ contractor member of that project gets a notification in **Notifications** on th
 dashboard (the same list as the managers' letters), for example *"As of 2026-10-20 the project
 is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
-- The status is evaluated (as of today in Manila) after a link is saved, corrected or removed,
-  after a manager saves the PERT-CPM activities, when today's progress is read (the
+- The status is evaluated (as of today in Manila) after a line is approved, changed, rejected
+  or undone, after a manager saves the PERT-CPM schedule, when today's progress is read (the
   project page, `GET /projects/{id}/progress` without a past or future `as_of`), and when a
   dashboard lists the project (`GET /projects/me`, `GET /projects`). So a project that slips
   only because days pass is noticed the next time anyone looks at it; there is no timer or
-  background job. It is not evaluated before any accomplishment has been recorded, since
-  without site data the status would only reflect missing links.
+  background job. It is not evaluated before any work day has been approved, since without
+  site data the status would only reflect missing approvals.
 - Only a **change** notifies: the same status again sends nothing, and returning to on track
   sends nothing (but a later change away from on track notifies again). A project without a
   stored status counts as on track.
@@ -605,27 +667,30 @@ is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
 ### AI recommendations
 
-Once accomplishment has been recorded, the recommendations receive progress facts: `G0`
-(planned %, actual %, slippage, status, weighting, verified logbooks, late critical activities)
-and `G1…G20` (the activities behind schedule, late critical ones first). "Actual
+Once a work day has been approved, the recommendations receive progress facts: `G0` (planned
+%, actual %, slippage, status, weighting, work days, verified logbooks, late critical
+activities) and `G1…G20` (the activities behind schedule, late critical ones first). "Actual
 accomplishment" is then no longer listed as missing data. The citation check is unchanged:
 every number in a recommendation must appear in a cited fact.
 
 ### Testing progress
 
-- **Automated:** `python -m pytest tests/test_progress.py` (the formulas) and
-  `python -m pytest tests/test_progress_api.py` (linking, permissions, logbooks under review
-  refused, corrections and removals with history, totals, orphaned codes, AI facts),
-  `python -m pytest tests/test_progress_notifications.py` (status changes, recipients, the
-  link and PERT-CPM triggers, letters beside notices),
-  `python -m pytest tests/test_logbook_links_batch.py` (Save all: all or none, batch totals,
-  one notice), and `npm test` (`tests/frontend/progress.test.mjs`: suggestions, input checks,
-  S-curve points, labels; `tests/frontend/auto-match.test.mjs`: auto-match thresholds,
-  pre-selection, which lines Save all sends).
-- **By hand:** as the manager, upload the PERT-CPM and enter its activities; as the Site
-  Engineer, verify a daily logbook, then use **Link to PERT-CPM** on it for each activity line.
-  The project page's **Progress** card then shows planned vs. actual, the S-curve and the
-  activity table.
+- **Automated:** `python -m pytest tests/test_progress.py` (work days, same-day lines, the
+  weather factor, completions, the cap, milestones, the day-by-day project %),
+  `tests/test_logbook_matching.py` (the AI matching with a fake model: confident, low
+  confidence, no match, completion hint, invented codes and hints dropped),
+  `tests/test_progress_api.py` (matching on verify and on demand, approve / change / reject /
+  undo with history, no quantity accepted, old links still counted, permissions, AI facts),
+  `tests/test_logbook_links_batch.py` (Approve all: all or none, one notice),
+  `tests/test_progress_sheet.py` (planned and actual rows, blank future periods, totals,
+  manpower and equipment, the endpoint) and `tests/test_progress_notifications.py`; `npm test`
+  (`tests/frontend/line-matches.test.mjs`: decisions, no quantity inputs;
+  `tests/frontend/progress-sheet.test.mjs`: the sheet and the S-curve's logbook dots;
+  `tests/frontend/progress.test.mjs`).
+- **By hand** (uses the real Gemini API): as the manager, upload the PERT-CPM and import its
+  schedule; as the Site Engineer, verify a daily logbook, then approve its matches on **Match
+  to PERT-CPM**. The project page's **Progress** card shows planned vs. actual and the S-curve,
+  and **PERT-CPM progress** shows the sheet.
 
 ### Confirmed plan changes
 
@@ -642,9 +707,9 @@ alerts of earlier contractor uploads are still shown). Migration `0012` adds
 
 A manager can delete a project with **all** its data: **Delete project** on the project page
 and in the selected project's panel of the project list (Projects). The confirmation dialog
-lists what will be removed (members, PERT-CPM and logbook files, revisions, activities, daily
-logbooks, logbook links and their history, the stored progress status, alerts, letters and
-contractor notifications) and enables **Delete** only when the exact project code is typed.
+lists what will be removed (members, PERT-CPM and logbook files, revisions, activities and
+schedule periods, daily logbooks, the AI's line matches, logbook links and their history, the
+stored progress status, alerts, letters and contractor notifications) and enables **Delete** only when the exact project code is typed.
 Afterwards the manager is sent to the project list with "Project <code> was deleted." User
 accounts are never deleted.
 
@@ -654,9 +719,9 @@ accounts are never deleted.
 | `DELETE /projects/{id}` | manager | Delete the project and all its data; other roles 403, unknown project 404 |
 
 - **One transaction.** Several foreign keys are `ON DELETE RESTRICT`, so the children are
-  deleted explicitly, children before their parents (logbook link history, logbook links, daily
-  logbooks, notifications, alerts, letters, PERT-CPM revisions, activities, progress status,
-  members, document rows, the project). Any failure rolls everything back and nothing is
+  deleted explicitly, children before their parents (logbook link history, logbook links, line
+  matches, daily logbooks, notifications, alerts, letters, PERT-CPM revisions, activities,
+  schedule periods, progress status, members, document rows, the project). Any failure rolls everything back and nothing is
   removed. `PROJECT_DELETER_ROLES = (MANAGER,)` in `roles.py`.
 - **Files after the commit.** The stored files (`DocumentStorage`) and the documents' Qdrant
   vectors, if any, are removed only after the database commit; a file that cannot be removed
@@ -664,7 +729,7 @@ accounts are never deleted.
 - **Logged.** Who deleted which project, when and the counts are written to the backend log
   (`logger.info`); a proper audit log follows in a later stage.
 - **Tests:** `python -m pytest tests/test_project_deletion.py` (a project with members,
-  activities, baseline, revision, a verified logbook with links, letters and notices is fully
+  activities and periods, baseline, revision, a verified logbook with matches and links, letters and notices is fully
   removed with its files; another project is untouched; site engineers, contractors, admins
   and pending users get 403; unknown is 404; a failure in the middle rolls back; the deletion
   order is checked against every foreign key) and `npm test`
