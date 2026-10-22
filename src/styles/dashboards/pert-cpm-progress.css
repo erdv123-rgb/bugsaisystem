@@ -1,0 +1,85 @@
+/* PERT-CPM progress sheet (project page): the official PERT-CPM layout as an HTML table on white
+   "paper", readable in light and dark schemes (it sets its own text and background colors).
+   Planned bars blue (critical path red, as on the official form), work days from verified
+   logbooks orange; PLANNED rows are marked blue and ACTUAL rows red, as on the form. The item and
+   description columns stay in view while the periods scroll sideways. */
+
+.ps {
+  --ps-paper: #ffffff;
+  --ps-ink: #16231f;
+  --ps-muted: #5d6b65;
+  --ps-grid: #cfd6cc;
+  --ps-head: #eef2ea;
+  --ps-planned: #2a78d6;
+  --ps-critical: #d03b3b;
+  --ps-actual: #eb6834;
+  --ps-group: #f6f4e8;
+  --ps-backdrop: #e9ece5;
+}
+
+.ps-head { display: grid; gap: 2px; margin: 4px 0 8px; }
+.ps-head p { font-size: .85rem; margin: 0; }
+.ps-legend { display: flex; flex-wrap: wrap; font-size: .78rem; gap: 6px 18px; list-style: none; margin: 8px 0; padding: 0; }
+.ps-legend li { align-items: center; display: inline-flex; gap: 6px; }
+.ps-key { border-radius: 2px; display: inline-block; height: 8px; width: 18px; }
+.ps-key-planned { background: var(--ps-planned); }
+.ps-key-critical { background: var(--ps-critical); }
+.ps-key-actual { background: var(--ps-actual); width: 6px; }
+
+.ps-scroll { background: var(--ps-backdrop); border: 1px solid var(--ps-grid); border-radius: 8px; max-height: 80vh; overflow: auto; }
+.ps-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ps-table { background: var(--ps-paper); border-collapse: separate; border-spacing: 0; color: var(--ps-ink); font-size: .74rem; table-layout: fixed; }
+.ps-table th, .ps-table td { background: var(--ps-paper); border-bottom: 1px solid var(--ps-grid); border-right: 1px solid var(--ps-grid); padding: 3px 5px; vertical-align: top; }
+.ps-table thead th { background: var(--ps-head); font-weight: 600; position: sticky; text-align: center; top: 0; z-index: 2; }
+.ps-table thead tr:nth-child(2) th { top: 22px; }
+.ps-col-item { width: 64px; }
+.ps-col-desc { width: 240px; }
+.ps-col-unit { width: 52px; }
+.ps-col-num { width: 70px; }
+.ps-col-money { width: 104px; }
+.ps-col-days { width: 56px; }
+.ps-days-head { color: var(--ps-muted); }
+.ps-period { font-size: .7rem; font-weight: 600; }
+.ps-sticky { left: 0; position: sticky; z-index: 1; }
+.ps-desc { left: 64px; text-align: left; }
+.ps-table thead .ps-sticky { z-index: 3; }
+.ps-num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.ps-label { font-weight: 600; text-align: left; }
+.ps-muted, .ps-label small { color: var(--ps-muted); font-weight: 400; }
+.ps-group th, .ps-group td { background: var(--ps-group); }
+.ps-late .ps-desc, .ps-late .ps-item { background: #fbe9e7; }
+.ps-flag { color: #7a1f1f; font-weight: 600; }
+
+/* The description opens to the activity's work days. */
+.ps-desc details summary { cursor: pointer; font-weight: 500; }
+.ps-days { font-weight: 400; margin-top: 4px; }
+.ps-days p { margin: 2px 0; }
+.ps-days ul { margin: 2px 0 0; padding-left: 16px; }
+.ps-days li { margin: 2px 0; }
+
+/* Bar cells: the planned bar and the work days, placed by the backend's day offsets. */
+.ps-cell { height: 26px; padding: 0 !important; position: relative; }
+.ps-bar { background: var(--ps-planned); border-radius: 2px; height: 10px; position: absolute; top: 3px; }
+.ps-bar-critical { background: var(--ps-critical); }
+.ps-tick { background: var(--ps-actual); border-radius: 1px; height: 14px; min-width: 2px; position: absolute; top: 1px; }
+.ps-cell-text { bottom: 1px; display: flex; font-size: .64rem; gap: 6px; justify-content: center; left: 0; line-height: 1; position: absolute; right: 0; white-space: nowrap; }
+.ps-actual-text { color: #9a3c12; font-weight: 600; }
+
+/* PLANNED (blue) and ACTUAL (red) accomplishment rows, as on the official form. */
+.ps-summary th, .ps-summary td { border-top-width: 0; }
+.ps-total th, .ps-total td { border-top: 2px solid var(--ps-ink); font-weight: 700; }
+.ps-planned .ps-label { border-left: 6px solid var(--ps-planned); }
+.ps-actual .ps-label { border-left: 6px solid var(--ps-critical); }
+.ps-block-head th, .ps-block-head td { background: var(--ps-head); }
+.ps-muted-row th, .ps-muted-row td { color: var(--ps-muted); }
+
+@media (prefers-color-scheme: dark) {
+  .ps { --ps-backdrop: #2f3331; }
+}
+
+@media print {
+  .ps-scroll { background: none; border: 0; max-height: none; overflow: visible; }
+  .ps-table thead th, .ps-sticky { position: static; }
+  .ps-table { font-size: 7pt; }
+  .ps-bar, .ps-tick, .ps-key { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

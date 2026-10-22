@@ -2733,7 +2733,7 @@ async def get_progress_sheet(
     empty = ProgressSheetResponse(
         available=False, project_name=project.name, location=project.location, duration_days=(project.end_date - project.start_date).days + 1,
         project_start=project.start_date, project_end=project.end_date, first_day=None, total_days=0, weighting=None,
-        latest_verified_date=None, verified_logbooks=0, total_cost=None, periods_from_file=False, shows_logbook_lines=False,
+        latest_verified_date=None, verified_logbooks=0, total_cost=None, periods_from_file=False, schedule_source=None, shows_logbook_lines=False,
         periods=[], rows=[], planned_percent=[], planned_cumulative=[], planned_amount=None, planned_amount_cumulative=None,
         actual_percent=[], actual_cumulative=[], actual_amount=None, actual_amount_cumulative=None, manpower=[], equipment=[], logbook_days=[],
     )
@@ -2768,4 +2768,7 @@ async def get_progress_sheet(
         manpower_order=MANPOWER_ROLES,
         equipment_order=EQUIPMENT_TYPES,
     )
-    return ProgressSheetResponse(available=True, periods_from_file=bool(stored), shows_logbook_lines=current_user.role in LOGBOOK_VIEWER_ROLES, **asdict(sheet))
+    return ProgressSheetResponse(
+        available=True, periods_from_file=bool(stored), schedule_source=activities[0].source,
+        shows_logbook_lines=current_user.role in LOGBOOK_VIEWER_ROLES, **asdict(sheet),
+    )

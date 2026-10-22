@@ -65,8 +65,6 @@ export const SCHEDULE_SOURCE_LABELS: Record<ScheduleSource, string> = {
   import_bars: "Imported from the PERT-CPM file; planned dates from its bar chart.",
 };
 
-export const CRITICAL_PATH_NOT_AVAILABLE = "Not available (the file has no dependencies)";
-
 export function activitiesUrl(projectId: string): string {
   return `/api/projects/${encodeURIComponent(projectId)}/activities`;
 }

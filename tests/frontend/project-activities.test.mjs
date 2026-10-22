@@ -6,7 +6,6 @@ import { computeCpm } from "../../src/lib/forms/schedule.ts";
 import {
   activitiesUrl,
   canEditActivities,
-  CRITICAL_PATH_NOT_AVAILABLE,
   floatLabel,
   parseProjectActivities,
   SCHEDULE_SOURCE_LABELS,
@@ -55,21 +54,19 @@ describe("activities on the project page", () => {
     assert.match(SCHEDULE_SOURCE_LABELS.import_cpm, /CPM from its predecessors and No\. of Days/);
     assert.match(SCHEDULE_SOURCE_LABELS.import_dates, /Start and Finish columns/);
     assert.match(SCHEDULE_SOURCE_LABELS.import_bars, /bar chart/);
-    const card = source("src/components/ProjectActivities.tsx");
-    assert.match(card, /\{data\.source \? SCHEDULE_SOURCE_LABELS\[data\.source\] : ""\}/);
-    assert.match(card, /summary\.critical_path === null \? CRITICAL_PATH_NOT_AVAILABLE/);
-    assert.equal(CRITICAL_PATH_NOT_AVAILABLE, "Not available (the file has no dependencies)");
-    assert.match(card, /<td>\{floatLabel\(activity\)\}<\/td>/);
+    const sheet = source("src/components/PertCpmProgress.tsx");
+    assert.match(sheet, /SCHEDULE_SOURCE_LABELS\[sheet\.schedule_source as ScheduleSource\]/);
+    assert.match(source("src/components/ScheduleImport.tsx"), /<td>\{floatLabel\(activity\)\}<\/td>/); // float in the import preview
   });
 
   it("offers Schedule setup to managers only, with the original file uploaded first", () => {
     assert.equal(canEditActivities("manager"), true);
     for (const role of ["admin", "site_engineer", "contractor", "pending"]) assert.equal(canEditActivities(role), false, role);
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /<ProjectActivities projectId=\{project\.id\} data=\{activities\} canEdit=\{canEditActivities\(user\.role\)\} \/>/);
-    const card = source("src/components/ProjectActivities.tsx");
-    assert.match(card, /\{canEdit && data\.has_pert_cpm_file && \(/);
-    assert.match(card, /\{activities\.length \? "Re-import schedule" : "Set up schedule"\}/);
+    assert.match(page, /<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\} canSetUp=\{canEditActivities\(user\.role\) && project\.pert_cpm !== null\} \/>/);
+    const sheet = source("src/components/PertCpmProgress.tsx");
+    assert.match(sheet, /const setup = canSetUp && \(/);
+    assert.match(sheet, /"error" in sheet \|\| !sheet\.available \? "Set up schedule" : "Re-import schedule"/);
     const setup = source("src/app/dashboard/projects/[projectId]/schedule/page.tsx");
     assert.match(setup, /if \(user\.role === "pending"\) redirect\("\/dashboard\/pending"\)/);
     assert.match(setup, /if \(!canEditActivities\(user\.role\)\) redirect\(`\/dashboard\/projects\/\$\{project\.id\}`\)/);
@@ -83,9 +80,11 @@ describe("activities on the project page", () => {
 });
 
 describe("no manual editing anywhere", () => {
-  it("has removed the activity editor", () => {
+  it("has removed the activity editor and the separate read-only activities section", () => {
     assert.equal(exists("src/components/ActivityEditor.tsx"), false);
-    for (const path of ["src/app/dashboard/projects/[projectId]/schedule/page.tsx", "src/app/dashboard/projects/[projectId]/page.tsx", "src/components/ProjectActivities.tsx"]) {
+    assert.equal(exists("src/components/ProjectActivities.tsx"), false); // the PERT-CPM progress sheet replaces it
+    assert.doesNotMatch(source("src/app/dashboard/projects/[projectId]/page.tsx"), /ProjectActivities|loadProjectActivities/);
+    for (const path of ["src/app/dashboard/projects/[projectId]/schedule/page.tsx", "src/app/dashboard/projects/[projectId]/page.tsx", "src/components/PertCpmProgress.tsx"]) {
       assert.doesNotMatch(source(path), /ActivityEditor|Add activity|<textarea/, path);
     }
   });
@@ -95,8 +94,8 @@ describe("no manual editing anywhere", () => {
     // The only input is the file picker; there is no add, edit or delete of rows.
     assert.deepEqual(setup.match(/<input [^>]*type="[a-z]+"/g), ['<input type="file"']);
     assert.doesNotMatch(setup, /<select|<textarea|contentEditable|Add activity|Remove|setRows|emptyRow/);
-    const card = source("src/components/ProjectActivities.tsx");
-    assert.doesNotMatch(source("src/app/dashboard/projects/[projectId]/page.tsx") + card, /<input|<select|<textarea|method: "PUT"/);
+    const sheet = source("src/components/PertCpmProgress.tsx");
+    assert.doesNotMatch(source("src/app/dashboard/projects/[projectId]/page.tsx") + sheet, /<input|<select|<textarea|method: "PUT"/);
   });
 
   it("forwards the save to the backend, which accepts only the previewed file", () => {

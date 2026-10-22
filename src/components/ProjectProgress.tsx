@@ -9,9 +9,10 @@ type Props = { progress: Progress | { error: string } };
 // Status shapes, so the status never rests on its color alone.
 const STATUS_ICONS: Record<ProgressStatus, string> = { far_ahead: "⇈", ahead: "↑", on_track: "●", behind: "▲", critical: "■" };
 
-// Planned vs. actual progress of the project as of today, from the contractor's PERT-CPM and the
-// accomplishment recorded on VERIFIED Daily Logbooks. Every number comes from the backend
-// (services/progress.py); nothing is estimated here.
+// Planned vs. actual progress of the project as of today: planned from the baseline PERT-CPM,
+// actual estimated from the work days of VERIFIED Daily Logbooks. Every number comes from the
+// backend (services/progress.py); nothing is calculated here. The activities are shown in the
+// PERT-CPM layout by PertCpmProgress.
 export default function ProjectProgress({ progress }: Props) {
   if ("error" in progress) {
     return (
@@ -26,12 +27,13 @@ export default function ProjectProgress({ progress }: Props) {
       <section className="pd-card" aria-label="Progress">
         <h2>Progress</h2>
         <p className="pd-card-empty">
-          Progress is not available yet. It needs the PERT-CPM activities (entered by the manager), and accomplishment recorded by the site engineer on the activity lines of verified daily logbooks.
+          Progress is not available yet. It needs the PERT-CPM schedule (imported by the manager), and verified daily logbooks whose activity lines the site engineer approved as PERT-CPM activities.
         </p>
       </section>
     );
   }
-  const recorded = progress.activities.some((activity) => activity.actual_start !== null) || progress.actual_percent !== 0;
+  const recorded = progress.activities.some((activity) => activity.work_days > 0);
+  const late = progress.activities.filter((activity) => activity.late_critical);
   return (
     <section className="pd-card pg" aria-label="Progress">
       <div className="pd-card-head">
@@ -47,51 +49,26 @@ export default function ProjectProgress({ progress }: Props) {
       </dl>
       <p className="pd-card-note">
         {progress.weighting ? `${WEIGHTING_LABELS[progress.weighting]}. ` : ""}
-        {statusRule(progress.thresholds)} Actual progress counts only accomplishment recorded on verified daily logbooks
+        {statusRule(progress.thresholds)} Actual progress is estimated only from verified daily logbooks
         ({progress.verified_logbooks} verified{progress.last_verified_date ? `, latest ${formatProjectDate(progress.last_verified_date)}` : ""}).
       </p>
-      {!recorded && <p className="pd-card-empty">No accomplishment has been recorded yet: link the activity lines of verified daily logbooks to the PERT-CPM.</p>}
+      {late.length > 0 && (
+        <p className="pd-card-note" role="status">
+          <strong className="pg-late">▲ Late critical:</strong> {late.map((row) => `${row.code} ${row.description}`).join("; ")}.
+        </p>
+      )}
+      {!recorded && <p className="pd-card-empty">No work day has been approved yet: approve the AI&apos;s matches of the activity lines on verified daily logbooks.</p>}
       {progress.orphaned.length > 0 && (
         <p className="pd-card-note" role="status">
-          Progress recorded for {progress.orphaned.map((item) => item.code).join(", ")} is kept but not counted: {progress.orphaned.length === 1 ? "that activity is" : "those activities are"} no longer in the PERT-CPM.
+          Work days on {progress.orphaned.map((item) => item.code).join(", ")} are kept but not counted: {progress.orphaned.length === 1 ? "that activity is" : "those activities are"} no longer in the PERT-CPM.
         </p>
       )}
 
       <ProgressCurve points={progress.curve} asOf={progress.as_of} />
-
-      <div className="pg-table-wrap">
-        <table className="pg-table">
-          <caption>Activities: planned and actual progress</caption>
-          <thead>
-            <tr>
-              <th scope="col">Code</th>
-              <th scope="col">Activity</th>
-              <th scope="col" className="pg-num">Weight</th>
-              <th scope="col" className="pg-num">Planned</th>
-              <th scope="col" className="pg-num">Actual</th>
-              <th scope="col">Actual start</th>
-              <th scope="col">Actual finish</th>
-              <th scope="col" className="pg-num">Delay (days)</th>
-              <th scope="col">Critical path</th>
-            </tr>
-          </thead>
-          <tbody>
-            {progress.activities.map((row) => (
-              <tr key={row.code} className={row.late_critical ? "pg-row-late" : undefined}>
-                <th scope="row">{row.code}</th>
-                <td>{row.description}</td>
-                <td className="pg-num">{formatPercent(row.weight_percent)}</td>
-                <td className="pg-num">{formatPercent(row.planned_percent)}</td>
-                <td className="pg-num">{formatPercent(row.actual_percent)}</td>
-                <td>{row.actual_start ? formatProjectDate(row.actual_start) : "—"}</td>
-                <td>{row.actual_finish ? formatProjectDate(row.actual_finish) : row.forecast_finish ? `Forecast ${formatProjectDate(row.forecast_finish)}` : "—"}</td>
-                <td className="pg-num">{row.delay_days}</td>
-                <td>{row.late_critical ? <strong className="pg-late">▲ Late critical</strong> : row.is_critical ? "Critical" : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+      <p className="pd-card-note">
+        S-curve: the planned line is the cumulative plan of the baseline PERT-CPM. The actual line is estimated day by day from verified daily logbooks
+        (approved activity lines, less heavy rain in working hours); it stops at the latest verified logbook, and each dot is a verified logbook.
+      </p>
     </section>
   );
 }

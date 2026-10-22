@@ -292,6 +292,8 @@ export type CurveGeometry = {
   lastActual: number;
   /** Index of the as-of date in the curve (-1 if outside). */
   asOf: number;
+  /** The actual line's points on verified logbook dates (x, y), marked with a dot. */
+  logbooks: [number, number][];
 };
 
 /** Polylines for the S-curve in a plot area of width x height (0% at the bottom, 100% at the top). */
@@ -302,13 +304,15 @@ export function curveGeometry(points: CurvePoint[], width: number, height: numbe
   const planned = points.map((point, index) => `${xs[index]},${y(point.planned)}`).join(" ");
   let lastActual = -1;
   const actual: string[] = [];
+  const logbooks: [number, number][] = [];
   points.forEach((point, index) => {
     if (point.actual !== null) {
       actual.push(`${xs[index]},${y(point.actual)}`);
       lastActual = index;
+      if (point.logbook) logbooks.push([xs[index], y(point.actual)]);
     }
   });
-  return { planned, actual: actual.join(" "), xs, lastActual, asOf: asOfDay ? points.findIndex((point) => point.day === asOfDay) : -1 };
+  return { planned, actual: actual.join(" "), xs, lastActual, asOf: asOfDay ? points.findIndex((point) => point.day === asOfDay) : -1, logbooks };
 }
 
 /** The curve index nearest to an x position (for the crosshair). */

@@ -962,6 +962,8 @@ class ProgressSheetResponse(BaseModel):
     verified_logbooks: int
     total_cost: float | None
     periods_from_file: bool  # the bar chart's own period headers (else calendar months)
+    # Where the planned dates came from (ProjectActivity.source: import_cpm, import_dates, import_bars).
+    schedule_source: str | None
     shows_logbook_lines: bool
     periods: list[SheetPeriodResponse]
     rows: list[SheetRowResponse]

@@ -119,7 +119,7 @@ describe("the projects' local date", () => {
   it("is used for every date shown from a backend timestamp", () => {
     for (const path of [
       "src/components/ContractorNotifications.tsx", "src/components/ManagerAlerts.tsx", "src/components/PertCpmRevisions.tsx",
-      "src/components/PertCpmViewer.tsx", "src/components/ProjectActivities.tsx", "src/components/ProjectLetters.tsx", "src/components/ProjectLogbooks.tsx",
+      "src/components/PertCpmViewer.tsx", "src/components/ProjectLetters.tsx", "src/components/ProjectLogbooks.tsx",
     ]) {
       const code = source(path);
       assert.match(code, /formatProjectDate\(manilaDate\(/, path);
@@ -168,8 +168,12 @@ describe("pages, routes and roles", () => {
     assert.match(curve, /className="pg-end-label"/);
     assert.match(curve, /onPointerMove=\{onPointer\}/);
     assert.match(curve, /event\.key !== "ArrowLeft" && event\.key !== "ArrowRight"/);
+    assert.match(curve, /A verified logbook/); // a dot on each verified logbook date
     const card = source("src/components/ProjectProgress.tsx");
     assert.match(card, /STATUS_ICONS\[progress\.status\]/); // the status is never color alone
-    assert.match(card, /<caption>Activities: planned and actual progress<\/caption>/);
+    // The activity table is replaced by the PERT-CPM progress sheet; the card explains both lines.
+    assert.doesNotMatch(card, /<table|<caption>Activities: planned and actual progress/);
+    assert.match(card, /the planned line is the cumulative plan of the baseline PERT-CPM\. The actual line is estimated day by day from verified daily logbooks/);
+    assert.match(card, /it stops at the latest verified logbook/);
   });
 });

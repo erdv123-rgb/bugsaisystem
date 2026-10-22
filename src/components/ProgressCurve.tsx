@@ -46,6 +46,7 @@ export default function ProgressCurve({ points, asOf }: Props) {
       <figcaption>
         <span className="pg-legend"><i className="pg-key pg-key-planned" aria-hidden="true" /> Planned (cumulative)</span>
         <span className="pg-legend"><i className="pg-key pg-key-actual" aria-hidden="true" /> Actual (verified logbooks)</span>
+        <span className="pg-legend"><i className="pg-key-dot" aria-hidden="true" /> A verified logbook</span>
       </figcaption>
       <div className="pg-curve-box">
         <svg
@@ -68,6 +69,7 @@ export default function ProgressCurve({ points, asOf }: Props) {
             {geometry.asOf >= 0 && <line className="pg-today" x1={geometry.xs[geometry.asOf]} x2={geometry.xs[geometry.asOf]} y1={0} y2={PLOT_H} />}
             <polyline className="pg-line-planned" points={geometry.planned} />
             {geometry.actual && <polyline className="pg-line-actual" points={geometry.actual} />}
+            {geometry.logbooks.map(([cx, cy]) => <circle key={`${cx}-${cy}`} className="pg-logbook" cx={cx} cy={cy} r={2.5} />)}
             {active !== null && <line className="pg-crosshair" x1={geometry.xs[active]} x2={geometry.xs[active]} y1={0} y2={PLOT_H} />}
             {point && <circle className="pg-dot pg-dot-planned" cx={geometry.xs[active!]} cy={PLOT_H - (point.planned / 100) * PLOT_H} r={4} />}
             {point && point.actual !== null && <circle className="pg-dot pg-dot-actual" cx={geometry.xs[active!]} cy={PLOT_H - (point.actual / 100) * PLOT_H} r={4} />}
@@ -85,7 +87,7 @@ export default function ProgressCurve({ points, asOf }: Props) {
           <div className="pg-tooltip" role="status" style={{ left: `${((PAD.left + geometry.xs[active!]) / WIDTH) * 100}%` }}>
             <strong>{formatProjectDate(point.day)}</strong>
             <span><i className="pg-key pg-key-planned" aria-hidden="true" /> <b>{formatPercent(point.planned)}</b> planned</span>
-            <span><i className="pg-key pg-key-actual" aria-hidden="true" /> <b>{point.actual === null ? "no verified logbook yet" : formatPercent(point.actual)}</b>{point.actual === null ? "" : " actual"}</span>
+            <span><i className="pg-key pg-key-actual" aria-hidden="true" /> <b>{point.actual === null ? "after the latest verified logbook" : formatPercent(point.actual)}</b>{point.actual === null ? "" : point.logbook ? " actual (verified logbook)" : " actual"}</span>
           </div>
         )}
       </div>

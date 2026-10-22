@@ -8,6 +8,8 @@ import { parseProjectActivities } from "./project-activities";
 import type { ProjectActivities } from "./project-activities";
 import type { ProjectDetail } from "./project-detail";
 import { parseLogbookLinks, parseProjectProgress } from "./progress";
+import { parseProgressSheet } from "./progress-sheet";
+import type { ProgressSheet } from "./progress-sheet";
 import type { LogbookLinks, ProjectProgress } from "./progress";
 import type { ProjectSummary } from "./types";
 import { parseProjectWeather, WEATHER_UNAVAILABLE } from "./weather";
@@ -54,6 +56,19 @@ export async function loadProjectDetail(projectId: string): Promise<ProjectDetai
   if (response.status === 404 || response.status === 403 || response.status === 422) return "not-found";
   if (!response.ok) return { error: "The project could not be loaded. Please try again." };
   return (await response.json()) as ProjectDetail;
+}
+
+/** The progress in the official PERT-CPM layout (GET /api/v1/projects/{id}/progress/sheet). */
+export async function loadProgressSheet(projectId: string): Promise<ProgressSheet | { error: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/progress/sheet`);
+  if (response.status === 401) redirect("/");
+  const failed = { error: "The PERT-CPM progress could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    return parseProgressSheet(await response.json()) ?? failed;
+  } catch {
+    return failed;
+  }
 }
 
 /** The project's PERT-CPM activities, imported by a manager (GET /api/v1/projects/{id}/activities). */

@@ -3,9 +3,9 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import DashboardShell from "@/components/DashboardShell";
 import PertCpmBaselineUpload from "@/components/PertCpmBaselineUpload";
+import PertCpmProgress from "@/components/PertCpmProgress";
 import PertCpmRevisions from "@/components/PertCpmRevisions";
 import PertCpmViewer from "@/components/PertCpmViewer";
-import ProjectActivities from "@/components/ProjectActivities";
 import ProjectLetters from "@/components/ProjectLetters";
 import ProjectLocation from "@/components/ProjectLocation";
 import ProjectRecommendations from "@/components/ProjectRecommendations";
@@ -26,7 +26,7 @@ import { canDeleteProjects } from "@/lib/project-deletion";
 import { projectCoordinates } from "@/lib/project-detail";
 import { canEditProjectLocation } from "@/lib/project-location";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
-import { loadProjectActivities, loadProjectDetail, loadProjectLogbooks, loadProjectProgress, loadProjectWeather } from "@/lib/projects";
+import { loadProgressSheet, loadProjectDetail, loadProjectLogbooks, loadProjectProgress, loadProjectWeather } from "@/lib/projects";
 import { canRequestRecommendations } from "@/lib/recommendations";
 import "@/styles/dashboards/project-detail.css";
 
@@ -36,8 +36,9 @@ export const metadata: Metadata = { title: "Project" };
 // Project monitoring page: the PERT-CPM baseline as uploaded, with the 7-day forecast and the
 // map of the PROJECT's stored location beside it (never the user's device location).
 // Progress comes from the backend (verified logbooks vs. the PERT-CPM) and is shown as not
-// available until that data exists; site logs likewise. Managers upload the PERT-CPM and enter
-// its activities; contractors only view (and see no daily logbooks).
+// available until that data exists; site logs likewise. The PERT-CPM progress sheet shows the
+// baseline's activities in the official layout with the logbook-based actual progress. Managers
+// upload the PERT-CPM and import its schedule; contractors only view (and see no daily logbooks).
 // Access is decided by the backend.
 export default async function ProjectPage({ params }: { params: Promise<{ projectId: string }> }) {
   const user = await getSignedInUser();
@@ -52,7 +53,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   if ("error" in project) throw new Error(project.error);
 
   const coordinates = projectCoordinates(project);
-  const [weather, activities] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProjectActivities(project.id)]);
+  const [weather, sheet] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProgressSheet(project.id)]);
   const managing = canSendLetters(user.role);
   const showLogbooks = canViewLogbooks(user.role);
   const today = manilaToday(); // the projects' local date, as the backend uses
@@ -98,8 +99,6 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
           </aside>
         </div>
 
-        <ProjectActivities projectId={project.id} data={activities} canEdit={canEditActivities(user.role)} />
-
         <PertCpmRevisions
           projectId={project.id}
           revisions={revisionList}
@@ -127,6 +126,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
 
         {/* Planned vs. actual from the backend (verified logbooks vs. the PERT-CPM); nothing is computed here. */}
         <ProjectProgress progress={progress} />
+        <PertCpmProgress projectId={project.id} sheet={sheet} canSetUp={canEditActivities(user.role) && project.pert_cpm !== null} />
 
         {logbooks && (
           <section className="pd-card" aria-label="Site logs">

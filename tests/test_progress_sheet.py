@@ -167,6 +167,7 @@ async def test_the_sheet_endpoint_shows_planned_and_logbook_based_actual(client,
 
     body = (await client.get(sheet_url(project_id), headers=juan)).json()
     assert body["available"] is True and body["periods_from_file"] is False and body["shows_logbook_lines"] is True
+    assert body["schedule_source"] == "import_cpm"
     assert (body["project_start"], body["duration_days"], body["latest_verified_date"]) == ("2026-01-05", 350, "2026-01-10")
     first, second = body["periods"][:2]
     assert (first["label"], first["has_actual"], second["label"], second["has_actual"]) == ("January 5 - 31, 2026", True, "February 1 - 28, 2026", False)
