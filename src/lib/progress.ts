@@ -60,11 +60,14 @@ export type ActivityProgress = {
   forecast_finish: string | null;
   delay_days: number;
   late_critical: boolean;
-  over_recorded: boolean;
-  unusable_entries: number;
+  /** Verified logbook dates with an approved match (estimated progress). */
+  work_days: number;
+  /** An approved completion: the activity counts as 100% from this date. */
+  completed_on: string | null;
 };
 
-export type CurvePoint = { day: string; planned: number; actual: number | null };
+/** actual: null after the latest verified logbook. logbook: a verified logbook of this date exists. */
+export type CurvePoint = { day: string; planned: number; actual: number | null; logbook: boolean };
 
 export type ProjectProgress = {
   available: boolean;
@@ -79,7 +82,7 @@ export type ProjectProgress = {
   last_verified_date: string | null;
   activities: ActivityProgress[];
   curve: CurvePoint[];
-  orphaned: { code: string; entries: number; last_date: string }[];
+  orphaned: { code: string; work_days: number; last_date: string }[];
 };
 
 /** Only site engineers are offered linking; the backend also requires project membership. */
@@ -125,7 +128,8 @@ export function parseLogbookLinks(raw: unknown): LogbookLinks | null {
 
 const STATUSES: ProgressStatus[] = ["far_ahead", "ahead", "on_track", "behind", "critical"];
 const isPoint = (value: unknown): value is CurvePoint =>
-  isObject(value) && typeof value.day === "string" && typeof value.planned === "number" && (value.actual === null || typeof value.actual === "number");
+  isObject(value) && typeof value.day === "string" && typeof value.planned === "number" && (value.actual === null || typeof value.actual === "number") &&
+  typeof value.logbook === "boolean";
 const isActivityProgress = (value: unknown): value is ActivityProgress =>
   isObject(value) && typeof value.code === "string" && typeof value.planned_percent === "number" && typeof value.actual_percent === "number";
 

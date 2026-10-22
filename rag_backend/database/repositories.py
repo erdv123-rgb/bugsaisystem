@@ -682,15 +682,20 @@ class DailyLogbookRepository:
             raise
         return True
 
-    async def verified_summary(self, project_id: uuid.UUID) -> tuple[int, date | None]:
-        """How many logbooks of the project are verified, and the latest verified log date."""
+    async def verified_weather(self, project_id: uuid.UUID) -> dict[date, dict[str, str] | None]:
+        """Each verified logbook's date and its verified weather clock (slot -> condition); None
+        when the clock could not be read (no weather data)."""
         result = await self.session.execute(
-            select(func.count(), func.max(DailyLogbook.log_date)).where(
+            select(DailyLogbook.log_date, DailyLogbook.reviewed_data, DailyLogbook.extracted_data).where(
                 DailyLogbook.project_id == project_id, DailyLogbook.status == "verified"
             )
         )
-        count, latest = result.one()
-        return int(count or 0), latest
+        weather: dict[date, dict[str, str] | None] = {}
+        for log_date, reviewed, extracted in result.all():
+            data = (reviewed if reviewed is not None else extracted) or {}
+            clock = data.get("weather")
+            weather[log_date] = dict(clock) if isinstance(clock, dict) and not data.get("weatherUnread") else None
+        return weather
 
 
 @dataclass(frozen=True)

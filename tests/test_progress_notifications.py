@@ -118,14 +118,14 @@ async def test_saving_a_link_notifies_the_project_contractor_once(client, people
     juan = people["headers"]["juan"]
 
     assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)).status_code == 200
-    # Planned 100% (all past). Actual: A1 40% x 2/3 = 26.67%.
+    # Planned 100% (all past). Actual: one work day of A1's 10 = 10% x 2/3 = 6.67%.
     today = local_time.today().isoformat()
     (notice,) = await contractor_notices(client, people)
     assert notice["letter"] is None and notice["read"] is False
     assert notice["progress"]["status"] == "critical" and notice["progress"]["project_id"] == project_id
-    assert notice["progress"]["message"] == f"As of {today} the project is critically behind schedule: planned 100%, actual 26.67%, slippage -73.33%."
+    assert notice["progress"]["message"] == f"As of {today} the project is critically behind schedule: planned 100%, actual 6.67%, slippage -93.33%."
 
-    # Correcting the value keeps the status: nothing new.
+    # Saving the line again keeps the status: nothing new.
     assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=30)).status_code == 200
     assert len(await contractor_notices(client, people)) == 1
 
@@ -138,19 +138,21 @@ async def test_saving_a_link_notifies_the_project_contractor_once(client, people
     assert read.status_code == 200 and read.json()["read"] is True and read.json()["progress"]["status"] == "critical"
 
 
-async def test_back_on_track_sends_nothing_and_a_pert_cpm_change_notifies(client, people, project_id, model) -> None:  # noqa: F811
+async def test_back_on_track_sends_nothing_and_a_pert_cpm_change_notifies(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+    at_utc(monkeypatch, 2026, 1, 6, 3, 0)  # 2026-01-06 in Manila: A1 planned 20% (day 2 of 10) x 2/3 = 13.33%
     await save_activities(client, people, project_id)
-    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging", "B2 pouring"]))["id"]
     juan = people["headers"]["juan"]
-    await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=20)  # critical: 1 notice
-    await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=50)  # 66.67%: still critical
-    await link(client, juan, project_id, logbook, 1, link_type="activity", activity_code="B2", percent=100)  # 100%: on track
-    assert [item["progress"]["status"] for item in await contractor_notices(client, people)] == ["critical"]
+    first = (await logbook_with_lines(client, people, project_id, model, "2026-01-05", ["A1 digging"]))["id"]
+    await link(client, juan, project_id, first, 0, link_type="activity", activity_code="A1", quantity=1)  # 6.67%: behind, 1 notice
+    second = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
+    await link(client, juan, project_id, second, 0, link_type="activity", activity_code="A1", quantity=1)  # 13.33%: on track
+    assert [item["progress"]["status"] for item in await contractor_notices(client, people)] == ["behind"]
 
-    # The contractor adds C3 (10 days after B2, all in the past): planned 100%, actual 60% -> critical again.
-    await save_activities(client, people, project_id, [*ACTIVITIES, {"code": "C3", "description": "Column forms", "duration_days": 10, "predecessors": ["B2"]}])
+    # The plan gains Z0 (2 days from the start, already due): by duration (A1 10, B2 5, Z0 2) planned
+    # (20% x 10 + 100% x 2) / 17 = 23.53%, actual 20% x 10 / 17 = 11.76% -> behind again.
+    await save_activities(client, people, project_id, [*ACTIVITIES, {"code": "Z0", "description": "Mobilization", "duration_days": 2}])
     statuses = [item["progress"]["status"] for item in await contractor_notices(client, people)]
-    assert statuses == ["critical", "critical"]  # newest first; the second one comes from the PERT-CPM change
+    assert statuses == ["behind", "behind"]  # newest first; the second one comes from the PERT-CPM change
 
 
 # --- The Manila date, never the UTC date ---------------------------------------------------------------
@@ -189,19 +191,21 @@ async def test_the_notice_shows_the_manila_date_at_23_30_utc(client, people, pro
 async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
     juan = people["headers"]["juan"]
     progress_url = f"/api/v1/projects/{project_id}/progress"
-    at_utc(monkeypatch, 2026, 1, 6, 3, 0)  # 2026-01-06 in Manila
     await save_activities(client, people, project_id)
-    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
-    await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=7)
-    # A1 planned 20% (day 2 of 10) x 2/3 = 13.33%; actual 14% x 2/3 = 9.33%: slippage -4, on track.
+    # Each day's logbook is linked that day: the work keeps pace with the plan (on track each time).
+    for day in (5, 6):
+        at_utc(monkeypatch, 2026, 1, day, 3, 0)
+        logbook = (await logbook_with_lines(client, people, project_id, model, f"2026-01-0{day}", ["A1 digging"]))["id"]
+        await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1", quantity=1)
+    # On 01-06 A1 is planned 20% (day 2 of 10) x 2/3 = 13.33%; two work days: actual 20% x 2/3 = 13.33%.
     assert (await client.get(progress_url, headers=juan)).json()["status"] == "on_track"
     assert await contractor_notices(client, people) == []
 
-    # No new links; a day later the plan is ahead of the work: planned 20% vs. actual 9.33% -> behind.
+    # No new logbooks; a day later the plan is ahead of the work: planned 20% vs. actual 13.33% -> behind.
     at_utc(monkeypatch, 2026, 1, 7, 3, 0)
     assert (await client.get(progress_url, headers=juan)).json()["status"] == "behind"
     (notice,) = await contractor_notices(client, people)
-    assert notice["progress"]["message"] == "As of 2026-01-07 the project is behind schedule: planned 20%, actual 9.33%, slippage -10.67%."
+    assert notice["progress"]["message"] == "As of 2026-01-07 the project is behind schedule: planned 20%, actual 13.33%, slippage -6.67%."
     # Reading again (the project page, the progress card) creates nothing new.
     await client.get(progress_url, headers=juan)
     await client.get(progress_url, headers=people["headers"]["ana"])
@@ -211,8 +215,8 @@ async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(cl
     await client.get(f"{progress_url}?as_of=2026-01-14", headers=juan)
     assert len(await contractor_notices(client, people)) == 1
 
-    # One more day: a dashboard listing the project re-checks it (planned 26.67% vs. 9.33% -> critical).
-    at_utc(monkeypatch, 2026, 1, 8, 3, 0)
+    # Two more days: a dashboard listing the project re-checks it (planned 33.33% vs. 13.33% -> critical).
+    at_utc(monkeypatch, 2026, 1, 9, 3, 0)
     assert (await client.get("/api/v1/projects/me", headers=juan)).status_code == 200
     assert [item["progress"]["status"] for item in await contractor_notices(client, people)] == ["critical", "behind"]
     # Every dashboard that lists it (manager, contractor, site engineer) only re-checks: no repeat.

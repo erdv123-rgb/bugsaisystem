@@ -79,11 +79,7 @@ export default function ProjectProgress({ progress }: Props) {
             {progress.activities.map((row) => (
               <tr key={row.code} className={row.late_critical ? "pg-row-late" : undefined}>
                 <th scope="row">{row.code}</th>
-                <td>
-                  {row.description}
-                  {row.over_recorded && <small className="pg-warn"> More than 100% recorded after the activity&apos;s quantity changed; shown as 100%.</small>}
-                  {row.unusable_entries > 0 && <small className="pg-warn"> {row.unusable_entries} quantity {row.unusable_entries === 1 ? "entry is" : "entries are"} not counted: the activity has no quantity any more.</small>}
-                </td>
+                <td>{row.description}</td>
                 <td className="pg-num">{formatPercent(row.weight_percent)}</td>
                 <td className="pg-num">{formatPercent(row.planned_percent)}</td>
                 <td className="pg-num">{formatPercent(row.actual_percent)}</td>

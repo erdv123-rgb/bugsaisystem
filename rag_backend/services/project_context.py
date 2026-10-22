@@ -85,9 +85,9 @@ ACTUAL_COSTS_MISSING = MissingData(
 # Replaces "daily_logbook" once verified logbook lines have been linked to PERT-CPM activities.
 LOGBOOK_PARTLY_USED = MissingData(
     "daily_logbook",
-    "Daily Log Book entries (manpower, equipment, weather, concerns)",
-    "Only the accomplishment recorded on verified Daily Log Book activity lines (linked to PERT-CPM activities) "
-    "is used; the logbooks' manpower, equipment, weather and concerns are not used by the recommendations yet.",
+    "Daily Log Book entries (manpower, equipment, concerns)",
+    "Only the work days of verified Daily Log Book activity lines approved as PERT-CPM activities (with heavy rain "
+    "in working hours) are used; the logbooks' manpower, equipment and concerns are not used by the recommendations yet.",
     "Adding the rest of the project's verified Daily Log Book entries to the recommendation facts.",
 )
 
@@ -300,7 +300,7 @@ def _progress_activity_fact(index: int, row: ActivityProgress) -> Fact:
     if row.delay_days > 0:
         text += f"; {row.delay_days} days late"
     if row.actual_start is None:
-        text += "; no accomplishment recorded yet"
+        text += "; no work day recorded yet"
     text += "."
     if row.late_critical:
         text += " Late critical-path activity: its delay moves the project finish."
@@ -314,8 +314,9 @@ def _progress_facts(progress: ProjectProgress, verified_logbooks: int, last_veri
         f"As of {progress.as_of.isoformat()}: planned accomplishment {_percent(progress.planned_percent)}, actual "
         f"{_percent(progress.actual_percent)}, slippage {progress.slippage:g} percentage points "
         f"({STATUS_PHRASES[progress.status]}). Activities are weighted by "
-        f"{'planned amount' if progress.weighting == 'amount' else 'duration'}. Actual progress comes from "
-        f"{progress.entries_counted} accomplishment entries on {verified_logbooks} verified Daily Log Books; {through}."
+        f"{'planned amount' if progress.weighting == 'amount' else 'duration'}. Actual progress is estimated from "
+        f"{progress.work_days_counted} work days (verified logbook dates with an approved activity line, reduced for "
+        f"heavy rain in working hours) on {verified_logbooks} verified Daily Log Books; {through}."
     )
     late = progress.late_critical
     if late:
@@ -348,7 +349,7 @@ def build_project_context(
     least one accomplishment has been recorded on a verified Daily Log Book.
     """
     context = ProjectContext(project_id=str(project.id), weather_status=weather_status)
-    has_progress = progress is not None and progress.entries_counted > 0
+    has_progress = progress is not None and progress.work_days_counted > 0
     context.facts.append(_project_fact(project))
     context.facts.append(_schedule_fact(project, today))
     context.facts.append(_baseline_fact(baseline, activities[0].source if activities else None))

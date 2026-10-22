@@ -175,7 +175,8 @@ describe("reading the backend's answers", () => {
     const progress = parseProjectProgress({
       available: true, as_of: "2026-01-10", weighting: "duration", planned_percent: 40, actual_percent: 26.67, slippage: -13.33, status: "behind",
       thresholds: { behind: -5, critical: -15 }, verified_logbooks: 1, last_verified_date: "2026-01-10",
-      activities: [{ code: "A1", planned_percent: 60, actual_percent: 40 }, { code: 3 }], curve: [{ day: "2026-01-05", planned: 6.67, actual: 0 }, { day: 1 }], orphaned: [],
+      activities: [{ code: "A1", planned_percent: 60, actual_percent: 40 }, { code: 3 }],
+      curve: [{ day: "2026-01-05", planned: 6.67, actual: 0, logbook: false }, { day: "2026-01-06", planned: 7, actual: 1 }, { day: 1 }], orphaned: [],
     });
     assert.equal(progress.status, "behind");
     assert.equal(progress.activities.length, 1);

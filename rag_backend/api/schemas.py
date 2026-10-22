@@ -828,19 +828,21 @@ class ActivityProgressResponse(BaseModel):
     forecast_finish: date | None
     delay_days: int
     late_critical: bool
-    over_recorded: bool
-    unusable_entries: int
+    # Verified logbook dates with an approved match (estimated progress), and an approved completion.
+    work_days: int
+    completed_on: date | None
 
 
 class CurvePointResponse(BaseModel):
     day: date
     planned: float
-    actual: float | None
+    actual: float | None  # None after the latest verified logbook
+    logbook: bool  # a verified logbook of this date exists
 
 
 class OrphanedProgressResponse(BaseModel):
     code: str
-    entries: int
+    work_days: int
     last_date: date
 
 

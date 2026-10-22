@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from rag_backend.database.models import DailyLogbook, LogbookLineLinkHistory
 from rag_backend.services.logbook_extraction import LlmActivity
-from rag_backend.services.progress import PlannedActivity, ProgressEntry, project_progress
+from rag_backend.services.progress import ApprovedMatch, PlannedActivity, project_progress
 from rag_backend.services.project_context import build_project_context
 from rag_backend.services.recommendation_service import LlmRecommendation, check_recommendation
 
@@ -105,16 +105,18 @@ async def test_site_engineer_links_lines_and_the_progress_follows(client, people
 
     progress = (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()
     assert progress["available"] is True and progress["weighting"] == "duration"
-    # A1 (weight 10/15): planned 60% (day 6 of 10), actual 40% (20 of 50 cu.m.). B2 (5/15): not due.
-    assert progress["planned_percent"] == 40 and progress["actual_percent"] == 26.67
-    assert progress["slippage"] == -13.33 and progress["status"] == "behind"
+    # A1 (weight 10/15): planned 60% (day 6 of 10); actual 10%: one work day of 10, no heavy rain
+    # (the typed quantity is no longer counted). B2 (5/15): not due.
+    assert progress["planned_percent"] == 40 and progress["actual_percent"] == 6.67
+    assert progress["slippage"] == -33.33 and progress["status"] == "critical"
     assert progress["thresholds"] == {"far_ahead": 15.0, "ahead": 5.0, "behind": -5.0, "critical": -15.0}
     assert progress["verified_logbooks"] == 1 and progress["last_verified_date"] == "2026-01-10"
     row = next(item for item in progress["activities"] if item["code"] == "A1")
-    assert (row["actual_percent"], row["actual_start"], row["actual_finish"], row["weight_percent"]) == (40, "2026-01-10", None, 66.67)
+    assert (row["actual_percent"], row["actual_start"], row["actual_finish"], row["weight_percent"]) == (10, "2026-01-10", None, 66.67)
+    assert (row["work_days"], row["completed_on"]) == (1, None)
     assert row["is_critical"] is True and row["late_critical"] is True  # behind its planned 60%
-    assert progress["curve"][0] == {"day": "2026-01-05", "planned": 6.67, "actual": 0}
-    assert next(p for p in progress["curve"] if p["day"] == "2026-01-10")["actual"] == 26.67
+    assert progress["curve"][0] == {"day": "2026-01-05", "planned": 6.67, "actual": 0, "logbook": False}
+    assert next(p for p in progress["curve"] if p["day"] == "2026-01-10") == {"day": "2026-01-10", "planned": 40, "actual": 6.67, "logbook": True}
 
     # The verified logbook itself is never changed.
     async with session_factory() as session:
@@ -129,7 +131,8 @@ async def test_correcting_or_removing_a_record_updates_the_totals_and_keeps_the_
     corrected = await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=30)
     assert corrected.status_code == 200
     assert next(item for item in corrected.json()["activities"] if item["code"] == "A1")["recorded_percent"] == 60
-    assert (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["actual_percent"] == 40  # 60% x 2/3
+    # Still one work day of A1 (10%) x 2/3: the typed quantity is kept but not counted.
+    assert (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["actual_percent"] == 6.67
 
     link_id = corrected.json()["lines"][0]["link"]["id"]
     removed = await client.delete(links_url(project, logbook, link_id), headers=juan)
@@ -235,7 +238,7 @@ async def test_progress_for_a_code_removed_from_the_pert_cpm_is_kept_but_not_cou
     await link(client, juan, project, logbook, 0, link_type="activity", activity_code="B2", percent=10)
     await save_activities(client, people, project, [ACTIVITIES[0]])  # the contractor drops B2: still allowed
     body = (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()
-    assert body["orphaned"] == [{"code": "B2", "entries": 1, "last_date": "2026-01-10"}]
+    assert body["orphaned"] == [{"code": "B2", "work_days": 1, "last_date": "2026-01-10"}]
     assert body["actual_percent"] == 0
     listed = (await client.get(links_url(project, logbook), headers=juan)).json()
     assert listed["lines"][0]["link"]["activity_missing"] is True
@@ -259,8 +262,8 @@ async def test_progress_follows_dates_imported_from_the_bar_chart(client, people
     body = (await client.get(progress_url(project_id, "2026-01-16"), headers=juan)).json()
     # Weighted by amount (total 1,000,800). On 01-16, 1.1 (bar 01-01..01-31) is planned 16/31 and 1.2
     # (bar 01-01..02-28) 16/59: (50,000 x 51.61% + 100,000 x 27.12%) / 1,000,800 = 5.29%.
-    # Actual: 1.1 done (1 of 1 lot): 50,000 / 1,000,800 = 5%.
-    assert (body["weighting"], body["planned_percent"], body["actual_percent"]) == ("amount", 5.29, 5.0)
+    # Actual: one work day of 1.1's 7 No. of Days (14.29%): 50,000 x 14.29% / 1,000,800 = 0.71%.
+    assert (body["weighting"], body["planned_percent"], body["actual_percent"]) == ("amount", 5.29, 0.71)
     row = next(item for item in body["activities"] if item["code"] == "1.1")
     assert (row["planned_start"], row["planned_finish"], row["is_critical"]) == ("2026-01-01", "2026-01-31", False)
     assert body["status"] is not None  # the status (and its contractor notice) works on imported dates
@@ -269,35 +272,38 @@ async def test_progress_follows_dates_imported_from_the_bar_chart(client, people
 # --- AI recommendation facts --------------------------------------------------------------------------
 
 
-def _progress(entries):
+def _progress(matches):
     activities = [
         PlannedActivity("A1", "Excavation", 10, date(2026, 1, 5), date(2026, 1, 14), True, 50, "cu.m."),
         PlannedActivity("B2", "Footing concrete", 5, date(2026, 1, 15), date(2026, 1, 19), True),
     ]
-    return project_progress(activities, entries, date(2026, 1, 16), actual_through=date(2026, 1, 12))
+    return project_progress(activities, matches, date(2026, 1, 16), actual_through=date(2026, 1, 12))
 
 
-def test_progress_facts_are_added_once_accomplishment_exists() -> None:
-    progress = _progress([ProgressEntry("A1", date(2026, 1, 12), quantity=25)])
+def test_progress_facts_are_added_once_work_days_exist() -> None:
+    # Five work days on A1 (01-08..01-12): 50% of its 10 days.
+    progress = _progress([ApprovedMatch("A1", date(2026, 1, day)) for day in range(8, 13)])
     context = build_project_context(make_project(), None, None, weather_status="ok", today=date(2026, 1, 16),
                                     progress=progress, verified_logbooks=3, last_verified=date(2026, 1, 12))
     g0 = next(fact for fact in context.facts if fact.id == "G0")
     assert g0.source == "progress"
-    # Planned: A1 100% x 2/3 + B2 40% (day 2 of 5) x 1/3 = 80. Actual: A1 50% (25 of 50) x 2/3 = 33.33.
+    # Planned: A1 100% x 2/3 + B2 40% (day 2 of 5) x 1/3 = 80. Actual: A1 50% (5 of 10 days) x 2/3 = 33.33.
     assert g0.text.startswith("As of 2026-01-16: planned accomplishment 80%, actual 33.33%, slippage -46.67 percentage points (critically behind schedule).")
+    assert "estimated from 5 work days" in g0.text
     assert "3 verified Daily Log Books; the latest verified logbook is of 2026-01-12" in g0.text
     assert "Late critical-path activities: A1, B2." in g0.text
     # Late critical activities first, worst slippage first.
     g1, g2 = (next(fact for fact in context.facts if fact.id == fact_id) for fact_id in ("G1", "G2"))
+    # 50% in 5 days = 10% a day: the other 50% takes 5 more days after 01-12 -> 01-17.
     assert g1.text == (
         "Activity A1 (Excavation) on the critical path: planned 100%, actual 50% (slippage -50 percentage points); "
-        "planned finish 2026-01-14; forecast finish 2026-01-16; 2 days late. Late critical-path activity: its delay moves the project finish."
+        "planned finish 2026-01-14; forecast finish 2026-01-17; 3 days late. Late critical-path activity: its delay moves the project finish."
     )
     assert g2.text.startswith("Activity B2 (Footing concrete) on the critical path: planned 40%, actual 0%")
-    assert "no accomplishment recorded yet" in g2.text
+    assert "no work day recorded yet" in g2.text
     keys = [item.key for item in context.missing]
     assert "accomplishment" not in keys
-    assert "only the accomplishment recorded" in next(item for item in context.missing if item.key == "daily_logbook").reason.lower()
+    assert "only the work days" in next(item for item in context.missing if item.key == "daily_logbook").reason.lower()
     assert context.has_actionable_data()
 
     # The citation check accepts the progress numbers and refuses invented ones.

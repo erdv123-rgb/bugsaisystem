@@ -207,6 +207,7 @@ from rag_backend.services.progress import (
     SLIPPAGE_BEHIND,
     SLIPPAGE_CRITICAL,
     SLIPPAGE_FAR_AHEAD,
+    ApprovedMatch,
     PlannedActivity,
     ProgressEntry,
     ProgressError,
@@ -2514,8 +2515,8 @@ async def remove_logbook_line_link(
 
 async def record_progress_status(project_id: uuid.UUID, progress: ProjectProgress | None, db_session: AsyncSession) -> None:
     """Store the status of progress computed as of TODAY (Manila). Nothing is evaluated before any
-    accomplishment is recorded (a status without site data would only reflect missing links)."""
-    if progress is None or progress.entries_counted == 0:
+    work day is approved (a status without site data would only reflect missing matches)."""
+    if progress is None or progress.work_days_counted == 0:
         return
     try:
         await ProgressStatusRepository(db_session).record(
@@ -2547,13 +2548,23 @@ async def refresh_progress_statuses(project_ids: list[uuid.UUID], db_session: As
         await update_progress_status(project_id, db_session)
 
 
+def _approved(link: LogbookLineLink) -> ApprovedMatch:
+    """An activity link is an approved match: its logbook date is a work day of the activity. A
+    quantity or percent typed on links saved before is kept but not counted."""
+    return ApprovedMatch(activity_code=link.activity_code or "", log_date=link.log_date, line_text=link.line_text, completed=bool(link.completed))
+
+
 async def load_project_progress(project: Project, db_session: AsyncSession, as_of: date) -> tuple[ProjectProgress | None, int, date | None]:
     """The project's progress as of a date, with the number of verified logbooks and the latest one."""
     activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
     links = await LogbookLineLinkRepository(db_session).list_activity_links(project.id)
-    verified, latest = await DailyLogbookRepository(db_session).verified_summary(project.id)
-    progress = project_progress([_planned(a) for a in activities], [_entry(link) for link in links], as_of, actual_through=latest)
-    return progress, verified, latest
+    logbooks = await DailyLogbookRepository(db_session).verified_weather(project.id)
+    latest = max(logbooks, default=None)
+    progress = project_progress(
+        [_planned(a) for a in activities], [_approved(link) for link in links], as_of,
+        logbooks=logbooks, actual_through=latest, project_start=project.start_date,
+    )
+    return progress, len(logbooks), latest
 
 
 @router.get("/projects/{project_id}/progress", response_model=ProjectProgressResponse)
@@ -2581,11 +2592,14 @@ async def get_project_progress(
         actual_percent=progress.actual_percent, slippage=progress.slippage, status=progress.status, thresholds=thresholds,
         verified_logbooks=verified, last_verified_date=latest,
         activities=[
-            ActivityProgressResponse(**{key: value for key, value in asdict(row).items() if key != "weight"}, weight_percent=round(row.weight * 100, 2))
+            ActivityProgressResponse(
+                **{key: value for key, value in asdict(row).items() if key not in ("weight", "work_days")},
+                weight_percent=round(row.weight * 100, 2), work_days=len(row.work_days),
+            )
             for row in progress.activities
         ],
-        curve=[CurvePointResponse(day=point.day, planned=point.planned, actual=point.actual) for point in progress.curve],
-        orphaned=[OrphanedProgressResponse(code=item.code, entries=item.entries, last_date=item.last_date) for item in progress.orphaned],
+        curve=[CurvePointResponse(day=point.day, planned=point.planned, actual=point.actual, logbook=point.logbook) for point in progress.curve],
+        orphaned=[OrphanedProgressResponse(code=item.code, work_days=item.work_days, last_date=item.last_date) for item in progress.orphaned],
     )
     # Reading today's progress re-checks the status (only today's: a past or future as_of is a view).
     if day == local_time.today():
