@@ -20,6 +20,10 @@
 .pg-figures dd { font-size: 1.4rem; font-variant-numeric: tabular-nums; margin: 2px 0 0; }
 .pg-figures small { color: var(--muted); font-size: .72rem; }
 
+/* The section's parts: the activities (PERT-CPM layout), then the S-curve. */
+.pg-part, .pg-part-break { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 12px; }
+.pg-part-title { font-size: 1rem; margin: 0 0 4px; }
+
 /* S-curve */
 .pg-curve { margin: 14px 0 0; }
 .pg-curve figcaption { display: flex; flex-wrap: wrap; font-size: .8rem; gap: 6px 18px; margin-bottom: 6px; }

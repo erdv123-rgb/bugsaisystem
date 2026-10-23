@@ -106,9 +106,18 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.match(source("src/styles/dashboards/pert-cpm-progress.css"), /\.ps-blank td \{ height: 22px; \}/);
   });
 
-  it("is on the project page, after the progress card", () => {
+  it("is the activities part of the one Progress section: figures, activities, then the S-curve", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /<ProjectProgress progress=\{progress\} \/>\s*<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\}/);
+    assert.match(page, /<ProjectProgress progress=\{progress\}>\s*<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\}[^>]*\/>\s*<\/ProjectProgress>/);
+    assert.match(source("src/components/PertCpmProgress.tsx"), /const TITLE = "Activities: planned vs\. actual \(PERT-CPM\)";/);
+    const section = source("src/components/ProjectProgress.tsx");
+    const order = ["<Figures progress={ready} />", '<div className="pg-part">{children}</div>', "S-curve</h3>"].map((part) => section.indexOf(part));
+    assert.ok(order.every((index) => index > 0), String(order));
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+    // The S-curve only from the backend's daily values; without them a message, never a placeholder chart.
+    assert.match(section, /\{ready && ready\.curve\.length > 0 \? \(\s*<>\s*<ProgressCurve points=\{ready\.curve\} asOf=\{ready\.as_of\} \/>/);
+    assert.match(section, /No S-curve yet\. It is drawn only from the baseline PERT-CPM schedule and the verified daily logbooks/);
+    assert.equal((section.match(/<section /g) ?? []).length, 1); // one section, not separate cards
     assert.match(source("src/lib/projects.ts"), /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/progress\/sheet`\)/);
   });
 });

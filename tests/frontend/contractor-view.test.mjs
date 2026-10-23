@@ -38,7 +38,7 @@ describe("contractors only view (the backend refuses every write)", () => {
 
   it("still see the progress card, the schedule, the revisions and the weather on the project page", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    for (const part of [/<ProjectProgress progress=\{progress\} \/>/, /<PertCpmProgress projectId/, /<PertCpmRevisions/, /<ProjectWeather weather=\{weather\}/, /<PertCpmViewer projectId/]) {
+    for (const part of [/<ProjectProgress progress=\{progress\}>/, /<PertCpmProgress projectId/, /<PertCpmRevisions/, /<ProjectWeather weather=\{weather\}/, /<PertCpmViewer projectId/]) {
       assert.match(page, part);
     }
   });

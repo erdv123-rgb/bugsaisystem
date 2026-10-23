@@ -22,9 +22,11 @@ function emptyMessage(sheet: ProgressSheet, canSetUp: boolean): string {
   return `${problem} ${canSetUp ? "Import the schedule on Schedule setup." : "The manager imports it on Schedule setup."}`;
 }
 
+const TITLE = "Activities: planned vs. actual (PERT-CPM)";
 const ITEM_HEADERS = ["Item No.", "Work Description", "Unit", "Quantity", "Discounted Unit Cost", "Discounted Contract Amount", "wt%", "No. of Days"];
 
-// The project's progress in the layout of the official PERT-CPM sheet: the baseline's item table
+// The activities part of the Progress section (ProjectProgress), in the layout of the official
+// PERT-CPM sheet: the baseline's item table
 // with its planned bars per period (PLANNED), the work days from verified daily logbooks drawn
 // over them (ACTUAL), the PLANNED and ACTUAL accomplishment rows per period, and the manpower
 // and equipment from the verified logbooks. Every number comes from the backend
@@ -33,8 +35,8 @@ const ITEM_HEADERS = ["Item No.", "Work Description", "Unit", "Quantity", "Disco
 export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
   if ("error" in sheet) {
     return (
-      <section className="pd-card" aria-label="PERT-CPM progress">
-        <h2>PERT-CPM progress</h2>
+      <section aria-label={TITLE}>
+        <h3 className="pg-part-title">{TITLE}</h3>
         <p className="pd-card-empty">{sheet.error}</p>
       </section>
     );
@@ -89,8 +91,8 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
   );
 
   return (
-    <section className="pd-card ps" aria-label="PERT-CPM progress">
-      <div className="pd-card-head"><h2>PERT-CPM progress</h2>{setup}</div>
+    <section className="ps" aria-label={TITLE}>
+      <div className="pd-card-head"><h3 className="pg-part-title">{TITLE}</h3>{setup}</div>
       <div className="ps-head">
         <p>Name of Project : <strong>{sheet.project_name.toUpperCase()}</strong></p>
         <p>Location : <strong>{sheet.location}</strong></p>

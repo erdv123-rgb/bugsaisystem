@@ -158,7 +158,7 @@ describe("pages, routes and roles", () => {
     assert.match(logbookPage, /canEdit=\{canRecordProgress\(user\.role\)\}/);
     const projectPage = source("src/app/dashboard/projects/[projectId]/page.tsx");
     assert.match(projectPage, /loadProjectProgress\(project\.id, today\)/);
-    assert.match(projectPage, /<ProjectProgress progress=\{progress\} \/>/);
+    assert.match(projectPage, /<ProjectProgress progress=\{progress\}>/);
   });
 
   it("draws the S-curve with a legend, end labels, a crosshair and keyboard reading", () => {
@@ -170,7 +170,7 @@ describe("pages, routes and roles", () => {
     assert.match(curve, /event\.key !== "ArrowLeft" && event\.key !== "ArrowRight"/);
     assert.match(curve, /A verified logbook/); // a dot on each verified logbook date
     const card = source("src/components/ProjectProgress.tsx");
-    assert.match(card, /STATUS_ICONS\[progress\.status\]/); // the status is never color alone
+    assert.match(card, /STATUS_ICONS\[ready\.status\]/); // the status is never color alone
     // The activity table is replaced by the PERT-CPM progress sheet; the card explains both lines.
     assert.doesNotMatch(card, /<table|<caption>Activities: planned and actual progress/);
     assert.match(card, /the planned line is the cumulative plan of the baseline PERT-CPM\. The actual line is estimated day by day from verified daily logbooks/);
