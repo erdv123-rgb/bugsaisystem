@@ -66,7 +66,7 @@ describe("activities on the project page", () => {
     assert.match(page, /<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\} canSetUp=\{canEditActivities\(user\.role\) && project\.pert_cpm !== null\} \/>/);
     const sheet = source("src/components/PertCpmProgress.tsx");
     // The schedule is read when the baseline is uploaded: no "Re-import schedule" once it exists.
-    assert.match(sheet, /const setup = canSetUp && !\("error" in sheet\) && sheet\.has_baseline && \(/);
+    assert.match(sheet, /const setup = blank && canSetUp && sheet\.has_baseline && \(/);
     assert.doesNotMatch(sheet, /Re-import schedule/);
     assert.match(sheet, /Its schedule is read automatically when the manager uploads the PERT-CPM Excel \(\.xlsx\) or CSV file\./);
     assert.match(sheet, /sheet\.schedule_problem \?\?/); // the backend says why none was read

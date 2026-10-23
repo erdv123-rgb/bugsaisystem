@@ -72,6 +72,7 @@
 .ps-actual .ps-label { border-left: 6px solid var(--ps-critical); }
 .ps-block-head th, .ps-block-head td { background: var(--ps-head); }
 .ps-muted-row th, .ps-muted-row td { color: var(--ps-muted); }
+.ps-blank td { height: 22px; } /* the blank form's empty rows, before a schedule exists */
 
 @media (prefers-color-scheme: dark) {
   .ps { --ps-backdrop: #2f3331; }

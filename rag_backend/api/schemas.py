@@ -959,7 +959,8 @@ class SheetResourceResponse(BaseModel):
 
 class ProgressSheetResponse(BaseModel):
     """The project's progress in the official PERT-CPM layout (services/progress_sheet.py).
-    available is False without PERT-CPM activities; every other field is then empty."""
+    available is False without PERT-CPM activities: the blank form then has only the project's
+    header and calendar-month periods, with no rows and no values."""
 
     available: bool
     has_baseline: bool  # the original PERT-CPM file is uploaded

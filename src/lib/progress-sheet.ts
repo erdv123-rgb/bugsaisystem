@@ -4,7 +4,10 @@
 // what it gives (a bar's position inside a period cell). No imports at runtime, so they are
 // unit-tested directly.
 
-export type SheetPeriod = { label: string; start: string; end: string; start_day: number; end_day: number; has_actual: boolean };
+/** Empty rows of the blank form before a schedule exists (as on the blank PERT-CPM under Forms). */
+export const BLANK_SHEET = { rows: 18, manpower: 6, equipment: 4 } as const;
+
+export type SheetPeriod ={ label: string; start: string; end: string; start_day: number; end_day: number; has_actual: boolean };
 
 export type SheetWorkDay = {
   log_date: string;

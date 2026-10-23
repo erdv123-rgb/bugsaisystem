@@ -7,7 +7,8 @@ draws it.
 
 - Periods: the bar chart's period headers saved with the schedule; without them, calendar
   months from the project start (a first month shorter than 15 days is joined to the next one,
-  as on the official sample: "March 28 - April 30, 2025").
+  as on the official sample: "March 28 - April 30, 2025"). Before a schedule exists, the blank
+  sheet has the calendar months of the project's duration (blank_periods).
 - Item rows: the baseline's columns, the planned bar (day offsets from the sheet's first day)
   and the work days drawn over it.
 - Per period, the share of the PROJECT (percentage points, weighted as in progress.py) planned
@@ -180,6 +181,15 @@ def calendar_periods(start: date, last: date) -> list[PeriodInput]:
         periods.append(PeriodInput(period_label(cursor, end), cursor, end))
         cursor = end + timedelta(days=1)
     return periods
+
+
+def blank_periods(project_start: date, project_end: date) -> list[SheetPeriod]:
+    """The blank sheet's periods before a schedule exists: calendar months of the project's
+    duration (day offsets from the project start), none with actual values."""
+    return [
+        SheetPeriod(period.label, period.start, period.end, (period.start - project_start).days, (period.end - project_start).days + 1, False)
+        for period in calendar_periods(project_start, project_end)
+    ]
 
 
 def _average(values: list[int]) -> int:

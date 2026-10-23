@@ -2,7 +2,7 @@ import Link from "next/link";
 import { formatProjectDate } from "@/lib/project-home";
 import { SCHEDULE_SOURCE_LABELS, scheduleSetupUrl } from "@/lib/project-activities";
 import type { ScheduleSource } from "@/lib/project-activities";
-import { periodWidth, segment, sheetLines, sheetMoney, sheetPercent, workDayNote } from "@/lib/progress-sheet";
+import { BLANK_SHEET, periodWidth, segment, sheetLines, sheetMoney, sheetPercent, workDayNote } from "@/lib/progress-sheet";
 import type { ProgressSheet, SheetResource } from "@/lib/progress-sheet";
 import "@/styles/dashboards/project-activities.css";
 import "@/styles/dashboards/pert-cpm-progress.css";
@@ -28,27 +28,27 @@ const ITEM_HEADERS = ["Item No.", "Work Description", "Unit", "Quantity", "Disco
 // with its planned bars per period (PLANNED), the work days from verified daily logbooks drawn
 // over them (ACTUAL), the PLANNED and ACTUAL accomplishment rows per period, and the manpower
 // and equipment from the verified logbooks. Every number comes from the backend
-// (services/progress_sheet.py); periods after the latest verified logbook stay blank.
+// (services/progress_sheet.py); periods after the latest verified logbook stay blank. Before a
+// schedule exists the blank form is shown (the project's calendar months, empty rows).
 export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
-  if ("error" in sheet || !sheet.available) {
-    const setup = canSetUp && !("error" in sheet) && sheet.has_baseline && (
-      <Link className="pa-button-link" href={scheduleSetupUrl(projectId)}>Set up schedule</Link>
-    );
+  if ("error" in sheet) {
     return (
       <section className="pd-card" aria-label="PERT-CPM progress">
-        <div className="pd-card-head"><h2>PERT-CPM progress</h2>{setup}</div>
-        <p className="pd-card-empty">{"error" in sheet ? sheet.error : emptyMessage(sheet, canSetUp)}</p>
+        <h2>PERT-CPM progress</h2>
+        <p className="pd-card-empty">{sheet.error}</p>
       </section>
     );
   }
 
+  const blank = !sheet.available;
   const { periods } = sheet;
   const span = ITEM_HEADERS.length;
+  const periodCells = () => periods.map((period) => <td key={period.label} />);
   const percentRow = (label: string, values: (number | null)[], className = "") => (
     <tr className={className}>
       <th scope="row" colSpan={span - 1} className="ps-label">{label}</th>
       <td />
-      {values.map((value, index) => <td key={index} className="ps-num">{sheetPercent(value)}</td>)}
+      {periods.map((_, index) => <td key={index} className="ps-num">{sheetPercent(values[index] ?? null)}</td>)}
     </tr>
   );
   const moneyRow = (label: string, values: (number | null)[] | null, className = "") => (
@@ -58,14 +58,22 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
       {periods.map((_, index) => <td key={index} className="ps-num">{values ? sheetMoney(values[index] ?? null) : ""}</td>)}
     </tr>
   );
-  const resourceBlock = (title: string, countLabel: string, rows: SheetResource[]) => (
+  const blankRows = (count: number, prefix: string) =>
+    Array.from({ length: count }, (_, index) => (
+      <tr key={`${prefix}-${index}`} className="ps-blank">
+        <td className="ps-sticky ps-item" /><td className="ps-sticky ps-desc" />
+        {ITEM_HEADERS.slice(2).map((header) => <td key={header} />)}
+        {periodCells()}
+      </tr>
+    ));
+  const resourceBlock = (title: string, countLabel: string, rows: SheetResource[], blankCount: number) => (
     <>
       <tr className="ps-block-head">
         <th scope="colgroup" colSpan={span} className="ps-label">{title} <small>({countLabel}: average per verified logbook day, from verified daily logbooks)</small></th>
-        {periods.map((period) => <td key={period.label} />)}
+        {periodCells()}
       </tr>
-      {rows.length === 0 ? (
-        <tr><td colSpan={span} className="ps-muted">None recorded on verified logbooks.</td>{periods.map((period) => <td key={period.label} />)}</tr>
+      {blank ? blankRows(blankCount, title) : rows.length === 0 ? (
+        <tr><td colSpan={span} className="ps-muted">None recorded on verified logbooks.</td>{periodCells()}</tr>
       ) : rows.map((row, index) => (
         <tr key={row.name}>
           <td className="ps-num ps-sticky ps-item">{index + 1}</td>
@@ -76,28 +84,37 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
       ))}
     </>
   );
+  const setup = blank && canSetUp && sheet.has_baseline && (
+    <Link className="pa-button-link" href={scheduleSetupUrl(projectId)}>Set up schedule</Link>
+  );
 
   return (
     <section className="pd-card ps" aria-label="PERT-CPM progress">
-      <div className="pd-card-head"><h2>PERT-CPM progress</h2></div>
+      <div className="pd-card-head"><h2>PERT-CPM progress</h2>{setup}</div>
       <div className="ps-head">
         <p>Name of Project : <strong>{sheet.project_name.toUpperCase()}</strong></p>
         <p>Location : <strong>{sheet.location}</strong></p>
         <p>DURATION : <strong>{sheet.duration_days} CALENDAR DAYS</strong> ({formatProjectDate(sheet.project_start)} – {formatProjectDate(sheet.project_end)})</p>
       </div>
-      <p className="pd-card-note">
-        Planned: the baseline PERT-CPM.{" "}
-        {sheet.schedule_source && sheet.schedule_source in SCHEDULE_SOURCE_LABELS ? `${SCHEDULE_SOURCE_LABELS[sheet.schedule_source as ScheduleSource]} ` : ""}
-        Periods: {sheet.periods_from_file ? "the period headers of the file's bar chart." : "calendar months from the project start (the file has no bar chart periods)."}{" "}
-        Actual: estimated from verified daily logbooks ({sheet.verified_logbooks} verified
-        {sheet.latest_verified_date ? `, latest ${formatProjectDate(sheet.latest_verified_date)}` : ""}): each approved activity line is a work day of
-        its activity, worth 1 / No. of Days, less the working hours (7:00–17:00) of heavy rain. Periods after the latest verified logbook are left blank.
-      </p>
-      <ul className="ps-legend" aria-label="Legend">
-        <li><i className="ps-key ps-key-planned" aria-hidden="true" /> Planned bar</li>
-        <li><i className="ps-key ps-key-critical" aria-hidden="true" /> Planned bar, critical path</li>
-        <li><i className="ps-key ps-key-actual" aria-hidden="true" /> Work day from a verified logbook</li>
-      </ul>
+      {blank ? (
+        <p className="pd-card-empty">{emptyMessage(sheet, canSetUp)} The form below fills in from the schedule and the verified daily logbooks.</p>
+      ) : (
+        <>
+          <p className="pd-card-note">
+            Planned: the baseline PERT-CPM.{" "}
+            {sheet.schedule_source && sheet.schedule_source in SCHEDULE_SOURCE_LABELS ? `${SCHEDULE_SOURCE_LABELS[sheet.schedule_source as ScheduleSource]} ` : ""}
+            Periods: {sheet.periods_from_file ? "the period headers of the file's bar chart." : "calendar months from the project start (the file has no bar chart periods)."}{" "}
+            Actual: estimated from verified daily logbooks ({sheet.verified_logbooks} verified
+            {sheet.latest_verified_date ? `, latest ${formatProjectDate(sheet.latest_verified_date)}` : ""}): each approved activity line is a work day of
+            its activity, worth 1 / No. of Days, less the working hours (7:00–17:00) of heavy rain. Periods after the latest verified logbook are left blank.
+          </p>
+          <ul className="ps-legend" aria-label="Legend">
+            <li><i className="ps-key ps-key-planned" aria-hidden="true" /> Planned bar</li>
+            <li><i className="ps-key ps-key-critical" aria-hidden="true" /> Planned bar, critical path</li>
+            <li><i className="ps-key ps-key-actual" aria-hidden="true" /> Work day from a verified logbook</li>
+          </ul>
+        </>
+      )}
 
       <div className="ps-scroll" tabIndex={0} role="region" aria-label="PERT-CPM progress sheet (scrolls sideways)">
         <table className="ps-table">
@@ -111,17 +128,18 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
               {ITEM_HEADERS.map((header, index) => (
                 <th key={header} scope="col" rowSpan={2} className={index < 2 ? `ps-sticky ${index === 0 ? "ps-item" : "ps-desc"}` : undefined}>{header}</th>
               ))}
-              <th scope="colgroup" colSpan={periods.length} className="ps-days-head">{sheet.duration_days} CALENDAR DAYS</th>
+              <th scope="colgroup" colSpan={Math.max(periods.length, 1)} className="ps-days-head">{sheet.duration_days} CALENDAR DAYS</th>
             </tr>
             <tr>{periods.map((period) => <th key={period.label} scope="col" className="ps-period">{period.label}</th>)}</tr>
           </thead>
           <tbody>
+            {blank && blankRows(BLANK_SHEET.rows, "item")}
             {sheetLines(sheet.rows).map((line, index) => {
               if (line.kind === "group") {
                 return (
                   <tr key={`group-${index}`} className="ps-group">
                     <th scope="rowgroup" colSpan={span} className="ps-label">{line.label}</th>
-                    {periods.map((period) => <td key={period.label} />)}
+                    {periodCells()}
                   </tr>
                 );
               }
@@ -190,7 +208,7 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
               <th scope="row" colSpan={span - 3} className="ps-label">TOTAL COST</th>
               <td className="ps-num" colSpan={2}>{sheetMoney(sheet.total_cost)}</td>
               <td />
-              {periods.map((period) => <td key={period.label} />)}
+              {periodCells()}
             </tr>
             {percentRow("PLANNED · Percent Planned Accomplishment", sheet.planned_percent, "ps-planned")}
             {percentRow("PLANNED · Percent Cumulative Planned Accomplishment", sheet.planned_cumulative, "ps-planned")}
@@ -202,10 +220,10 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
             {moneyRow("ACTUAL · Cumulative Actual Accomplishment", sheet.actual_amount_cumulative, "ps-actual")}
             <tr className="ps-muted-row">
               <th scope="row" colSpan={span} className="ps-label">Verified daily logbooks in the period</th>
-              {sheet.logbook_days.map((count, index) => <td key={index} className="ps-num">{count}</td>)}
+              {periods.map((_, index) => <td key={index} className="ps-num">{sheet.logbook_days[index] ?? ""}</td>)}
             </tr>
-            {resourceBlock("MANPOWER", "No. of personnel", sheet.manpower)}
-            {resourceBlock("EQUIPMENT", "No. of equipment", sheet.equipment)}
+            {resourceBlock("MANPOWER", "No. of personnel", sheet.manpower, BLANK_SHEET.manpower)}
+            {resourceBlock("EQUIPMENT", "No. of equipment", sheet.equipment, BLANK_SHEET.equipment)}
           </tbody>
         </table>
       </div>

@@ -230,7 +230,7 @@ from rag_backend.services.progress import (
     project_progress,
     status_message,
 )
-from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, build_sheet, logbook_counts
+from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, blank_periods, build_sheet, logbook_counts
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
@@ -2774,9 +2774,11 @@ async def get_progress_sheet(
         problem = file_type_problem(baseline.filename) or "No schedule has been read from the baseline file yet."
     empty = ProgressSheetResponse(
         available=False, has_baseline=bool(activities) or baseline is not None, schedule_problem=problem, project_name=project.name, location=project.location, duration_days=(project.end_date - project.start_date).days + 1,
-        project_start=project.start_date, project_end=project.end_date, first_day=None, total_days=0, weighting=None,
+        project_start=project.start_date, project_end=project.end_date, first_day=project.start_date,
+        total_days=(project.end_date - project.start_date).days + 1, weighting=None,
         latest_verified_date=None, verified_logbooks=0, total_cost=None, periods_from_file=False, schedule_source=None, shows_logbook_lines=False,
-        periods=[], rows=[], planned_percent=[], planned_cumulative=[], planned_amount=None, planned_amount_cumulative=None,
+        # The blank form: the project's calendar months, no rows and no values yet.
+        periods=[asdict(period) for period in blank_periods(project.start_date, project.end_date)], rows=[], planned_percent=[], planned_cumulative=[], planned_amount=None, planned_amount_cumulative=None,
         actual_percent=[], actual_cumulative=[], actual_amount=None, actual_amount_cumulative=None, manpower=[], equipment=[], logbook_days=[],
     )
     if not activities:

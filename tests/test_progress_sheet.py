@@ -15,6 +15,7 @@ from rag_backend.services.progress import WORK_HOUR_SLOTS, ApprovedMatch, projec
 from rag_backend.services.progress_sheet import (
     PeriodInput,
     SheetActivity,
+    blank_periods,
     build_sheet,
     calendar_periods,
     logbook_counts,
@@ -75,6 +76,14 @@ def test_calendar_months_join_a_short_first_month_like_the_official_sample() -> 
     ]
     assert [p.label for p in calendar_periods(date(2026, 3, 1), date(2026, 4, 10))] == ["March 1 - 31, 2026", "April 1 - 10, 2026"]
     assert period_label(date(2025, 12, 15), date(2026, 1, 14)) == "December 15, 2025 - January 14, 2026"
+
+
+def test_the_blank_form_has_the_projects_calendar_months_and_no_actual_values() -> None:
+    periods = blank_periods(START, END)
+    assert [(p.label, p.start_day, p.end_day, p.has_actual) for p in periods] == [
+        ("March 20 - April 30, 2026", 0, 42, False),
+        ("May 1 - 31, 2026", 42, 73, False),
+    ]
 
 
 def test_the_header_item_columns_and_planned_rows_come_from_the_baseline() -> None:
@@ -159,7 +168,13 @@ def sheet_url(project: str) -> str:
 
 
 async def test_the_sheet_endpoint_shows_planned_and_logbook_based_actual(client, people, project_id, model) -> None:  # noqa: F811
-    assert (await client.get(sheet_url(project_id), headers=people["headers"]["juan"])).json()["available"] is False  # no schedule yet
+    # No schedule yet: the blank form, with the project's calendar months and nothing else.
+    blank = (await client.get(sheet_url(project_id), headers=people["headers"]["juan"])).json()
+    assert (blank["available"], blank["first_day"], blank["total_days"], blank["duration_days"]) == (False, "2026-01-05", 350, 350)
+    assert [p["label"] for p in blank["periods"]][:2] == ["January 5 - 31, 2026", "February 1 - 28, 2026"]
+    assert blank["periods"][-1]["label"] == "December 1 - 20, 2026" and blank["periods"][-1]["end_day"] == 350
+    assert not any(p["has_actual"] for p in blank["periods"])
+    assert blank["rows"] == [] and blank["planned_percent"] == [] and blank["actual_percent"] == [] and blank["manpower"] == []
     await save_activities(client, people, project_id)
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 excavation of footings"]))["id"]
     juan = people["headers"]["juan"]

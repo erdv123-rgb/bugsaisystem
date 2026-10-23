@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { curveGeometry } from "../../src/lib/progress.ts";
-import { parseProgressSheet, periodWidth, segment, sheetLines, sheetMoney, sheetPercent, workDayNote } from "../../src/lib/progress-sheet.ts";
+import { BLANK_SHEET, parseProgressSheet, periodWidth, segment, sheetLines, sheetMoney, sheetPercent, workDayNote } from "../../src/lib/progress-sheet.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
@@ -92,6 +92,18 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.match(css, /@media print/);
     assert.match(css, /@media \(prefers-color-scheme: dark\)/);
     assert.match(css, /--ps-paper: #ffffff;/); // the sheet sets its own paper and ink
+  });
+
+  it("shows the blank official form before a schedule exists, with the backend's calendar months", () => {
+    assert.deepEqual(BLANK_SHEET, { rows: 18, manpower: 6, equipment: 4 }); // as on the blank PERT-CPM under Forms
+    const sheet = source("src/components/PertCpmProgress.tsx");
+    assert.match(sheet, /const blank = !sheet\.available;/);
+    assert.match(sheet, /\{blank && blankRows\(BLANK_SHEET\.rows, "item"\)\}/);
+    assert.match(sheet, /blank \? blankRows\(blankCount, title\)/); // empty MANPOWER and EQUIPMENT rows
+    assert.match(sheet, /The form below fills in from the schedule and the verified daily logbooks\./);
+    // Every summary row has one cell per period even while the backend sends no values yet.
+    assert.match(sheet, /periods\.map\(\(_, index\) => <td key=\{index\} className="ps-num">\{sheetPercent\(values\[index\] \?\? null\)\}<\/td>\)/);
+    assert.match(source("src/styles/dashboards/pert-cpm-progress.css"), /\.ps-blank td \{ height: 22px; \}/);
   });
 
   it("is on the project page, after the progress card", () => {
