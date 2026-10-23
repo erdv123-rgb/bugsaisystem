@@ -10,7 +10,7 @@ recommendations grounded only in the project's own data. Every rule is enforced 
 
 | Role | What they do |
 |------|--------------|
-| **Manager** | Opens every project. Creates projects with the PERT-CPM file, uploads and reviews PERT-CPM revisions, imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, sets the site location, is the **only role that manages project members**, deletes projects, sends letters to contractors, gets the Alerts. |
+| **Manager** | Opens every project. Creates projects with the PERT-CPM file (its schedule is read from an Excel/CSV file at upload, otherwise imported on Schedule setup), uploads and reviews PERT-CPM revisions, sets the site location, is the **only role that manages project members**, deletes projects, sends letters to contractors, gets the Alerts. |
 | **Site engineer** | Works on the projects they are a member of: uploads, reviews and verifies Daily Logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members. |
 | **Contractor** | **View only**, on the projects they are a member of: project information, PERT-CPM baseline and revisions, schedule, progress, weather and map, members; receives Notifications (letters, progress status changes, confirmed plan changes). No logbooks. |
 | **Admin** | **Accounts and security only**: approves accounts, assigns roles, activates, deactivates and deletes accounts, manages the users' personal documents, sees the system overview. Sees **no project data** and has no project pages. |
@@ -29,10 +29,11 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
                                                                   LlamaParse + Cohere (personal documents), Open-Meteo, Nominatim
 ```
 
-- **PERT-CPM:** the original file is stored unchanged. The schedule is imported from the
-  file's item table (.xlsx/.csv) as a read-only preview and saved by the manager; planned
-  dates come from its predecessors (CPM), its Start/Finish columns or its Excel bar chart.
-  PDFs are shown with their pages side by side.
+- **PERT-CPM:** the original file is stored unchanged. When the manager uploads it (.xlsx/.csv),
+  the schedule is read from its item table and saved at once; a file it cannot be read from
+  (a PDF or image, no item table) is still stored, and the manager imports the schedule on
+  Schedule setup (a read-only preview, then save). Planned dates come from its predecessors
+  (CPM), its Start/Finish columns or its Excel bar chart. PDFs are shown with their pages side by side.
 - **Daily Logbook:** the site engineer uploads a scan; Gemini reads it into the official
   form's fields; the site engineer reviews and verifies it. On verify, Gemini matches its
   activity lines to PERT-CPM activities; the site engineer approves, changes or rejects each match.
@@ -56,8 +57,8 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 | `/dashboard/admin` | admin | System overview, user and role management (incl. deleting accounts), personal documents, own workspace |
 | `/dashboard/pending` | pending | "Account pending approval" |
 | `/dashboard/projects/assign` | manager, site engineer | Projects and their members (managers create projects and manage members; site engineers view) |
-| `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, progress (S-curve and the PERT-CPM progress sheet), weather and map, letters, AI recommendations |
-| `/dashboard/projects/[id]/schedule` | manager | Schedule setup: import the schedule from the PERT-CPM Excel/CSV file |
+| `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, the Progress section (figures, activities planned vs. actual in the PERT-CPM layout, S-curve), weather and map, letters, AI recommendations |
+| `/dashboard/projects/[id]/schedule` | manager | Schedule setup: import the schedule from a PERT-CPM Excel/CSV file, offered while none could be read from the baseline |
 | `/dashboard/projects/[id]/logbooks[/id]` | manager, member site engineers | Daily Logbooks: upload, review, verify, approve the AI's matches to the PERT-CPM |
 | `/dashboard/forms[/…]` | signed in | The official forms (PERT-CPM, SWA, weekly and monthly reports, Daily Logbook) |
 
@@ -152,7 +153,7 @@ backend **refuses to start** unless both are real secrets of at least 16 charact
 | Role | Dashboard | Projects | Document workspace |
 |------|-----------|----------|--------------------|
 | `admin` | `/dashboard/admin` | **None: accounts and security only.** No project is created, opened or listed, no project data (files, schedules, logbooks, progress, weather, recommendations), no member management, and an admin cannot be a project member. Admin API: users, roles, activate/deactivate, the users' personal documents (metadata, delete), system overview. The Projects navigation is hidden. | Own: upload, list, delete, query |
-| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), imports the schedule (PERT-CPM activities) from the Excel/CSV item table on Schedule setup, is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
+| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), gets the schedule (PERT-CPM activities) read from the baseline's Excel/CSV item table at upload (or imports it on Schedule setup when it could not be read), is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
 | `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members (never changes them). | Own: upload, list, delete, query |
 | `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline and revisions, progress (planned/actual %, slippage, S-curve, the PERT-CPM progress sheet without the logbook lines), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
 | `pending` | `/dashboard/pending` | None | None |
@@ -519,6 +520,9 @@ The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Lo
    (quota, timeout) never blocks the verification: the page offers **Match lines** / **Match
    again** (`POST .../matches`), which also serves logbooks verified before matching existed
    (they are not re-matched automatically). Matching again keeps the lines already decided on.
+   The project's Progress section lists the verified logbooks whose lines were never matched
+   (no match and no link), each with a link to its **Match lines** button; listing them never
+   runs the matching.
 2. **The Site Engineer decides.** On the logbook's **Match to PERT-CPM** panel each line is
    approved, changed to another activity, rejected, or marked "not a PERT-CPM activity" (for
    example housekeeping). **Approve all proposed** approves only the proposed lines still
@@ -580,8 +584,12 @@ upload); **Match lines** uses one. The free tier allows about 20 requests a day 
 
 ### The PERT-CPM progress sheet (`rag_backend/services/progress_sheet.py`)
 
-The project page shows the progress in the layout of the official PERT-CPM sheet (it replaces
-the former "PERT-CPM activities" section and the activity table):
+The project page has one **Progress** section: planned / actual / slippage, then **Activities:
+planned vs. actual (PERT-CPM)** in the layout of the official PERT-CPM sheet (it replaces the
+former "PERT-CPM activities" section and the activity table), then the S-curve, drawn only from
+the backend's daily values (no chart without a schedule). Before a schedule exists, the blank
+form is shown: the header, the calendar months of the project's duration, empty rows and why no
+schedule was read; it fills in from the schedule and the verified logbooks.
 
 - **Header:** Name of Project, Location, Duration (calendar days from the project dates).
 - **Item table** from the baseline: Item No., Work Description, Unit, Quantity, Discounted Unit
@@ -614,8 +622,12 @@ the former "PERT-CPM activities" section and the activity table):
 | `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines together ("Approve all proposed"): all are checked first and saved in one commit or none, and the progress status is updated once |
 | `POST /projects/{id}/logbooks/{logbook_id}/matches/reject` | member Site Engineer | `{ "category", "line_index" }`: reject the line's match (a link it had is removed) |
 | `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Undo an approval; the line's match waits for a decision again |
-| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, per-activity progress (with work days) and the S-curve points (default date: today in Manila) |
-| `GET /projects/{id}/progress/sheet` | anyone who can open the project | The PERT-CPM progress sheet (logbook lines only for managers and site engineers) |
+| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, per-activity progress (with work days), the S-curve points (default date: today in Manila) and the verified logbooks never matched (`unmatched_logbooks`, only for managers and site engineers) |
+| `GET /projects/{id}/progress/sheet` | anyone who can open the project | The PERT-CPM progress sheet (logbook lines only for managers and site engineers); without a schedule the blank form's periods, `has_baseline` and `schedule_problem` |
+
+Uploading the baseline (`POST /projects/pert-cpm`, `POST /projects/{id}/documents`) also reads
+and saves its schedule; the response's `schedule_import` gives `saved`, the number of
+`activities`, or the `problem`. The upload itself never fails because of the schedule.
 
 The verify response (`POST .../verify`) also says whether the lines were matched
 (`line_matching`: matched, unavailable or not needed). Users who cannot open the project get
@@ -634,7 +646,8 @@ the same 404 as the other project routes. The editor role is `PROGRESS_EDITOR_RO
   reason, status hint, model) and the Site Engineer's decision (pending, approved, changed,
   rejected, not_activity) with who and when.
 - `project_schedule_periods` (`0015`): the bar chart's period headers (label, start, end),
-  saved and replaced with the activities. Schedules saved before have none until imported again.
+  saved and replaced with the activities. Schedules saved before have none until imported again
+  on Schedule setup.
 
 ### Dates
 
@@ -652,7 +665,7 @@ dashboard (the same list as the managers' letters), for example *"As of 2026-10-
 is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
 - The status is evaluated (as of today in Manila) after a line is approved, changed, rejected
-  or undone, after a manager saves the PERT-CPM schedule, when today's progress is read (the
+  or undone, after the PERT-CPM schedule is saved (at upload or on Schedule setup), when today's progress is read (the
   project page, `GET /projects/{id}/progress` without a past or future `as_of`), and when a
   dashboard lists the project (`GET /projects/me`, `GET /projects`). So a project that slips
   only because days pass is noticed the next time anyone looks at it; there is no timer or
@@ -680,17 +693,18 @@ every number in a recommendation must appear in a cited fact.
   `tests/test_logbook_matching.py` (the AI matching with a fake model: confident, low
   confidence, no match, completion hint, invented codes and hints dropped),
   `tests/test_progress_api.py` (matching on verify and on demand, approve / change / reject /
-  undo with history, no quantity accepted, old links still counted, permissions, AI facts),
-  `tests/test_logbook_links_batch.py` (Approve all: all or none, one notice),
-  `tests/test_progress_sheet.py` (planned and actual rows, blank future periods, totals,
-  manpower and equipment, the endpoint) and `tests/test_progress_notifications.py`; `npm test`
-  (`tests/frontend/line-matches.test.mjs`: decisions, no quantity inputs;
-  `tests/frontend/progress-sheet.test.mjs`: the sheet and the S-curve's logbook dots;
-  `tests/frontend/progress.test.mjs`).
-- **By hand** (uses the real Gemini API): as the manager, upload the PERT-CPM and import its
-  schedule; as the Site Engineer, verify a daily logbook, then approve its matches on **Match
-  to PERT-CPM**. The project page's **Progress** card shows planned vs. actual and the S-curve,
-  and **PERT-CPM progress** shows the sheet.
+  undo with history, no quantity accepted, old links still counted, logbooks never matched,
+  permissions, AI facts), `tests/test_logbook_links_batch.py` (Approve all: all or none, one
+  notice), `tests/test_progress_sheet.py` (planned and actual rows, blank future periods, the
+  blank form, totals, manpower and equipment, the endpoint), `tests/test_project_activities.py`
+  (the schedule read at upload, unreadable files still uploaded) and
+  `tests/test_progress_notifications.py`; `npm test` (`tests/frontend/line-matches.test.mjs`:
+  decisions, no quantity inputs; `tests/frontend/progress-sheet.test.mjs`: the sheet, the blank
+  form, the section order and the S-curve's logbook dots; `tests/frontend/progress.test.mjs`).
+- **By hand** (uses the real Gemini API): as the manager, upload the PERT-CPM Excel/CSV file
+  (its schedule is read at once); as the Site Engineer, verify a daily logbook, then approve its
+  matches on **Match to PERT-CPM**. The project page's **Progress** section shows planned vs.
+  actual, the activities in the PERT-CPM layout and the S-curve.
 
 ### Confirmed plan changes
 
