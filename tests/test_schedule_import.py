@@ -207,11 +207,12 @@ async def test_the_manager_previews_the_baseline_and_nothing_is_saved(client, pe
     assert (body["planned_start"], body["planned_finish"]) == ("2025-03-28", "2025-07-31")
     assert [row["reason"] for row in body["skipped"]] == ["total or subtotal row"]
 
-    # A preview only: no activities, no new files or document records, the stored file unchanged.
-    assert await counts(session_factory) == before_counts == (0, 1)
+    # A preview only: the activities read at upload are unchanged, no new files or document
+    # records, the stored file unchanged.
+    assert await counts(session_factory) == before_counts == (4, 1)
     assert [hashlib.sha256(content).hexdigest() for content in stored(storage)] == before_files
     activities = await client.get(f"/api/v1/projects/{project}/activities", headers=people["headers"]["ana"])
-    assert activities.json()["activities"] == []
+    assert [a["code"] for a in activities.json()["activities"]] == ["1.1", "1.2", "2.1", "2.2"]
 
 
 async def test_a_chosen_csv_file_is_previewed_without_being_stored(client, people, storage, session_factory) -> None:  # noqa: F811
