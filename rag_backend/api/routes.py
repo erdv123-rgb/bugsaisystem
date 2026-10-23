@@ -88,6 +88,7 @@ from rag_backend.api.schemas import (
     ReviewRevisionRequest,
     ScheduleAutoImportResponse,
     ScheduleImportResponse,
+    UnmatchedLogbookResponse,
     SendLetterRequest,
     UpdateProjectLocationRequest,
 )
@@ -2749,6 +2750,13 @@ async def get_project_progress(
         curve=[CurvePointResponse(day=point.day, planned=point.planned, actual=point.actual, logbook=point.logbook) for point in progress.curve],
         orphaned=[OrphanedProgressResponse(code=item.code, work_days=item.work_days, last_date=item.last_date) for item in progress.orphaned],
     )
+    if current_user.role in LOGBOOK_VIEWER_ROLES:
+        # Logbooks are not matched again automatically (Gemini quota): list those still waiting.
+        response.unmatched_logbooks = [
+            UnmatchedLogbookResponse(id=str(logbook.id), log_date=logbook.log_date)
+            for logbook in await DailyLogbookRepository(db_session).never_matched(project.id)
+            if _logbook_lines(logbook)
+        ]
     # Reading today's progress re-checks the status (only today's: a past or future as_of is a view).
     if day == local_time.today():
         await record_progress_status(project.id, progress, db_session)

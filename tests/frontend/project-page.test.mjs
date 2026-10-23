@@ -87,7 +87,7 @@ describe("project page", () => {
     // Stage 2: the page loads the backend's progress and passes it on; it computes and writes no
     // percentages itself (ProjectProgress shows "not available" until real data exists).
     assert.match(page, /loadProjectProgress\(project\.id, today\)/);
-    assert.match(page, /<ProjectProgress progress=\{progress\}>/);
+    assert.match(page, /<ProjectProgress progress=\{progress\} projectId=\{project\.id\}>/);
     assert.match(source("src/components/ProjectProgress.tsx"), /Progress is not available yet\./);
     assert.match(page, /No site logs yet\./);
     assert.doesNotMatch(page, /%<|S-curve|delay/i);

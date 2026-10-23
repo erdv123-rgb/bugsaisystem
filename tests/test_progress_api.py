@@ -225,6 +225,33 @@ async def test_a_logbook_without_activities_to_match_is_not_sent(client, people,
     assert verified["line_matching"] == "not_needed" and model.matching.calls == []
 
 
+async def test_verified_logbooks_never_matched_are_listed_until_matched_on_request(client, people, project_id, model) -> None:  # noqa: F811
+    juan = people["headers"]["juan"]
+    # Verified before the schedule existed (nothing to match to), and one without activity lines.
+    first = await logbook_with_lines(client, people, project_id, model, "2026-01-07", ["A1 digging"])
+    await logbook_with_lines(client, people, project_id, model, "2026-01-08", [])
+    await save_activities(client, people, project_id)
+    # Verified after: matched on verify. Another one whose matching failed.
+    model.matching.answer = proposals(("L1", "A1", 0.9))
+    await logbook_with_lines(client, people, project_id, model, "2026-01-09", ["A1 digging"])
+    model.matching.answer = RuntimeError("429 ResourceExhausted")
+    failed = await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["B2 pouring"])
+    calls = len(model.matching.calls)
+
+    listed = (await client.get(progress_url(project_id), headers=juan)).json()["unmatched_logbooks"]
+    assert listed == [{"id": first["id"], "log_date": "2026-01-07"}, {"id": failed["id"], "log_date": "2026-01-10"}]
+    assert len(model.matching.calls) == calls  # listing never runs the matching
+    # The manager sees the list too; the contractor (no logbooks) does not.
+    assert len((await client.get(progress_url(project_id), headers=people["headers"]["ana"])).json()["unmatched_logbooks"]) == 2
+    assert (await client.get(progress_url(project_id), headers=people["headers"]["pedro"])).json()["unmatched_logbooks"] == []
+
+    # "Match lines" on request removes a logbook from the list.
+    model.matching.answer = proposals(("L1", "A1", 0.9))
+    assert (await client.post(links_url(project_id, first["id"]).replace("/links", "/matches"), headers=juan)).status_code == 200
+    listed = (await client.get(progress_url(project_id), headers=juan)).json()["unmatched_logbooks"]
+    assert [item["log_date"] for item in listed] == ["2026-01-10"]
+
+
 async def test_lines_linked_before_with_a_quantity_still_count_as_work_days(client, people, setup, session_factory) -> None:  # noqa: F811
     """Links saved when the accomplishment was typed in keep their quantity, which is no longer counted."""
     project, logbook = setup

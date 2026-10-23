@@ -108,10 +108,10 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
 
   it("is the activities part of the one Progress section: figures, activities, then the S-curve", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /<ProjectProgress progress=\{progress\}>\s*<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\}[^>]*\/>\s*<\/ProjectProgress>/);
+    assert.match(page, /<ProjectProgress progress=\{progress\} projectId=\{project\.id\}>\s*<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\}[^>]*\/>\s*<\/ProjectProgress>/);
     assert.match(source("src/components/PertCpmProgress.tsx"), /const TITLE = "Activities: planned vs\. actual \(PERT-CPM\)";/);
     const section = source("src/components/ProjectProgress.tsx");
-    const order = ["<Figures progress={ready} />", '<div className="pg-part">{children}</div>', "S-curve</h3>"].map((part) => section.indexOf(part));
+    const order = ["<Figures progress={ready} projectId={projectId} />", '<div className="pg-part">{children}</div>', "S-curve</h3>"].map((part) => section.indexOf(part));
     assert.ok(order.every((index) => index > 0), String(order));
     assert.deepEqual([...order].sort((a, b) => a - b), order);
     // The S-curve only from the backend's daily values; without them a message, never a placeholder chart.

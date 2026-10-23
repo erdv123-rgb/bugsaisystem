@@ -9,6 +9,8 @@ import {
   formatSigned,
   logbookLinksUrl,
   logbookLinkUrl,
+  MATCH_LINES_ANCHOR,
+  matchLinesPath,
   nearestIndex,
   parseProjectProgress,
   PROGRESS_STATUS_LABELS,
@@ -97,6 +99,20 @@ describe("reading the backend's answers", () => {
     assert.equal(parseProjectProgress({ available: true, as_of: "2026-01-10", status: "early", thresholds: {} }).status, null);
     assert.equal(parseProjectProgress({ as_of: "x" }), null);
   });
+
+  it("lists the verified logbooks never matched, each linking to its Match lines panel", () => {
+    const progress = parseProjectProgress({
+      available: true, as_of: "2026-01-10", status: "on_track", thresholds: {},
+      unmatched_logbooks: [{ id: LOGBOOK_ID, log_date: "2026-01-07" }, { id: 3 }, "x"],
+    });
+    assert.deepEqual(progress.unmatched_logbooks, [{ id: LOGBOOK_ID, log_date: "2026-01-07" }]);
+    assert.deepEqual(parseProjectProgress({ available: true, as_of: "2026-01-10", status: null, thresholds: {} }).unmatched_logbooks, []);
+    assert.equal(matchLinesPath(PROJECT_ID, LOGBOOK_ID), `/dashboard/projects/${PROJECT_ID}/logbooks/${LOGBOOK_ID}#${MATCH_LINES_ANCHOR}`);
+    assert.match(source("src/components/LogbookActivityLinks.tsx"), /<section id=\{MATCH_LINES_ANCHOR\} className="pd-card no-print" aria-label="Match to PERT-CPM">/);
+    const section = source("src/components/ProjectProgress.tsx");
+    assert.match(section, /<Link href=\{matchLinesPath\(projectId, logbook\.id\)\}>\{formatProjectDate\(logbook\.log_date\)\}: Match lines<\/Link>/);
+    assert.match(section, /matching runs only when requested/); // never started from the project page
+  });
 });
 
 describe("the projects' local date", () => {
@@ -158,7 +174,7 @@ describe("pages, routes and roles", () => {
     assert.match(logbookPage, /canEdit=\{canRecordProgress\(user\.role\)\}/);
     const projectPage = source("src/app/dashboard/projects/[projectId]/page.tsx");
     assert.match(projectPage, /loadProjectProgress\(project\.id, today\)/);
-    assert.match(projectPage, /<ProjectProgress progress=\{progress\}>/);
+    assert.match(projectPage, /<ProjectProgress progress=\{progress\} projectId=\{project\.id\}>/);
   });
 
   it("draws the S-curve with a legend, end labels, a crosshair and keyboard reading", () => {

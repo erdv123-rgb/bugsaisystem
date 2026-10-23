@@ -1,12 +1,14 @@
 import type { ReactNode } from "react";
+import Link from "next/link";
 import ProgressCurve from "@/components/ProgressCurve";
-import { formatPercent, formatSigned, PROGRESS_STATUS_LABELS, statusRule, WEIGHTING_LABELS } from "@/lib/progress";
+import { formatPercent, formatSigned, matchLinesPath, PROGRESS_STATUS_LABELS, statusRule, WEIGHTING_LABELS } from "@/lib/progress";
 import type { ProjectProgress as Progress, ProgressStatus } from "@/lib/progress";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-progress.css";
 
 type Props = {
   progress: Progress | { error: string };
+  projectId: string;
   /** The activities, planned vs. actual, in the PERT-CPM layout (PertCpmProgress). */
   children: ReactNode;
 };
@@ -19,7 +21,7 @@ const STATUS_ICONS: Record<ProgressStatus, string> = { far_ahead: "⇈", ahead: 
 // comes from the baseline PERT-CPM, actual is estimated from the work days of VERIFIED Daily
 // Logbooks. Every number comes from the backend (services/progress.py); nothing is calculated
 // here, and the S-curve is drawn only from the backend's daily values.
-export default function ProjectProgress({ progress, children }: Props) {
+export default function ProjectProgress({ progress, projectId, children }: Props) {
   const ready = !("error" in progress) && progress.available && progress.status !== null ? progress : null;
   return (
     <section className="pd-card pg" aria-label="Progress">
@@ -38,7 +40,7 @@ export default function ProjectProgress({ progress, children }: Props) {
           Progress is not available yet. It needs the PERT-CPM schedule (read from the baseline the manager uploads), and verified daily logbooks whose activity lines the site engineer approved as PERT-CPM activities.
         </p>
       ) : (
-        <Figures progress={ready} />
+        <Figures progress={ready} projectId={projectId} />
       )}
 
       <div className="pg-part">{children}</div>
@@ -59,7 +61,8 @@ export default function ProjectProgress({ progress, children }: Props) {
   );
 }
 
-function Figures({ progress }: { progress: Progress }) {
+function Figures({ progress, projectId }: { progress: Progress; projectId: string }) {
+  const unmatched = progress.unmatched_logbooks;
   const recorded = progress.activities.some((activity) => activity.work_days > 0);
   const late = progress.activities.filter((activity) => activity.late_critical);
   return (
@@ -80,6 +83,21 @@ function Figures({ progress }: { progress: Progress }) {
         </p>
       )}
       {!recorded && <p className="pd-card-empty">No work day has been approved yet: approve the AI&apos;s matches of the activity lines on verified daily logbooks.</p>}
+      {unmatched.length > 0 && (
+        <div className="pd-card-note" role="status">
+          <strong>
+            {unmatched.length} verified {unmatched.length === 1 ? "logbook has" : "logbooks have"} lines that were never matched to the PERT-CPM.
+          </strong>{" "}
+          They count only after their lines are matched and approved; matching runs only when requested.
+          <ul className="pg-unmatched">
+            {unmatched.map((logbook) => (
+              <li key={logbook.id}>
+                <Link href={matchLinesPath(projectId, logbook.id)}>{formatProjectDate(logbook.log_date)}: Match lines</Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {progress.orphaned.length > 0 && (
         <p className="pd-card-note" role="status">
           Work days on {progress.orphaned.map((item) => item.code).join(", ")} are kept but not counted: {progress.orphaned.length === 1 ? "that activity is" : "those activities are"} no longer in the PERT-CPM.

@@ -52,6 +52,7 @@
 .pg-tooltip span { align-items: center; display: inline-flex; gap: 6px; }
 
 .pg-late { color: #7a1f1f; }
+.pg-unmatched { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; margin: 6px 0 0; padding: 0; }
 
 /* Match to PERT-CPM (verified logbook page) */
 .pg-lines { display: grid; gap: 10px; list-style: none; margin: 10px 0 0; padding: 0; }

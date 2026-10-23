@@ -697,6 +697,21 @@ class DailyLogbookRepository:
         )
         return {log_date: (reviewed if reviewed is not None else extracted) or {} for log_date, reviewed, extracted in result.all()}
 
+    async def never_matched(self, project_id: uuid.UUID) -> list[DailyLogbook]:
+        """Verified logbooks whose lines were never matched: no AI match and no link at all (for
+        example verified before the matching existed, or when it was unavailable), oldest first."""
+        result = await self.session.execute(
+            select(DailyLogbook)
+            .where(
+                DailyLogbook.project_id == project_id,
+                DailyLogbook.status == "verified",
+                ~select(LogbookLineMatch.id).where(LogbookLineMatch.logbook_id == DailyLogbook.id).exists(),
+                ~select(LogbookLineLink.id).where(LogbookLineLink.logbook_id == DailyLogbook.id).exists(),
+            )
+            .order_by(DailyLogbook.log_date)
+        )
+        return list(result.scalars().all())
+
     async def verified_weather(self, project_id: uuid.UUID) -> dict[date, dict[str, str] | None]:
         """Each verified logbook's date and its verified weather clock (slot -> condition); None
         when the clock could not be read (no weather data)."""

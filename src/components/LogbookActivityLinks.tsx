@@ -15,6 +15,7 @@ import {
   logbookLinkUrl,
   logbookMatchesUrl,
   logbookRejectUrl,
+  MATCH_LINES_ANCHOR,
   NOT_ACTIVITY,
   parseLogbookLinks,
   proposedBatch,
@@ -119,7 +120,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   }
 
   return (
-    <section className="pd-card no-print" aria-label="Match to PERT-CPM">
+    <section id={MATCH_LINES_ANCHOR} className="pd-card no-print" aria-label="Match to PERT-CPM">
       <h2>Match to PERT-CPM</h2>
       <p className="pd-card-sub">
         Each activity line of this verified logbook, matched by the AI to an activity of the PERT-CPM. A match is only a proposal until it is

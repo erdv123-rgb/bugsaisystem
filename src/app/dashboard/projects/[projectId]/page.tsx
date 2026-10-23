@@ -126,7 +126,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
 
         {/* One Progress section (figures, the activities in the PERT-CPM layout, the curve). Planned vs. actual from the
             backend (verified logbooks vs. the PERT-CPM); nothing is computed here. */}
-        <ProjectProgress progress={progress}>
+        <ProjectProgress progress={progress} projectId={project.id}>
           <PertCpmProgress projectId={project.id} sheet={sheet} canSetUp={canEditActivities(user.role) && project.pert_cpm !== null} />
         </ProjectProgress>
 

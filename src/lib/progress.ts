@@ -100,6 +100,8 @@ export type ProjectProgress = {
   activities: ActivityProgress[];
   curve: CurvePoint[];
   orphaned: { code: string; work_days: number; last_date: string }[];
+  /** Verified logbooks whose lines were never matched (matching runs only on request); empty for contractors. */
+  unmatched_logbooks: { id: string; log_date: string }[];
 };
 
 /** Only site engineers are offered linking; the backend also requires project membership. */
@@ -124,6 +126,11 @@ export function logbookMatchesUrl(projectId: string, logbookId: string): string 
 /** Reject a line's AI match. */
 export function logbookRejectUrl(projectId: string, logbookId: string): string {
   return `${logbookMatchesUrl(projectId, logbookId)}/reject`;
+}
+/** The "Match to PERT-CPM" panel (with "Match lines") on a verified logbook's page. */
+export const MATCH_LINES_ANCHOR = "match-lines";
+export function matchLinesPath(projectId: string, logbookId: string): string {
+  return `/dashboard/projects/${encodeURIComponent(projectId)}/logbooks/${encodeURIComponent(logbookId)}#${MATCH_LINES_ANCHOR}`;
 }
 
 // --- Reading the backend's answers ----------------------------------------------------------------
@@ -185,6 +192,11 @@ export function parseProjectProgress(raw: unknown): ProjectProgress | null {
     curve: Array.isArray(raw.curve) ? raw.curve.filter(isPoint) : [],
     orphaned: Array.isArray(raw.orphaned)
       ? raw.orphaned.filter((item): item is ProjectProgress["orphaned"][number] => isObject(item) && typeof item.code === "string")
+      : [],
+    unmatched_logbooks: Array.isArray(raw.unmatched_logbooks)
+      ? raw.unmatched_logbooks.filter(
+          (item): item is ProjectProgress["unmatched_logbooks"][number] => isObject(item) && typeof item.id === "string" && typeof item.log_date === "string",
+        )
       : [],
   };
 }

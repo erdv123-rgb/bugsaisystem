@@ -891,6 +891,13 @@ class OrphanedProgressResponse(BaseModel):
     last_date: date
 
 
+class UnmatchedLogbookResponse(BaseModel):
+    """A verified logbook with activity lines that were never matched to the PERT-CPM."""
+
+    id: str
+    log_date: date
+
+
 class ProjectProgressResponse(BaseModel):
     """Planned vs. actual progress as of a date. available is False without PERT-CPM activities."""
 
@@ -907,6 +914,9 @@ class ProjectProgressResponse(BaseModel):
     activities: list[ActivityProgressResponse]
     curve: list[CurvePointResponse]
     orphaned: list[OrphanedProgressResponse]
+    # Matching runs only on request ("Match lines"): verified logbooks still waiting for it. Only
+    # for those who see the logbooks, and only once there are PERT-CPM activities to match to.
+    unmatched_logbooks: list[UnmatchedLogbookResponse] = []
 
 
 class SheetPeriodResponse(BaseModel):
