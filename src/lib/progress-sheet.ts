@@ -49,6 +49,10 @@ export type SheetResource = { name: string; periods: (number | null)[] };
 
 export type ProgressSheet = {
   available: boolean;
+  /** The original PERT-CPM file is uploaded. */
+  has_baseline: boolean;
+  /** Without a schedule: why none was read from the baseline (the backend's words). */
+  schedule_problem: string | null;
   project_name: string;
   location: string;
   duration_days: number;
@@ -92,6 +96,8 @@ export function parseProgressSheet(raw: unknown): ProgressSheet | null {
   const optional = (value: unknown) => (Array.isArray(value) ? numbers(value) : null);
   return {
     available: raw.available,
+    has_baseline: raw.has_baseline === true,
+    schedule_problem: typeof raw.schedule_problem === "string" ? raw.schedule_problem : null,
     project_name: raw.project_name,
     location: typeof raw.location === "string" ? raw.location : "",
     duration_days: typeof raw.duration_days === "number" ? raw.duration_days : 0,

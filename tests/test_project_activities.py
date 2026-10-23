@@ -162,6 +162,87 @@ async def test_the_bar_chart_period_headers_are_saved_with_the_schedule(client, 
     assert await periods() == []
 
 
+# --- Read when the baseline is uploaded ---------------------------------------------------------------
+
+
+def sheet_url(project: str) -> str:
+    return f"/api/v1/projects/{project}/progress/sheet"
+
+
+async def test_creating_a_project_with_an_excel_or_csv_baseline_saves_its_schedule(client, people, storage, session_factory) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": "PRJ-AUTO-CSV"}, filename="pert-cpm.csv", content=schedule_csv(ACTIVITIES))
+    assert response.status_code == 201, response.text
+    assert response.json()["schedule_import"] == {"saved": True, "activities": 4, "problem": None}
+    project = response.json()["id"]
+    saved = (await client.get(activities_url(project), headers=people["headers"]["ana"])).json()
+    assert [row["code"] for row in saved["activities"]] == ["A", "B", "C", "D"]
+    assert (saved["source"], saved["entered_by"]) == ("import_cpm", "ana")
+    # The same schedule as Schedule setup would save from the same file.
+    assert saved["summary"]["critical_path"] == ["A", "B", "D"]
+    sheet = (await client.get(sheet_url(project), headers=people["headers"]["ana"])).json()
+    assert (sheet["available"], sheet["has_baseline"], sheet["schedule_problem"]) == (True, True, None)
+
+    # The bar chart's period headers are saved with it.
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": "PRJ-AUTO-BARS"}, filename="pert-cpm.xlsx", content=bar_chart_workbook())
+    assert response.json()["schedule_import"] == {"saved": True, "activities": 4, "problem": None}
+    async with session_factory() as session:
+        periods = await ProjectActivityRepository(session).list_periods(uuid.UUID(response.json()["id"]))
+    assert [p.label for p in periods][:1] == ["March 28 - April 30, 2025"]
+
+
+async def test_uploading_the_baseline_to_a_project_saves_its_schedule(client, people, storage, session_factory) -> None:  # noqa: F811
+    project = await create_project(client, people["headers"]["ana"], "PRJ-AUTO-DOC")  # created without a file
+    sheet = (await client.get(sheet_url(project), headers=people["headers"]["ana"])).json()
+    assert (sheet["available"], sheet["has_baseline"], sheet["schedule_problem"]) == (False, False, None)
+    response = await client.post(
+        f"/api/v1/projects/{project}/documents", headers=people["headers"]["ana"],
+        data={"document_type": "pert_cpm"}, files={"file": ("pert-cpm.csv", schedule_csv(ACTIVITIES))},
+    )
+    assert response.status_code == 201, response.text
+    assert response.json()["schedule_import"] == {"saved": True, "activities": 4, "problem": None}
+    assert [code for code, _ in await saved_rows(session_factory, project)] == ["A", "B", "C", "D"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "problem"),
+    [
+        ("pert-cpm.pdf", PDF, "PDF files cannot be imported. Import the schedule from its Excel (.xlsx) or CSV version."),
+        ("pert-cpm.png", b"\x89PNG\r\n\x1a\n", "Only Excel (.xlsx) and CSV files can be imported. Choose the schedule's .xlsx or .csv file."),
+        ("pert-cpm.csv", schedule_csv([{"code": "A", "description": "x", "duration_days": 1, "predecessors": ["Z"]}]), "Some predecessors are not other items of the table"),
+    ],
+    ids=["pdf", "image", "unreadable-table"],
+)
+async def test_a_baseline_without_a_readable_schedule_is_still_uploaded(client, people, storage, session_factory, filename, content, problem) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": "PRJ-AUTO-NO"}, filename=filename, content=content)
+    assert response.status_code == 201, response.text  # the upload is kept
+    result = response.json()["schedule_import"]
+    assert (result["saved"], result["activities"]) == (False, 0)
+    assert result["problem"].startswith(problem)
+    project = response.json()["id"]
+    assert response.json()["pert_cpm"]["filename"] == filename
+    assert await saved_rows(session_factory, project) == []
+    # The sheet says why (by the file's type; an Excel or CSV file is re-read on Schedule setup).
+    sheet = (await client.get(sheet_url(project), headers=people["headers"]["ana"])).json()
+    assert (sheet["available"], sheet["has_baseline"]) == (False, True)
+    expected = problem if filename != "pert-cpm.csv" else "No schedule has been read from the baseline file yet."
+    assert sheet["schedule_problem"] == expected
+    # Schedule setup still imports it from a readable file.
+    assert (await save(client, people["headers"]["ana"], project)).status_code == 200
+
+
+async def test_a_failed_schedule_save_does_not_fail_the_upload(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811
+    async def failing_replace(self, project_id, activities, periods=None):
+        raise RuntimeError("database connection lost")
+
+    monkeypatch.setattr(ProjectActivityRepository, "replace", failing_replace)
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": "PRJ-AUTO-FAIL"}, filename="pert-cpm.csv", content=schedule_csv(ACTIVITIES))
+    monkeypatch.undo()
+    assert response.status_code == 201, response.text
+    assert response.json()["schedule_import"] == {"saved": False, "activities": 0, "problem": "The schedule could not be saved. Import it on Schedule setup."}
+    assert await saved_rows(session_factory, response.json()["id"]) == []
+    assert (await client.get(f"/api/v1/projects/{response.json()['id']}", headers=people["headers"]["ana"])).status_code == 200
+
+
 @pytest.mark.parametrize(
     "request_kwargs",
     [

@@ -607,16 +607,25 @@ def _read_table(
     return ImportedTable(sheet, header_row, columns, "predecessors" in found, imported, skipped, warnings, period_columns, periods)
 
 
+def file_type_problem(filename: str) -> str | None:
+    """Why a file of this type cannot be imported (by its name alone), or None for .xlsx/.csv."""
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if extension == "pdf":
+        return "PDF files cannot be imported. Import the schedule from its Excel (.xlsx) or CSV version."
+    if extension == "xls":
+        return "Old Excel files (.xls) cannot be read. Save the file as .xlsx or .csv and import it again."
+    if extension not in IMPORTABLE_TYPES:
+        return "Only Excel (.xlsx) and CSV files can be imported. Choose the schedule's .xlsx or .csv file."
+    return None
+
+
 def import_schedule_table(filename: str, content: bytes, project_start: date | None = None) -> ImportedTable:
     """The item table of a PERT-CPM .xlsx or .csv file, or ScheduleImportError. The project start
     date places relative period headers (Month 1, Week 2) and dates written without a year."""
     extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if extension == "pdf":
-        raise ScheduleImportError("PDF files cannot be imported. Import the schedule from its Excel (.xlsx) or CSV version.")
-    if extension == "xls":
-        raise ScheduleImportError("Old Excel files (.xls) cannot be read. Save the file as .xlsx or .csv and import it again.")
-    if extension not in IMPORTABLE_TYPES:
-        raise ScheduleImportError("Only Excel (.xlsx) and CSV files can be imported. Choose the schedule's .xlsx or .csv file.")
+    problem = file_type_problem(filename)
+    if problem is not None:
+        raise ScheduleImportError(problem)
     if len(content) > MAX_IMPORT_BYTES:
         raise ScheduleImportError(f"The file is too large to import ({MAX_IMPORT_BYTES // (1024 * 1024)} MB at most).")
     if not content:

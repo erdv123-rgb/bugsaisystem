@@ -263,8 +263,18 @@ class RemovedProjectMemberResponse(BaseModel):
 ProjectDocumentType = Literal["pert_cpm"]
 
 
+class ScheduleAutoImportResponse(BaseModel):
+    """The schedule read from a PERT-CPM baseline when it was uploaded: saved, or why not (the
+    upload itself is kept either way; Schedule setup imports it then)."""
+
+    saved: bool
+    activities: int
+    problem: str | None
+
+
 class ProjectDocumentResponse(BaseModel):
-    """A project document whose original file was stored (it is not parsed or indexed)."""
+    """A project document whose original file was stored unchanged. A PERT-CPM baseline's
+    schedule is read from it (schedule_import); it is not indexed."""
 
     file_id: str
     filename: str
@@ -275,6 +285,7 @@ class ProjectDocumentResponse(BaseModel):
     size_bytes: int
     uploaded_by: str
     upload_date: datetime
+    schedule_import: ScheduleAutoImportResponse | None = None
 
 
 class AssignableUserResponse(BaseModel):
@@ -300,6 +311,7 @@ class PertCpmBaseline(BaseModel):
 
 class ProjectDetailResponse(ProjectResponse):
     pert_cpm: PertCpmBaseline | None
+    schedule_import: ScheduleAutoImportResponse | None = None  # only when the project was created with its PERT-CPM
 
 
 class UpdateProjectLocationRequest(BaseModel):
@@ -950,6 +962,9 @@ class ProgressSheetResponse(BaseModel):
     available is False without PERT-CPM activities; every other field is then empty."""
 
     available: bool
+    has_baseline: bool  # the original PERT-CPM file is uploaded
+    # Without a schedule: why none was read from the baseline (a PDF or image cannot be read).
+    schedule_problem: str | None
     project_name: str
     location: str
     duration_days: int

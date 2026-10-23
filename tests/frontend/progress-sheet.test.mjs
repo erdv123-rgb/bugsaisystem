@@ -36,6 +36,9 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.equal(sheet.schedule_source, "import_bars");
     assert.equal(parseProgressSheet({ ...SHEET, planned_amount: null }).planned_amount, null); // weighted by duration
     assert.equal(parseProgressSheet({ available: false, project_name: "P" }).available, false);
+    const unread = parseProgressSheet({ available: false, project_name: "P", has_baseline: true, schedule_problem: "PDF files cannot be imported." });
+    assert.deepEqual([unread.has_baseline, unread.schedule_problem], [true, "PDF files cannot be imported."]);
+    assert.deepEqual([sheet.has_baseline, sheet.schedule_problem], [false, null]); // absent: no baseline, no problem
     assert.equal(parseProgressSheet({ available: true }), null);
   });
 

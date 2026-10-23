@@ -27,12 +27,12 @@ export default function PertCpmBaselineUpload({ projectId }: { projectId: string
       setProblem(response.message);
       return;
     }
-    router.refresh(); // the viewer shows the stored baseline
+    router.refresh(); // the viewer shows the stored baseline, the progress sheet its schedule
   }
 
   return (
     <form className="pr-upload" onSubmit={upload}>
-      <p>Upload the contractor&apos;s PERT-CPM after verifying it. It is stored unchanged as the project&apos;s baseline; later changes are uploaded as revisions.</p>
+      <p>Upload the contractor&apos;s PERT-CPM after verifying it. It is stored unchanged as the project&apos;s baseline, and its schedule is read from it when it is an Excel (.xlsx) or CSV file; later changes are uploaded as revisions.</p>
       <label>PERT-CPM file *<input type="file" accept={PERT_CPM_ACCEPT} onChange={(event) => setFile(event.target.files?.[0] ?? null)} disabled={busy} required /></label>
       <div><button type="submit" className="pd-small-button" disabled={busy}>{busy ? "Uploading…" : "Upload PERT-CPM baseline"}</button></div>
       {problem && <p className="pd-location-error" role="alert">{problem}</p>}

@@ -86,6 +86,7 @@ from rag_backend.api.schemas import (
     RemovedProjectMemberResponse,
     ImportedActivityResponse,
     ReviewRevisionRequest,
+    ScheduleAutoImportResponse,
     ScheduleImportResponse,
     SendLetterRequest,
     UpdateProjectLocationRequest,
@@ -232,7 +233,7 @@ from rag_backend.services.progress import (
 from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, build_sheet, logbook_counts
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
-from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, import_schedule_table
+from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
 from rag_backend.services.project_context import build_project_context
 from rag_backend.services.recommendation_service import RecommendationEngine, RecommendationUnavailableError
 from rag_backend.services.weather_advisory import MISSING_PROJECT_DATA, weather_advisories
@@ -1126,7 +1127,8 @@ async def remove_project_member(
 
 # --- Project documents ----------------------------------------------------------------
 # A project document (for now only the PERT-CPM baseline, uploaded by a manager) is stored
-# as the original file: it is not parsed, indexed or read in any way. Only a role allowed
+# unchanged as the original file and is not indexed. A PERT-CPM's schedule is read from it
+# right after the upload (.xlsx/.csv; _auto_import_schedule). Only a role allowed
 # for the document type may upload it (checked here, whatever the frontend sends), to a
 # project they may open. It is a project file: not listed or deletable in the document workspace.
 
@@ -1178,7 +1180,7 @@ async def upload_project_document(
         await db_session.rollback()
         await asyncio.to_thread(document_storage.delete, storage_key)
         raise
-    return ProjectDocumentResponse(
+    response = ProjectDocumentResponse(
         file_id=str(document.file_id),
         filename=document.filename,
         project_id=str(project.id),
@@ -1189,6 +1191,9 @@ async def upload_project_document(
         uploaded_by=current_user.username,
         upload_date=document.upload_date,
     )
+    if document_type == PERT_CPM:
+        response.schedule_import = await _auto_import_schedule(project.id, project.start_date, filename, content, current_user.username, db_session)
+    return response
 
 
 def _pert_cpm_baseline(document: DocumentMetadata) -> PertCpmBaseline:
@@ -1779,6 +1784,15 @@ async def replace_project_activities(
     table, schedule = await _read_schedule(project, filename, content)
 
     user = await _signed_in_account(current_user, db_session)
+    await _save_schedule(project, table, schedule, user.username, db_session)
+    response = await _activities_response(project, db_session)
+    # A changed plan changes the planned % and so the progress status.
+    await update_progress_status(project.id, db_session)
+    return response
+
+
+async def _save_schedule(project: Project, table: ImportedTable, schedule: ImportedSchedule, username: str, db_session: AsyncSession) -> None:
+    """Replace the project's activities and the bar chart's period headers with an imported schedule."""
     rows = [
         ProjectActivity(
             project_id=project.id, code=item.code, item_no=item.item_no, work_group=item.work_group,
@@ -1786,7 +1800,7 @@ async def replace_project_activities(
             unit=item.unit, quantity=item.quantity, unit_cost=item.unit_cost, amount=item.amount,
             work_setting=item.work_setting, planned_start=item.planned_start, planned_finish=item.planned_finish,
             total_float=item.total_float, is_critical=item.is_critical, sort_order=index,
-            source=SOURCE_BY_BASIS[schedule.basis], entered_by=user.username,
+            source=SOURCE_BY_BASIS[schedule.basis], entered_by=username,
         )
         for index, item in enumerate(schedule.activities)
     ]
@@ -1795,10 +1809,30 @@ async def replace_project_activities(
         for index, period in enumerate(table.periods)
     ]
     await ProjectActivityRepository(db_session).replace(project.id, rows, periods)
-    response = await _activities_response(project, db_session)
-    # A changed plan changes the planned % and so the progress status.
-    await update_progress_status(project.id, db_session)
-    return response
+
+
+async def _auto_import_schedule(
+    project_id: uuid.UUID, project_start: date, filename: str, content: bytes, username: str, db_session: AsyncSession
+) -> ScheduleAutoImportResponse:
+    """Read and save the schedule of a PERT-CPM baseline just uploaded, with the same import as
+    Schedule setup. Never fails the upload: a file that cannot be read (a PDF or image, no item
+    table) or a failed save is reported, and Schedule setup imports it then."""
+    try:
+        table = await asyncio.to_thread(import_schedule_table, filename, content, project_start)
+        schedule = await asyncio.to_thread(build_schedule, table, project_start)
+    except ScheduleImportError as error:
+        return ScheduleAutoImportResponse(saved=False, activities=0, problem=str(error))
+    try:
+        project = await db_session.get(Project, project_id)
+        if project is None:
+            raise LookupError("project not found")
+        await _save_schedule(project, table, schedule, username, db_session)
+    except Exception as error:
+        await db_session.rollback()
+        logger.error("Schedule of project %s could not be saved from its PERT-CPM baseline: %s", project_id, error)
+        return ScheduleAutoImportResponse(saved=False, activities=0, problem="The schedule could not be saved. Import it on Schedule setup.")
+    await update_progress_status(project_id, db_session)
+    return ScheduleAutoImportResponse(saved=True, activities=len(schedule.activities), problem=None)
 
 
 @router.post("/projects/{project_id}/activities/import", response_model=ScheduleImportResponse)
@@ -1933,9 +1967,9 @@ async def generate_project_recommendations(
 
 # --- Project with its PERT-CPM ----------------------------------------------------------
 # A manager creates a project together with its PERT-CPM: the basic project details are
-# typed in the form (the file itself is never read) and the original file becomes the
-# baseline, in one commit. Managers open every project, so no member is added; members are
-# assigned afterwards with the existing rules.
+# typed in the form (never read from the file) and the original file becomes the baseline,
+# in one commit. The schedule is then read from the file (_auto_import_schedule). Managers open
+# every project, so no member is added; members are assigned afterwards with the existing rules.
 
 _PROJECT_FORM_FIELDS = ("project_code", "name", "location", "start_date", "end_date", "latitude", "longitude", "status")
 
@@ -2015,7 +2049,9 @@ async def create_project_from_pert_cpm(
         raise
 
     await db_session.refresh(document)
-    return ProjectDetailResponse(**_project_response(project).model_dump(), pert_cpm=_pert_cpm_baseline(document))
+    response = ProjectDetailResponse(**_project_response(project).model_dump(), pert_cpm=_pert_cpm_baseline(document))
+    response.schedule_import = await _auto_import_schedule(project.id, project.start_date, filename, content, current_user.username, db_session)
+    return response
 
 
 # --- Daily Construction Logbook (OCR) -------------------------------------------------------
@@ -2730,8 +2766,14 @@ async def get_progress_sheet(
     not the logbook lines (they see no logbooks)."""
     project = await _accessible_project(project_id, current_user, db_session)
     activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    baseline = None if activities else await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
+    problem = None
+    if baseline is not None:
+        # A PDF or image baseline cannot be read; an .xlsx/.csv one was not read (uploaded before
+        # the automatic import) or could not be (Schedule setup shows why).
+        problem = file_type_problem(baseline.filename) or "No schedule has been read from the baseline file yet."
     empty = ProgressSheetResponse(
-        available=False, project_name=project.name, location=project.location, duration_days=(project.end_date - project.start_date).days + 1,
+        available=False, has_baseline=bool(activities) or baseline is not None, schedule_problem=problem, project_name=project.name, location=project.location, duration_days=(project.end_date - project.start_date).days + 1,
         project_start=project.start_date, project_end=project.end_date, first_day=None, total_days=0, weighting=None,
         latest_verified_date=None, verified_logbooks=0, total_cost=None, periods_from_file=False, schedule_source=None, shows_logbook_lines=False,
         periods=[], rows=[], planned_percent=[], planned_cumulative=[], planned_amount=None, planned_amount_cumulative=None,
@@ -2769,6 +2811,6 @@ async def get_progress_sheet(
         equipment_order=EQUIPMENT_TYPES,
     )
     return ProgressSheetResponse(
-        available=True, periods_from_file=bool(stored), schedule_source=activities[0].source,
+        available=True, has_baseline=True, schedule_problem=None, periods_from_file=bool(stored), schedule_source=activities[0].source,
         shows_logbook_lines=current_user.role in LOGBOOK_VIEWER_ROLES, **asdict(sheet),
     )

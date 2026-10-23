@@ -10,9 +10,17 @@ import "@/styles/dashboards/pert-cpm-progress.css";
 type Props = {
   projectId: string;
   sheet: ProgressSheet | { error: string };
-  /** A manager, with the original PERT-CPM file uploaded: Schedule setup is offered. */
+  /** A manager, with the original PERT-CPM file uploaded: Schedule setup is offered while no schedule could be read from it. */
   canSetUp: boolean;
 };
+
+// Why the sheet is still empty. The schedule is read from the baseline when it is uploaded;
+// Schedule setup is only for a baseline it could not be read from.
+function emptyMessage(sheet: ProgressSheet, canSetUp: boolean): string {
+  if (!sheet.has_baseline) return "No PERT-CPM baseline yet. Its schedule is read automatically when the manager uploads the PERT-CPM Excel (.xlsx) or CSV file.";
+  const problem = sheet.schedule_problem ?? "No schedule has been read from the baseline file yet.";
+  return `${problem} ${canSetUp ? "Import the schedule on Schedule setup." : "The manager imports it on Schedule setup."}`;
+}
 
 const ITEM_HEADERS = ["Item No.", "Work Description", "Unit", "Quantity", "Discounted Unit Cost", "Discounted Contract Amount", "wt%", "No. of Days"];
 
@@ -22,16 +30,14 @@ const ITEM_HEADERS = ["Item No.", "Work Description", "Unit", "Quantity", "Disco
 // and equipment from the verified logbooks. Every number comes from the backend
 // (services/progress_sheet.py); periods after the latest verified logbook stay blank.
 export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
-  const setup = canSetUp && (
-    <Link className="pa-button-link" href={scheduleSetupUrl(projectId)}>{"error" in sheet || !sheet.available ? "Set up schedule" : "Re-import schedule"}</Link>
-  );
   if ("error" in sheet || !sheet.available) {
+    const setup = canSetUp && !("error" in sheet) && sheet.has_baseline && (
+      <Link className="pa-button-link" href={scheduleSetupUrl(projectId)}>Set up schedule</Link>
+    );
     return (
       <section className="pd-card" aria-label="PERT-CPM progress">
         <div className="pd-card-head"><h2>PERT-CPM progress</h2>{setup}</div>
-        <p className="pd-card-empty">
-          {"error" in sheet ? sheet.error : canSetUp ? "No schedule has been imported yet. Use “Set up schedule” to import it from the contractor's PERT-CPM Excel or CSV file." : "No schedule has been imported yet. The manager imports it from the contractor's PERT-CPM file."}
-        </p>
+        <p className="pd-card-empty">{"error" in sheet ? sheet.error : emptyMessage(sheet, canSetUp)}</p>
       </section>
     );
   }
@@ -73,7 +79,7 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
 
   return (
     <section className="pd-card ps" aria-label="PERT-CPM progress">
-      <div className="pd-card-head"><h2>PERT-CPM progress</h2>{setup}</div>
+      <div className="pd-card-head"><h2>PERT-CPM progress</h2></div>
       <div className="ps-head">
         <p>Name of Project : <strong>{sheet.project_name.toUpperCase()}</strong></p>
         <p>Location : <strong>{sheet.location}</strong></p>

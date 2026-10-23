@@ -59,14 +59,18 @@ describe("activities on the project page", () => {
     assert.match(source("src/components/ScheduleImport.tsx"), /<td>\{floatLabel\(activity\)\}<\/td>/); // float in the import preview
   });
 
-  it("offers Schedule setup to managers only, with the original file uploaded first", () => {
+  it("offers Schedule setup to managers only, and only while no schedule could be read from the baseline", () => {
     assert.equal(canEditActivities("manager"), true);
     for (const role of ["admin", "site_engineer", "contractor", "pending"]) assert.equal(canEditActivities(role), false, role);
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
     assert.match(page, /<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\} canSetUp=\{canEditActivities\(user\.role\) && project\.pert_cpm !== null\} \/>/);
     const sheet = source("src/components/PertCpmProgress.tsx");
-    assert.match(sheet, /const setup = canSetUp && \(/);
-    assert.match(sheet, /"error" in sheet \|\| !sheet\.available \? "Set up schedule" : "Re-import schedule"/);
+    // The schedule is read when the baseline is uploaded: no "Re-import schedule" once it exists.
+    assert.match(sheet, /const setup = canSetUp && !\("error" in sheet\) && sheet\.has_baseline && \(/);
+    assert.doesNotMatch(sheet, /Re-import schedule/);
+    assert.match(sheet, /Its schedule is read automatically when the manager uploads the PERT-CPM Excel \(\.xlsx\) or CSV file\./);
+    assert.match(sheet, /sheet\.schedule_problem \?\?/); // the backend says why none was read
+    assert.match(source("src/components/PertCpmBaselineUpload.tsx"), /its schedule is read from it when it is an Excel \(\.xlsx\) or CSV file/);
     const setup = source("src/app/dashboard/projects/[projectId]/schedule/page.tsx");
     assert.match(setup, /if \(user\.role === "pending"\) redirect\("\/dashboard\/pending"\)/);
     assert.match(setup, /if \(!canEditActivities\(user\.role\)\) redirect\(`\/dashboard\/projects\/\$\{project\.id\}`\)/);
