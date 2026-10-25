@@ -7,12 +7,15 @@ import {
   curveGeometry,
   formatPercent,
   formatSigned,
+  hasApprovedWorkDays,
   logbookLinksUrl,
   logbookLinkUrl,
   MATCH_LINES_ANCHOR,
   matchLinesPath,
   nearestIndex,
+  NO_APPROVED_LOGBOOK,
   parseProjectProgress,
+  plannedOnly,
   PROGRESS_STATUS_LABELS,
   statusRule,
   WEIGHTING_LABELS,
@@ -98,6 +101,30 @@ describe("reading the backend's answers", () => {
     }
     assert.equal(parseProjectProgress({ available: true, as_of: "2026-01-10", status: "early", thresholds: {} }).status, null);
     assert.equal(parseProjectProgress({ as_of: "x" }), null);
+  });
+
+  it("shows '—' for actual, slippage and status, and the planned line only, before the first approved match", () => {
+    const base = { available: true, as_of: "2026-01-10", status: "behind", thresholds: {}, actual_percent: 0, slippage: -40 };
+    const none = parseProjectProgress({ ...base, activities: [{ code: "A1", planned_percent: 40, actual_percent: 0, work_days: 0 }] });
+    assert.equal(hasApprovedWorkDays(none), false);
+    const one = parseProjectProgress({
+      ...base, activities: [{ code: "A1", planned_percent: 40, actual_percent: 10, work_days: 1 }, { code: "B2", planned_percent: 0, actual_percent: 0, work_days: 0 }],
+    });
+    assert.equal(hasApprovedWorkDays(one), true);
+    const points = [{ day: "2026-01-05", planned: 0, actual: 0, logbook: true }, { day: "2026-01-06", planned: 50, actual: 0, logbook: false }];
+    const planned = plannedOnly(points);
+    assert.deepEqual(planned, [{ day: "2026-01-05", planned: 0, actual: null, logbook: false }, { day: "2026-01-06", planned: 50, actual: null, logbook: false }]);
+    assert.equal(curveGeometry(planned, 200, 100).actual, ""); // no actual line
+    assert.deepEqual(curveGeometry(planned, 200, 100).logbooks, []); // no actual points
+    assert.equal(points[0].actual, 0); // the backend's values themselves are untouched
+    assert.equal(NO_APPROVED_LOGBOOK, "No approved logbook yet");
+
+    const section = source("src/components/ProjectProgress.tsx");
+    assert.match(section, /const recorded = ready !== null && hasApprovedWorkDays\(ready\);/);
+    assert.match(section, /\{ready\?\.status && !recorded && <strong className="pg-status" title=\{NO_APPROVED_LOGBOOK\}>—<\/strong>\}/);
+    assert.match(section, /<div><dt>Actual<\/dt><dd>— <small>\{NO_APPROVED_LOGBOOK\}<\/small><\/dd><\/div>/);
+    assert.match(section, /<div><dt>Slippage<\/dt><dd>—<\/dd><\/div>/);
+    assert.match(section, /<ProgressCurve points=\{recorded \? ready\.curve : plannedOnly\(ready\.curve\)\} asOf=\{ready\.as_of\} \/>/);
   });
 
   it("lists the verified logbooks never matched, each linking to its Match lines panel", () => {

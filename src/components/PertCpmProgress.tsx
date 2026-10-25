@@ -2,7 +2,7 @@ import Link from "next/link";
 import { formatProjectDate } from "@/lib/project-home";
 import { SCHEDULE_SOURCE_LABELS, scheduleSetupUrl } from "@/lib/project-activities";
 import type { ScheduleSource } from "@/lib/project-activities";
-import { BLANK_SHEET, periodWidth, segment, sheetLines, sheetMoney, sheetPercent, workDayNote } from "@/lib/progress-sheet";
+import { BLANK_SHEET, periodWidth, segment, sheetHasWorkDays, sheetLines, sheetMoney, sheetPercent, workDayNote } from "@/lib/progress-sheet";
 import type { ProgressSheet, SheetResource } from "@/lib/progress-sheet";
 import "@/styles/dashboards/project-activities.css";
 import "@/styles/dashboards/pert-cpm-progress.css";
@@ -43,6 +43,9 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
   }
 
   const blank = !sheet.available;
+  // Before the first approved logbook match: "—" under each item and blank ACTUAL rows, not 0%.
+  const recorded = sheetHasWorkDays(sheet);
+  const actualValues = (values: (number | null)[] | null) => (recorded ? values : null);
   const { periods } = sheet;
   const span = ITEM_HEADERS.length;
   const periodCells = () => periods.map((period) => <td key={period.label} />);
@@ -154,7 +157,11 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
                       <summary>
                         {row.description}
                         {row.late_critical && <strong className="ps-flag"> ▲ late critical</strong>}
-                        <span className="ps-muted"> · actual {sheetPercent(row.actual_percent)}, {row.work_days.length} work {row.work_days.length === 1 ? "day" : "days"}</span>
+                        {recorded ? (
+                          <span className="ps-muted"> · actual {sheetPercent(row.actual_percent)}, {row.work_days.length} work {row.work_days.length === 1 ? "day" : "days"}</span>
+                        ) : (
+                          <span className="ps-muted"> · —</span>
+                        )}
                       </summary>
                       <div className="ps-days">
                         <p><em>Estimated from verified daily logbooks.</em> Planned {formatProjectDate(row.planned_start)} – {formatProjectDate(row.planned_finish)}.</p>
@@ -216,10 +223,10 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
             {percentRow("PLANNED · Percent Cumulative Planned Accomplishment", sheet.planned_cumulative, "ps-planned")}
             {moneyRow("PLANNED · Planned Accomplishment", sheet.planned_amount, "ps-planned")}
             {moneyRow("PLANNED · Cumulative Planned Accomplishment", sheet.planned_amount_cumulative, "ps-planned")}
-            {percentRow("ACTUAL · Percent Actual Accomplishment", sheet.actual_percent, "ps-actual")}
-            {percentRow("ACTUAL · Percent Cumulative Actual Accomplishment", sheet.actual_cumulative, "ps-actual")}
-            {moneyRow("ACTUAL · Actual Accomplishment", sheet.actual_amount, "ps-actual")}
-            {moneyRow("ACTUAL · Cumulative Actual Accomplishment", sheet.actual_amount_cumulative, "ps-actual")}
+            {percentRow("ACTUAL · Percent Actual Accomplishment", actualValues(sheet.actual_percent) ?? [], "ps-actual")}
+            {percentRow("ACTUAL · Percent Cumulative Actual Accomplishment", actualValues(sheet.actual_cumulative) ?? [], "ps-actual")}
+            {moneyRow("ACTUAL · Actual Accomplishment", actualValues(sheet.actual_amount), "ps-actual")}
+            {moneyRow("ACTUAL · Cumulative Actual Accomplishment", actualValues(sheet.actual_amount_cumulative), "ps-actual")}
             <tr className="ps-muted-row">
               <th scope="row" colSpan={span} className="ps-label">Verified daily logbooks in the period</th>
               {periods.map((_, index) => <td key={index} className="ps-num">{sheet.logbook_days[index] ?? ""}</td>)}

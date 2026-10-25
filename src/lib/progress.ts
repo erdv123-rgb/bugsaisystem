@@ -201,6 +201,18 @@ export function parseProjectProgress(raw: unknown): ProjectProgress | null {
   };
 }
 
+// --- Before the first approved logbook match ---------------------------------------------------------
+
+/** Whether any work day (an approved logbook match) is counted yet. Before the first one the
+ *  actual values are shown as "—" or blank, never as 0%; the backend's numbers are unchanged. */
+export const hasApprovedWorkDays = (progress: Pick<ProjectProgress, "activities">) => progress.activities.some((activity) => activity.work_days > 0);
+
+/** The S-curve with the planned line only: no actual line and no logbook dots. */
+export const plannedOnly = (points: CurvePoint[]): CurvePoint[] => points.map((point) => ({ ...point, actual: null, logbook: false }));
+
+/** Shown instead of the actual figures before the first approved logbook match. */
+export const NO_APPROVED_LOGBOOK = "No approved logbook yet";
+
 // --- Labels ----------------------------------------------------------------------------------------
 
 export const PROGRESS_STATUS_LABELS: Record<ProgressStatus, string> = {

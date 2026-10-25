@@ -130,6 +130,10 @@ export function parseProgressSheet(raw: unknown): ProgressSheet | null {
   };
 }
 
+/** Whether any work day (an approved logbook match) is counted yet; before the first one the
+ *  sheet shows "—" under each item and leaves the ACTUAL rows blank, never 0%. */
+export const sheetHasWorkDays = (sheet: Pick<ProgressSheet, "rows">) => sheet.rows.some((row) => row.work_days.length > 0);
+
 /** The item rows with a group heading row before each change of work group (as on the form). */
 export function sheetLines(rows: SheetRow[]): ({ kind: "group"; label: string } | { kind: "item"; row: SheetRow })[] {
   const lines: ({ kind: "group"; label: string } | { kind: "item"; row: SheetRow })[] = [];

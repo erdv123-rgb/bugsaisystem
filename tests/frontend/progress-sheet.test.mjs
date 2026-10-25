@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { curveGeometry } from "../../src/lib/progress.ts";
-import { BLANK_SHEET, parseProgressSheet, periodWidth, segment, sheetLines, sheetMoney, sheetPercent, workDayNote } from "../../src/lib/progress-sheet.ts";
+import { BLANK_SHEET, parseProgressSheet, periodWidth, segment, sheetHasWorkDays, sheetLines, sheetMoney, sheetPercent, workDayNote } from "../../src/lib/progress-sheet.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
@@ -94,6 +94,26 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.match(css, /--ps-paper: #ffffff;/); // the sheet sets its own paper and ink
   });
 
+  it("shows no actual values before the first approved logbook match, and everything once one exists", () => {
+    const none = parseProgressSheet({ ...SHEET, rows: [row("A", "I GENERAL", { actual_percent: 0, actual_periods: [0, null] })] });
+    assert.equal(sheetHasWorkDays(none), false);
+    const day = { log_date: "2026-03-22", day: 2, weather_factor: 1, heavy_rain_hours: 0, credit: 10, completed: false, lines: [] };
+    // One approved work day on one activity: the others show their real 0%.
+    const one = parseProgressSheet({ ...SHEET, rows: [row("A", "I GENERAL", { work_days: [day] }), row("B", "II EARTHWORKS", { actual_percent: 0 })] });
+    assert.equal(sheetHasWorkDays(one), true);
+    const sheet = source("src/components/PertCpmProgress.tsx");
+    assert.match(sheet, /const recorded = sheetHasWorkDays\(sheet\);/);
+    assert.match(sheet, /<span className="ps-muted"> · —<\/span>/); // "—" under each item, not "actual 0%, 0 work days"
+    // The four ACTUAL rows stay blank (no values at all) until then.
+    for (const field of ["actual_percent", "actual_cumulative"]) {
+      assert.match(sheet, new RegExp(`actualValues\\(sheet\\.${field}\\) \\?\\? \\[\\]`), field);
+    }
+    for (const field of ["actual_amount", "actual_amount_cumulative"]) {
+      assert.match(sheet, new RegExp(`moneyRow\\("ACTUAL · [^"]+", actualValues\\(sheet\\.${field}\\)`), field);
+    }
+    assert.match(sheet, /const actualValues = \(values: \(number \| null\)\[\] \| null\) => \(recorded \? values : null\);/);
+  });
+
   it("shows the blank official form before a schedule exists, with the backend's calendar months", () => {
     assert.deepEqual(BLANK_SHEET, { rows: 18, manpower: 6, equipment: 4 }); // as on the blank PERT-CPM under Forms
     const sheet = source("src/components/PertCpmProgress.tsx");
@@ -111,11 +131,11 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.match(page, /<ProjectProgress progress=\{progress\} projectId=\{project\.id\}>\s*<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\}[^>]*\/>\s*<\/ProjectProgress>/);
     assert.match(source("src/components/PertCpmProgress.tsx"), /const TITLE = "Activities: planned vs\. actual \(PERT-CPM\)";/);
     const section = source("src/components/ProjectProgress.tsx");
-    const order = ["<Figures progress={ready} projectId={projectId} />", '<div className="pg-part">{children}</div>', "S-curve</h3>"].map((part) => section.indexOf(part));
+    const order = ["<Figures progress={ready} projectId={projectId} recorded={recorded} />", '<div className="pg-part">{children}</div>', "S-curve</h3>"].map((part) => section.indexOf(part));
     assert.ok(order.every((index) => index > 0), String(order));
     assert.deepEqual([...order].sort((a, b) => a - b), order);
     // The S-curve only from the backend's daily values; without them a message, never a placeholder chart.
-    assert.match(section, /\{ready && ready\.curve\.length > 0 \? \(\s*<>\s*<ProgressCurve points=\{ready\.curve\} asOf=\{ready\.as_of\} \/>/);
+    assert.match(section, /\{ready && ready\.curve\.length > 0 \? \(\s*<>\s*<ProgressCurve points=\{recorded \? ready\.curve : plannedOnly\(ready\.curve\)\} asOf=\{ready\.as_of\} \/>/);
     assert.match(section, /No S-curve yet\. It is drawn only from the baseline PERT-CPM schedule and the verified daily logbooks/);
     assert.equal((section.match(/<section /g) ?? []).length, 1); // one section, not separate cards
     assert.match(source("src/lib/projects.ts"), /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/progress\/sheet`\)/);
