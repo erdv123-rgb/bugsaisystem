@@ -36,7 +36,7 @@ from sqlalchemy import event  # noqa: E402
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine  # noqa: E402
 
 from rag_backend.api import routes  # noqa: E402
-from rag_backend.database.postgres import Base, get_db_session  # noqa: E402
+from rag_backend.database.postgres import Base, get_db_session, get_session_factory  # noqa: E402
 from rag_backend.database.repositories import UserRepository  # noqa: E402
 from rag_backend.main import app  # noqa: E402
 from rag_backend.services.auth_service import hash_password  # noqa: E402
@@ -139,6 +139,7 @@ async def client(session_factory, vector_store):
 
     app.dependency_overrides = {
         get_db_session: test_db_session,
+        get_session_factory: lambda: session_factory,
         routes.get_parser_service: FakeParser,
         routes.get_embedding_service: FakeEmbeddingService,
         routes.get_vector_store_service: lambda: vector_store,

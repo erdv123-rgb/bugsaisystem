@@ -99,6 +99,8 @@ LINE_LINK_ACTIONS: tuple[str, ...] = ("created", "updated", "removed")
 # line's text says so, and the site engineer's decision on the proposal.
 LINE_MATCH_HINTS: tuple[str, ...] = ("started", "ongoing", "completed")
 LINE_MATCH_DECISIONS: tuple[str, ...] = ("pending", "approved", "changed", "rejected", "not_activity")
+# The AI matching of a verified logbook's lines, run in the background (daily_logbooks.matching_status).
+LINE_MATCHING_STATUSES: tuple[str, ...] = ("idle", "running", "done", "failed")
 # When the project's progress status changes to far ahead, ahead, behind or critical, these
 # members of the project are notified (contractor_notifications, kind "progress_status").
 PROGRESS_NOTIFICATION_ROLES: tuple[str, ...] = (CONTRACTOR,)

@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -670,6 +670,80 @@ class DailyLogbookRepository:
         await self.session.refresh(logbook)
         return logbook
 
+    async def claim_matching(self, logbook: DailyLogbook, *, now: datetime, stale_before: datetime) -> datetime | None:
+        """Mark the line matching as running, in one atomic update, unless a run whose last sign
+        of life (heartbeat) is after stale_before is still running. The start time identifies
+        this run; None when another run is active. The failed lines of the previous run are
+        kept (the run reads them to redo only those). updated_at is kept: the logbook's values
+        do not change."""
+        try:
+            result = await self.session.execute(
+                update(DailyLogbook)
+                .where(
+                    DailyLogbook.id == logbook.id,
+                    or_(
+                        DailyLogbook.matching_status != "running",
+                        DailyLogbook.matching_heartbeat_at.is_(None),
+                        DailyLogbook.matching_heartbeat_at < stale_before,
+                    ),
+                )
+                .values(
+                    matching_status="running", matching_error=None, matching_started_at=now, matching_heartbeat_at=now,
+                    matching_finished_at=None, updated_at=DailyLogbook.updated_at,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            claimed = result.rowcount == 1
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(logbook)
+        return now if claimed else None
+
+    async def matching_progress(self, logbook_id: uuid.UUID, *, started_at: datetime, failed_lines: list | None = None) -> bool:
+        """A sign of life of the run that started at started_at (after each batch), optionally
+        with the lines failed so far. False when that run was cut off and another one started:
+        it should stop."""
+        values: dict = {"matching_heartbeat_at": datetime.now(timezone.utc), "updated_at": DailyLogbook.updated_at}
+        if failed_lines is not None:
+            values["matching_failed_lines"] = failed_lines
+        try:
+            result = await self.session.execute(
+                update(DailyLogbook)
+                .where(DailyLogbook.id == logbook_id, DailyLogbook.matching_started_at == started_at)
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        return result.rowcount == 1
+
+    async def finish_matching(
+        self, logbook_id: uuid.UUID, *, started_at: datetime, error: str | None, failed_lines: list | None = None
+    ) -> None:
+        """Record the end of the run that started at started_at ("done", or "failed" with the
+        reason and the lines that failed). A run that was cut off and started again meanwhile
+        changes nothing."""
+        now = datetime.now(timezone.utc)
+        try:
+            await self.session.execute(
+                update(DailyLogbook)
+                .where(DailyLogbook.id == logbook_id, DailyLogbook.matching_started_at == started_at)
+                .values(
+                    matching_status="failed" if error else "done", matching_error=error,
+                    matching_failed_lines=failed_lines or None, matching_finished_at=now, matching_heartbeat_at=now,
+                    updated_at=DailyLogbook.updated_at,
+                )
+                .execution_options(synchronize_session=False)
+            )
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
     async def delete_draft(self, logbook: DailyLogbook) -> bool:
         """Remove an unverified logbook and its scan's row (False when it was verified meanwhile)."""
         try:
@@ -926,9 +1000,12 @@ class LogbookLineMatchRepository:
         result = await self.session.execute(select(LogbookLineMatch).where(LogbookLineMatch.logbook_id == logbook_id))
         return list(result.scalars().all())
 
-    async def replace_pending(self, logbook_id: uuid.UUID, matches: list[LogbookLineMatch]) -> None:
-        """Store a new matching of the logbook in one commit. Lines the site engineer already
-        decided on keep their match and decision; every other line gets the new match."""
+    async def replace_pending(self, logbook_id: uuid.UUID, lines: set[tuple[str, int]], matches: list[LogbookLineMatch]) -> None:
+        """Store a new matching of these lines (category, line index; one batch) in one commit.
+        Lines the site engineer already decided on keep their match and decision; every other
+        of these lines gets the new match. The logbook's other lines are not touched."""
+        if not lines:
+            return
         try:
             decided = {
                 (row.category, row.line_index)
@@ -936,9 +1013,15 @@ class LogbookLineMatchRepository:
                 if row.decision != "pending"
             }
             await self.session.execute(
-                delete(LogbookLineMatch).where(LogbookLineMatch.logbook_id == logbook_id, LogbookLineMatch.decision == "pending")
+                delete(LogbookLineMatch).where(
+                    LogbookLineMatch.logbook_id == logbook_id,
+                    LogbookLineMatch.decision == "pending",
+                    or_(*(and_(LogbookLineMatch.category == category, LogbookLineMatch.line_index == index) for category, index in lines)),
+                )
             )
-            self.session.add_all([match for match in matches if (match.category, match.line_index) not in decided])
+            self.session.add_all([
+                match for match in matches if (match.category, match.line_index) in lines and (match.category, match.line_index) not in decided
+            ])
             await self.session.commit()
         except Exception:
             await self.session.rollback()

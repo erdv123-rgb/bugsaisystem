@@ -7,10 +7,13 @@ import {
   buildLinkBody,
   formatConfidence,
   initialChoice,
+  LINE_MATCH_FAILED,
   lineBody,
   lineState,
   logbookMatchesUrl,
   logbookRejectUrl,
+  MATCHING_POLL_MS,
+  matchingView,
   NOT_ACTIVITY,
   parseLogbookLinks,
   proposedBatch,
@@ -89,9 +92,42 @@ describe("the AI's matches and the site engineer's decisions", () => {
     assert.equal(parseLogbookLinks({ linkable: true }), null);
   });
 
-  it("tells the site engineer after verifying whether the lines were matched", () => {
-    assert.match(verifiedMessage("matched"), /^Logbook verified\..*The AI matched its activity lines.*approve, change or reject/);
-    assert.match(verifiedMessage("unavailable"), /could not match its activity lines right now: use "Match lines"/);
+  it("reads the background matching's status and its reason", () => {
+    const parse = (changes) => parseLogbookLinks({ logbook_id: LOGBOOK_ID, linkable: true, ...changes });
+    assert.deepEqual([parse({ matching_status: "running" }).matching_status, parse({}).matching_status, parse({ matching_status: "x" }).matching_status], ["running", "idle", "idle"]);
+    const failed = parse({ matching_status: "failed", matching_error: "Gemini daily limit reached, try again tomorrow." });
+    assert.equal(failed.matching_error, "Gemini daily limit reached, try again tomorrow.");
+    assert.equal(parse({ matching_status: "done", matching_error: "old" }).matching_error, null); // a reason only when failed
+  });
+
+  it("marks the lines whose batch failed (Match again redoes only those)", () => {
+    const parsed = parseLogbookLinks({
+      logbook_id: LOGBOOK_ID, linkable: true, matching_status: "failed",
+      matching_error: "The AI service was too slow. Try again. 4 of 10 lines could not be matched; Match again redoes only those.",
+      lines: [line(0, { match: match() }), line(1, { match_failed: true }), line(2, { match_failed: "yes" })],
+    });
+    assert.deepEqual(parsed.lines.map((item) => item.match_failed), [false, true, false]);
+    assert.match(matchingView(parsed).error, /^The AI service was too slow\. Try again\. 4 of 10 lines could not be matched/);
+    assert.equal(matchingView(parsed).button, "Match again");
+    assert.equal(LINE_MATCH_FAILED, "The AI could not match this line.");
+    const panel = source("src/components/LogbookActivityLinks.tsx");
+    assert.match(panel, /\{line\.match_failed && !line\.link && <p className="pd-location-error">\{LINE_MATCH_FAILED\}<\/p>\}/);
+  });
+
+  it("shows running (with polling), done, failed with its reason and Match again", () => {
+    const view = (matched, matching_status, matching_error = null) => matchingView({ matched, matching_status, matching_error });
+    assert.deepEqual(view(false, "running"), { running: true, message: "Matching lines with the PERT-CPM…", error: "", button: "Match lines" });
+    assert.deepEqual(view(true, "done"), { running: false, message: "", error: "", button: "Match again" });
+    assert.deepEqual(view(false, "failed", "Gemini daily limit reached, try again tomorrow."), {
+      running: false, message: "", error: "Gemini daily limit reached, try again tomorrow.", button: "Match again",
+    });
+    assert.match(view(false, "failed").error, /The AI matching failed\. Try again/); // no reason given
+    assert.deepEqual(view(false, "idle"), { running: false, message: "", error: "", button: "Match lines" });
+    assert.equal(MATCHING_POLL_MS, 3000);
+  });
+
+  it("tells the site engineer after verifying that the lines are being matched", () => {
+    assert.match(verifiedMessage("started"), /^Logbook verified\..*The AI is matching its activity lines to the PERT-CPM below.*approve, change or reject/);
     assert.equal(verifiedMessage("not_needed"), "Logbook verified. It is now part of the project's monitoring data.");
     assert.equal(verifiedMessage(undefined), "Logbook verified. It is now part of the project's monitoring data.");
   });
@@ -122,7 +158,14 @@ describe("routes and the panel", () => {
 
   it("never approves by itself: every change is a button the site engineer presses", () => {
     const panel = source("src/components/LogbookActivityLinks.tsx");
-    assert.doesNotMatch(panel, /useEffect/);
+    // The one effect only reads the lines again while the matching runs (GET, every 3 s, stopped after).
+    assert.equal((panel.match(/useEffect\(/g) ?? []).length, 1);
+    const poll = panel.slice(panel.indexOf("useEffect("), panel.indexOf("}, [matching.running"));
+    assert.match(poll, /if \(!matching\.running\) return;/);
+    assert.match(poll, /requestJson<unknown>\(logbookLinksUrl\(projectId, links\.logbook_id\), \{ cache: "no-store" \}/);
+    assert.match(poll, /window\.setInterval\(/);
+    assert.match(poll, /MATCHING_POLL_MS\);\s*return \(\) => window\.clearInterval\(timer\);/);
+    assert.doesNotMatch(poll, /method|json\(|send\(/);
     assert.match(panel, /onClick=\{\(\) => approve\(line\)\}/);
     assert.match(panel, /onClick=\{approveAll\}/);
     assert.match(panel, /onClick=\{\(\) => reject\(line\)\}/);
@@ -133,8 +176,21 @@ describe("routes and the panel", () => {
   it("offers Match lines when the AI has not matched the lines, Match again otherwise", () => {
     const panel = source("src/components/LogbookActivityLinks.tsx");
     assert.match(panel, /\{!links\.matched && \(/);
-    assert.match(panel, /"Match lines"/);
+    assert.match(panel, /matching\.button/);
     assert.match(panel, /"Match again"/);
     assert.match(source("src/components/LogbookReview.tsx"), /verifiedMessage\(response\.data\.line_matching\)/);
+  });
+
+  it("shows the matching's state to everyone, and keeps the dropdowns usable while it runs", () => {
+    const panel = source("src/components/LogbookActivityLinks.tsx");
+    assert.match(panel, /\{matching\.message && <p className="pd-card-note" role="status">\{matching\.message\}<\/p>\}/);
+    assert.match(panel, /\{matching\.error && <p className="pd-location-error" role="alert">\{matching\.error\}<\/p>\}/);
+    assert.ok(panel.indexOf("matching.message &&") < panel.indexOf("{editing && ("), "shown outside the editing controls");
+    // Only the match buttons wait for the run; the activity dropdown and Approve do not.
+    assert.equal((panel.match(/disabled=\{busy !== "" \|\| matching\.running\}/g) ?? []).length, 2);
+    assert.match(panel, /<select value=\{choice\} .*disabled=\{busy !== ""\}>\n/);
+    // Choices the site engineer made are kept when new proposals arrive.
+    assert.match(panel, /useState<Record<string, string>>\(\{\}\)/);
+    assert.match(panel, /send\(MATCHING, \[\], logbookMatchesUrl/);
   });
 });

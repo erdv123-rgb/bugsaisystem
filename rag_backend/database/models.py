@@ -33,6 +33,7 @@ from rag_backend.services.roles import (
     LINE_LINK_TYPES,
     LINE_MATCH_DECISIONS,
     LINE_MATCH_HINTS,
+    LINE_MATCHING_STATUSES,
     LOGBOOK_STATUSES,
     NOTIFICATION_KINDS,
     PENDING,
@@ -458,6 +459,7 @@ class DailyLogbook(Base):
         UniqueConstraint("project_id", "log_date", name="uq_daily_logbooks_project_date"),
         UniqueConstraint("document_id", name="uq_daily_logbooks_document"),
         CheckConstraint(_in_list("status", LOGBOOK_STATUSES), name="ck_daily_logbooks_status"),
+        CheckConstraint(_in_list("matching_status", LINE_MATCHING_STATUSES), name="ck_daily_logbooks_matching_status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -488,6 +490,17 @@ class DailyLogbook(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
     )
+    # The AI matching of the verified lines, run in the background (migrations 0016, 0017). Not
+    # part of the logbook's values: changing it never changes updated_at. matching_error is the
+    # plain-language reason of the last failure; matching_failed_lines the [category, line index]
+    # of the lines whose batch failed ("Match again" redoes only those). matching_heartbeat_at is
+    # the start or the last finished batch of a run (a run is stale when it is too old).
+    matching_status: Mapped[str] = mapped_column(String(16), nullable=False, default="idle", server_default="idle")
+    matching_error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    matching_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    matching_finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    matching_failed_lines: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    matching_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 LINE_LINK_FIELDS_CHECK_SQL = (

@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 import hashlib
 import logging
@@ -7,11 +7,11 @@ from functools import lru_cache
 
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from rag_backend.api.schemas import (
     ActivityScheduleSummaryResponse,
@@ -94,7 +94,7 @@ from rag_backend.api.schemas import (
 )
 from rag_backend.config.settings import get_settings
 from rag_backend.database.errors import violates_unique
-from rag_backend.database.postgres import get_db_session
+from rag_backend.database.postgres import get_db_session, get_session_factory
 from rag_backend.database.repositories import (
     DailyLogbookRepository,
     DocumentMetadataRepository,
@@ -164,7 +164,7 @@ from rag_backend.services.google_oauth_service import (
 )
 from rag_backend.services.ingestion_service import DocumentIngestionService
 from rag_backend.services import local_time
-from rag_backend.services.llm_service import GeminiChatService
+from rag_backend.services.llm_service import GeminiChatService, single_attempt_chat_model
 from rag_backend.services.parser_service import LlamaParseService
 from rag_backend.services.rag_service import NO_DOCUMENTS_MESSAGE, DocumentRAGService
 from rag_backend.services.rerank_service import CohereRerankService
@@ -213,11 +213,18 @@ from rag_backend.services.logbook_extraction import (
 )
 from rag_backend.services.logbook_matching import (
     MATCH_THRESHOLD,
+    MATCHING_STALE_AFTER,
+    MATCHING_STOPPED,
+    MATCHING_TIMEOUT_SECONDS,
+    QUOTA,
+    REQUEST_DEADLINE_SECONDS,
     ActivityInput,
     LogbookLineInput,
     LogbookLineMatcher,
     LogbookMatchingUnavailableError,
+    batches,
     match_category,
+    matching_is_stale,
     states_hint,
 )
 from rag_backend.services.progress import (
@@ -301,10 +308,18 @@ def get_logbook_reader() -> LogbookReader:
     return LogbookReader(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
 
 
-# A verified logbook's activity lines are matched to the PERT-CPM by the same model (text only).
+# A verified logbook's activity lines are matched to the PERT-CPM by the same model (text only),
+# through its own client: one attempt per call (no hidden retries) and no thinking.
 @lru_cache(maxsize=1)
 def get_logbook_matcher() -> LogbookLineMatcher:
-    return LogbookLineMatcher(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
+    settings = get_settings()
+    llm = single_attempt_chat_model(
+        model=settings.gemini_chat_model, api_key=settings.google_api_key, timeout_seconds=REQUEST_DEADLINE_SECONDS
+    )
+    return LogbookLineMatcher(
+        llm, model_name=settings.gemini_chat_model, timeout_seconds=MATCHING_TIMEOUT_SECONDS,
+        thinking_budget=settings.gemini_matching_thinking_budget,
+    )
 
 
 @router.post("/auth/login", response_model=LoginResponse)
@@ -2251,7 +2266,7 @@ async def get_daily_logbook_file(
 
 async def _save_logbook_review(
     project_id: uuid.UUID, logbook_id: uuid.UUID, payload: SaveLogbookReviewRequest,
-    current_user: CurrentUser, db_session: AsyncSession, *, verify: bool, matcher: LogbookLineMatcher | None = None,
+    current_user: CurrentUser, db_session: AsyncSession, *, verify: bool, matching: "_MatchingStart | None" = None,
 ) -> DailyLogbookResponse:
     logbook, document = await _project_logbook(project_id, logbook_id, current_user, db_session)
     locked = HTTPException(status_code=409, detail="This logbook is already verified and can no longer be changed.")
@@ -2277,14 +2292,15 @@ async def _save_logbook_review(
     if saved is None:
         raise locked
     response = _logbook_response(saved, document)
-    if verify and matcher is not None:
-        # The logbook is verified (committed) whatever happens next: a matching failure only
-        # leaves its lines unmatched, and the page offers "Match again".
-        try:
-            response.line_matching = await _match_lines(saved, matcher, db_session)
-        except Exception as error:  # the model, its quota or storing its proposals (rolled back there)
-            logger.warning("Line matching of verified logbook %s unavailable: %s", logbook_id, error)
-            response.line_matching = "unavailable"
+    if verify and matching is not None:
+        # The logbook is verified (committed) whatever happens next. The matching runs after the
+        # response (it takes longer than the page may wait); the page follows its status, and a
+        # failure only leaves the lines unmatched ("Match again").
+        if await _needs_matching(saved, db_session):
+            await _start_matching(saved, matching, db_session)
+            response.line_matching = "started"
+        else:
+            response.line_matching = "not_needed"
     return response
 
 
@@ -2305,13 +2321,17 @@ async def verify_daily_logbook(
     project_id: uuid.UUID,
     logbook_id: uuid.UUID,
     payload: SaveLogbookReviewRequest,
+    background_tasks: BackgroundTasks,
     current_user: CurrentUser = Depends(require_logbook_editor),
     db_session: AsyncSession = Depends(get_db_session),
     matcher: LogbookLineMatcher = Depends(get_logbook_matcher),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ) -> DailyLogbookResponse:
     """Save the final values and mark the logbook verified (refused while values need review),
-    then let the AI match its activity lines to the PERT-CPM (one Gemini call; never blocking)."""
-    return await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True, matcher=matcher)
+    then start the AI matching of its activity lines to the PERT-CPM in the background (one
+    Gemini call; never blocking)."""
+    matching = _MatchingStart(matcher, background_tasks, session_factory)
+    return await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True, matching=matching)
 
 
 @router.delete("/projects/{project_id}/logbooks/{logbook_id}", response_model=DeletedLogbookResponse)
@@ -2334,7 +2354,7 @@ async def delete_daily_logbook(
 
 # --- Actual progress: matching verified logbook lines to the PERT-CPM ------------------------------
 # When a logbook is verified, Gemini matches each activity line to a PERT-CPM activity
-# (services/logbook_matching.py); a failure never blocks the verification ("Match again"). The
+# (services/logbook_matching.py), in the background; a failure never blocks the verification ("Match again"). The
 # matches are only proposals: the site engineer approves, changes or rejects each one, and only an
 # approved match (a link) counts: its logbook date is a work day of the activity. Nothing is typed
 # in. Links and matches live in their own tables: the verified logbook is never changed. Progress,
@@ -2388,17 +2408,22 @@ async def _links_response(logbook: DailyLogbook, db_session: AsyncSession) -> Lo
     matches = await LogbookLineMatchRepository(db_session).list_for_logbook(logbook.id) if verified else []
     by_line = {(link.category, link.line_index): link for link in links}
     match_by_line = {(match.category, match.line_index): match for match in matches}
+    matching_status, matching_error = _matching_state(logbook)
+    failed_lines = _line_keys(logbook.matching_failed_lines) if matching_status == "failed" else set()
     return LogbookLinksResponse(
         logbook_id=str(logbook.id),
         log_date=logbook.log_date,
         linkable=verified,
         matched=bool(matches),
+        matching_status=matching_status,
+        matching_error=matching_error,
         match_threshold=MATCH_THRESHOLD,
         lines=[
             LogbookLineResponse(
                 category=category, line_index=index, text=text, states_completion=states_hint("completed", text),
                 match=_match_response(match_by_line[(category, index)]) if (category, index) in match_by_line else None,
                 link=_link_response(by_line[(category, index)], codes) if (category, index) in by_line else None,
+                match_failed=(category, index) in failed_lines,
             )
             for category, index, text in (_logbook_lines(logbook) if verified else [])
         ],
@@ -2412,21 +2437,38 @@ async def _links_response(logbook: DailyLogbook, db_session: AsyncSession) -> Lo
     )
 
 
-async def _match_lines(logbook: DailyLogbook, matcher: LogbookLineMatcher, db_session: AsyncSession) -> str:
-    """Let the AI match the verified logbook's activity lines and store its proposals (lines already
-    decided keep theirs). "matched", or "not_needed" without lines or PERT-CPM activities. Raises
+def _line_keys(stored: list | None) -> set[tuple[str, int]]:
+    """The stored [category, line index] pairs (matching_failed_lines)."""
+    return {
+        (str(item[0]), int(item[1]))
+        for item in stored or []
+        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[1], int)
+    }
+
+
+async def _undecided_lines(logbook: DailyLogbook, db_session: AsyncSession) -> list[LogbookLineInput]:
+    """The activity lines the AI may (re)match: not linked, and without a match the site
+    engineer decided on (those are never sent again)."""
+    links = await LogbookLineLinkRepository(db_session).list_for_logbook(logbook.id)
+    matches = await LogbookLineMatchRepository(db_session).list_for_logbook(logbook.id)
+    decided = {(link.category, link.line_index) for link in links} | {
+        (match.category, match.line_index) for match in matches if match.decision != "pending"
+    }
+    return [LogbookLineInput(category, index, text) for category, index, text in _logbook_lines(logbook) if (category, index) not in decided]
+
+
+async def _match_batch(
+    logbook: DailyLogbook, batch: list[LogbookLineInput], activities: list[ActivityInput], matcher: LogbookLineMatcher,
+    db_session: AsyncSession, *, label: str,
+) -> None:
+    """One Gemini call for these lines, and their proposals stored at once (one commit). Raises
     LogbookMatchingUnavailableError when the model cannot answer; nothing is stored then."""
-    lines = [LogbookLineInput(category, index, text) for category, index, text in _logbook_lines(logbook)]
-    activities = await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
-    if not lines or not activities:
-        return "not_needed"
-    matches, notes = await matcher.match(
-        lines, [ActivityInput(activity.code, activity.description, activity.work_group) for activity in activities]
-    )
+    matches, notes = await matcher.match(batch, activities, label=label)
     for note in notes:
-        logger.info("Line matching of logbook %s: %s", logbook.id, note)
+        logger.info("Line matching %s: %s", label, note)
     await LogbookLineMatchRepository(db_session).replace_pending(
         logbook.id,
+        {(line.category, line.line_index) for line in batch},
         [
             LogbookLineMatch(
                 project_id=logbook.project_id, logbook_id=logbook.id, category=match.category, line_index=match.line_index,
@@ -2436,7 +2478,114 @@ async def _match_lines(logbook: DailyLogbook, matcher: LogbookLineMatcher, db_se
             for match in matches
         ],
     )
-    return "matched"
+
+
+# The matching takes longer than a request may wait, so it runs after the response, with its own
+# database session, in batches of at most BATCH_SIZE lines (one Gemini call each, one after
+# another; each batch is saved as soon as it is answered). Its state is kept on the logbook
+# (matching_status): only one run at a time, and a run with no sign of life (start or finished
+# batch) for MATCHING_STALE_AFTER (for example the backend restarted) counts as failed and may
+# start again. Lines whose batch failed are kept (matching_failed_lines): "Match again" redoes
+# only those.
+
+MATCHES_NOT_SAVED = "The matches could not be saved. Try again."
+
+
+@dataclass(frozen=True)
+class _MatchingStart:
+    matcher: LogbookLineMatcher
+    background_tasks: BackgroundTasks
+    session_factory: async_sessionmaker[AsyncSession]
+
+
+def _matching_state(logbook: DailyLogbook) -> tuple[str, str | None]:
+    """The matching status shown to the page: a run cut off before finishing is "failed"."""
+    last_seen = logbook.matching_heartbeat_at or logbook.matching_started_at
+    if logbook.matching_status == "running" and matching_is_stale(last_seen, datetime.now(timezone.utc)):
+        return "failed", MATCHING_STOPPED
+    return logbook.matching_status, logbook.matching_error
+
+
+async def _needs_matching(logbook: DailyLogbook, db_session: AsyncSession) -> bool:
+    """The logbook has lines still to match and the PERT-CPM has activities to match them to."""
+    return bool(await _undecided_lines(logbook, db_session)) and bool(
+        await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
+    )
+
+
+async def _start_matching(logbook: DailyLogbook, matching: _MatchingStart, db_session: AsyncSession) -> bool:
+    """Mark the matching as running and run it after the response. False (nothing started)
+    while another run is active."""
+    now = datetime.now(timezone.utc)
+    started_at = await DailyLogbookRepository(db_session).claim_matching(logbook, now=now, stale_before=now - MATCHING_STALE_AFTER)
+    if started_at is None:
+        return False
+    matching.background_tasks.add_task(run_line_matching, logbook.id, started_at, matching.matcher, matching.session_factory)
+    return True
+
+
+async def run_line_matching(
+    logbook_id: uuid.UUID, started_at: datetime, matcher: LogbookLineMatcher, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """The background run: match the lines batch by batch (only the lines that failed last time,
+    if any), store each batch's proposals at once, and record "done", or "failed" with a
+    plain-language reason and the lines that failed (the technical reason is logged). After
+    Gemini's daily limit, the remaining batches are not sent (they would fail too)."""
+    async with session_factory() as db_session:
+        repository = DailyLogbookRepository(db_session)
+        error_message: str | None = None
+        failed: list[tuple[str, int]] = []
+        sent = 0
+        try:
+            logbook = await db_session.get(DailyLogbook, logbook_id)
+            if logbook is None:
+                return
+            lines = await _undecided_lines(logbook, db_session)
+            redo = _line_keys(logbook.matching_failed_lines)
+            if redo:
+                lines = [line for line in lines if (line.category, line.line_index) in redo]
+            activities = [
+                ActivityInput(activity.code, activity.description, activity.work_group)
+                for activity in await ProjectActivityRepository(db_session).list_for_project(logbook.project_id)
+            ]
+            groups = batches(lines) if activities else []
+            sent = sum(len(batch) for batch in groups)
+            if not await repository.matching_progress(logbook_id, started_at=started_at, failed_lines=[]):
+                return  # cut off and started again: the newer run carries on
+            quota_reached = False
+            for number, batch in enumerate(groups, start=1):
+                keys = [(line.category, line.line_index) for line in batch]
+                label = f"of logbook {logbook_id}, batch {number}/{len(groups)}"
+                if quota_reached:
+                    failed += keys
+                    continue
+                try:
+                    await _match_batch(logbook, batch, activities, matcher, db_session, label=label)
+                except LogbookMatchingUnavailableError as error:
+                    logger.warning("Line matching %s failed (%s): %s", label, error.kind, error)
+                    failed += keys
+                    quota_reached = error.kind == QUOTA
+                    error_message = error.message if quota_reached or error_message is None else error_message
+                except Exception as error:  # storing the batch's proposals (rolled back there)
+                    await db_session.rollback()
+                    logger.warning("Line matching %s could not be saved: %s", label, error)
+                    failed += keys
+                    error_message = error_message or MATCHES_NOT_SAVED
+                if not await repository.matching_progress(logbook_id, started_at=started_at, failed_lines=[list(key) for key in failed]):
+                    return
+        except Exception as error:  # reading the logbook, or recording the progress
+            await db_session.rollback()
+            logger.warning("Line matching of logbook %s could not be run: %s", logbook_id, error)
+            error_message = error_message or MATCHES_NOT_SAVED
+        if error_message and failed and len(failed) < sent:
+            error_message = f"{error_message} {len(failed)} of {sent} lines could not be matched; Match again redoes only those."
+        try:
+            await repository.finish_matching(
+                logbook_id, started_at=started_at, error=error_message[:300] if error_message else None,
+                failed_lines=[list(key) for key in failed],
+            )
+        except Exception as error:  # the run then counts as failed once it is stale
+            logger.error("Line matching status of logbook %s could not be saved: %s", logbook_id, error)
 
 
 @router.get("/projects/{project_id}/logbooks/{logbook_id}/links", response_model=LogbookLinksResponse)
@@ -2459,23 +2608,20 @@ def _not_verified() -> HTTPException:
 async def match_logbook_lines(
     project_id: uuid.UUID,
     logbook_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
     matcher: LogbookLineMatcher = Depends(get_logbook_matcher),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
 ) -> LogbookLinksResponse:
-    """Run the AI matching on demand ("Match lines" / "Match again"; one Gemini call). Lines the
-    site engineer already decided on are not changed."""
+    """Start the AI matching on demand ("Match lines" / "Match again"; one Gemini call, in the
+    background) and answer at once with matching_status "running". While a run is active,
+    nothing new starts. Lines the site engineer already decided on are not changed."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
     if logbook.status != "verified":
         raise _not_verified()
-    try:
-        await _match_lines(logbook, matcher, db_session)
-    except LogbookMatchingUnavailableError as error:
-        logger.warning("Line matching of logbook %s unavailable: %s", logbook.id, error)
-        raise HTTPException(
-            status_code=503,
-            detail="The AI matching is unavailable right now. Try again later, or choose each line's activity yourself.",
-        ) from None
+    if await _needs_matching(logbook, db_session):
+        await _start_matching(logbook, _MatchingStart(matcher, background_tasks, session_factory), db_session)
     return await _links_response(logbook, db_session)
 
 

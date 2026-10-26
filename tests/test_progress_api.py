@@ -8,15 +8,17 @@ pedro are members of the project; rosa is not. The project starts 2026-01-05, so
 planned 01-05..01-14 and B2 (5 days) 01-15..01-19. The sample logbook has no heavy rain.
 """
 
+import re
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from rag_backend.api import routes
 from rag_backend.database.models import DailyLogbook, LogbookLineLink, LogbookLineLinkHistory
 from rag_backend.services.logbook_extraction import LlmActivity
-from rag_backend.services.logbook_matching import LlmLineMatch, LlmLineMatches
+from rag_backend.services.logbook_matching import MATCHING_STOPPED, LlmLineMatch, LlmLineMatches
 from rag_backend.services.progress import ApprovedMatch, PlannedActivity, project_progress
 from rag_backend.services.project_context import build_project_context
 from rag_backend.services.recommendation_service import LlmRecommendation, check_recommendation
@@ -46,10 +48,12 @@ async def save_activities(client, people, project, activities=ACTIVITIES):  # no
     assert response.status_code == 200, response.text
 
 
-async def logbook_with_lines(client, people, project, model, log_date: str, lines: list[str], *, verify: bool = True) -> dict:  # noqa: F811
-    """A logbook of that date whose Civil/ Structural Works lines are `lines`, verified by juan."""
+async def logbook_with_lines(client, people, project, model, log_date: str, lines: list, *, verify: bool = True) -> dict:  # noqa: F811
+    """A logbook of that date whose activity lines are `lines` (texts of Civil/ Structural Works
+    lines, or (category, text) pairs), verified by juan."""
     juan = people["headers"]["juan"]
-    model.answer = sample_answer(date=v(log_date), activities=[LlmActivity(category=CIVIL, text=t(line)) for line in lines])
+    pairs = [line if isinstance(line, tuple) else (CIVIL, line) for line in lines]
+    model.answer = sample_answer(date=v(log_date), activities=[LlmActivity(category=category, text=t(text)) for category, text in pairs])
     response = await upload(client, juan, project, log_date=log_date)
     assert response.status_code == 201, response.text
     logbook = response.json()
@@ -95,7 +99,7 @@ async def test_verifying_matches_the_lines_and_the_site_engineer_approves(client
     juan = people["headers"]["juan"]
     model.matching.answer = proposals(("L1", "A1", 0.92), ("L2", "", 0.9))
     verified = await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 excavation of footings", "Housekeeping"])
-    assert verified["line_matching"] == "matched"
+    assert verified["line_matching"] == "started"  # matched in the background, after the response
     logbook = verified["id"]
     # One text-only call with the schedule and the verified lines.
     (messages,) = model.matching.calls
@@ -106,6 +110,7 @@ async def test_verifying_matches_the_lines_and_the_site_engineer_approves(client
 
     listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
     assert (listed["linkable"], listed["matched"], listed["match_threshold"]) == (True, True, 0.75)
+    assert (listed["matching_status"], listed["matching_error"]) == ("done", None)
     assert [(line["line_index"], line["text"], line["link"]) for line in listed["lines"]] == [
         (0, "A1 excavation of footings", None), (1, "Housekeeping", None),  # proposals only: nothing counts yet
     ]
@@ -199,25 +204,190 @@ async def test_a_matching_failure_never_blocks_verification_and_can_be_retried(c
     juan = people["headers"]["juan"]
     model.matching.answer = RuntimeError("429 ResourceExhausted")
     verified = await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging", "B2 pouring"])
-    assert (verified["status"], verified["line_matching"]) == ("verified", "unavailable")
+    assert (verified["status"], verified["line_matching"]) == ("verified", "started")
     logbook = verified["id"]
     listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
     assert listed["matched"] is False and all(line["match"] is None for line in listed["lines"])
+    assert (listed["matching_status"], listed["matching_error"]) == ("failed", "Gemini daily limit reached, try again tomorrow.")
 
+    # "Match again" answers at once (running); the result is read from .../links afterwards.
     matches_url = links_url(project_id, logbook).replace("/links", "/matches")
     unavailable = await client.post(matches_url, headers=juan)
-    assert unavailable.status_code == 503 and "choose each line's activity yourself" in unavailable.json()["detail"]
+    assert unavailable.status_code == 200 and unavailable.json()["matching_status"] == "running"
+    assert (await client.get(links_url(project_id, logbook), headers=juan)).json()["matching_status"] == "failed"
 
     model.matching.answer = proposals(("L1", "A1", 0.9), ("L2", "B2", 0.8))
     again = await client.post(matches_url, headers=juan)
-    assert again.status_code == 200 and again.json()["matched"] is True
-    assert [line["match"]["activity_code"] for line in again.json()["lines"]] == ["A1", "B2"]
+    assert again.status_code == 200 and (again.json()["matching_status"], again.json()["matching_error"]) == ("running", None)
+    again = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert again["matched"] is True and again["matching_status"] == "done"
+    assert [line["match"]["activity_code"] for line in again["lines"]] == ["A1", "B2"]
 
-    # Matching again keeps the lines already decided on.
+    # Matching again keeps the lines already decided on: they are not even sent.
     await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")
-    model.matching.answer = proposals(("L1", "B2", 0.9), ("L2", "", 0.9))
-    third = (await client.post(matches_url, headers=juan)).json()
+    model.matching.answer = proposals(("L1", "", 0.9))
+    assert (await client.post(matches_url, headers=juan)).status_code == 200
+    assert "B2 pouring" in model.matching.calls[-1][1].content and "A1 digging" not in model.matching.calls[-1][1].content
+    third = (await client.get(links_url(project_id, logbook), headers=juan)).json()
     assert [(line["match"]["activity_code"], line["match"]["decision"]) for line in third["lines"]] == [("A1", "approved"), (None, "pending")]
+
+
+async def test_verifying_starts_the_matching_in_the_background_once(client, people, project_id, model, session_factory, monkeypatch) -> None:  # noqa: F811
+    """Verify answers before the matching runs; the run gets the session factory (its own
+    session), a second start while it runs is refused, and a run cut off counts as failed."""
+    started = []
+
+    async def recorded(*args) -> None:  # stands in for the run: it never finishes by itself
+        started.append(args)
+
+    real_run = routes.run_line_matching
+    monkeypatch.setattr(routes, "run_line_matching", recorded)
+    await save_activities(client, people, project_id)
+    juan = people["headers"]["juan"]
+    model.matching.answer = proposals(("L1", "A1", 0.9))
+    verified = await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"])
+    assert (verified["status"], verified["line_matching"]) == ("verified", "started")
+    logbook = verified["id"]
+    ((logbook_id, _, matcher, factory),) = started
+    assert (str(logbook_id), factory, model.matching.calls) == (logbook, session_factory, [])  # not run in the request
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert (listed["matching_status"], listed["matching_error"], listed["matched"]) == ("running", None, False)
+
+    # "Match again" while it runs: answered at once, nothing new is started.
+    matches_url = links_url(project_id, logbook).replace("/links", "/matches")
+    again = await client.post(matches_url, headers=juan)
+    assert again.status_code == 200 and again.json()["matching_status"] == "running" and len(started) == 1
+
+    # No sign of life for 5 minutes (the backend restarted): failed, and it may start again.
+    stale = datetime.now(timezone.utc) - timedelta(minutes=6)
+
+    async def set_matching(**values) -> None:
+        async with session_factory() as session:
+            await session.execute(update(DailyLogbook).where(DailyLogbook.id == logbook_id).values(**values, updated_at=DailyLogbook.updated_at))
+            await session.commit()
+
+    async with session_factory() as session:
+        before = (await session.get(DailyLogbook, uuid.UUID(logbook))).updated_at
+    # Started long ago, but a batch finished just now: still running (a long logbook).
+    await set_matching(matching_started_at=stale, matching_heartbeat_at=datetime.now(timezone.utc))
+    assert (await client.get(links_url(project_id, logbook), headers=juan)).json()["matching_status"] == "running"
+    assert (await client.post(matches_url, headers=juan)).json()["matching_status"] == "running" and len(started) == 1
+    await set_matching(matching_heartbeat_at=stale)
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert (listed["matching_status"], listed["matching_error"]) == ("failed", MATCHING_STOPPED)
+    assert (await client.post(matches_url, headers=juan)).json()["matching_status"] == "running" and len(started) == 2
+
+    # The cut-off run finishing late changes nothing; the new run records its result.
+    await real_run(logbook_id, stale, matcher, session_factory)
+    assert (await client.get(links_url(project_id, logbook), headers=juan)).json()["matching_status"] == "running"
+    await real_run(*started[1])
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert (listed["matching_status"], listed["matching_error"], listed["matched"]) == ("done", None, True)
+    async with session_factory() as session:
+        row = await session.get(DailyLogbook, uuid.UUID(logbook))
+    assert row.matching_finished_at is not None and row.updated_at == before  # the logbook's values are untouched
+
+
+async def test_a_failure_to_save_the_matches_is_recorded(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    juan = people["headers"]["juan"]
+
+    async def broken(*args, **kwargs) -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(routes.LogbookLineMatchRepository, "replace_pending", broken)
+    model.matching.answer = proposals(("L1", "A1", 0.9))
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert (listed["matching_status"], listed["matching_error"]) == ("failed", "The matches could not be saved. Try again.")
+
+
+# The form prints 6 lines per category: 4 Architectural Works lines, then 6 Civil (the form's order).
+TEN_LINES = [f"A1 excavation part {number}" for number in range(1, 11)]
+TEN = [("Architectural Works", text) for text in TEN_LINES[:4]] + [(CIVIL, text) for text in TEN_LINES[4:]]
+TOO_SLOW = "The AI service was too slow. Try again."
+
+
+def answers_by_text(codes: dict):
+    """A fake matching answer per call: each line of the call gets the code of its text; a call
+    with a line mapped to an exception fails with it."""
+
+    def answer(messages):
+        lines = re.findall(r"^L(\d+) \[[^\]]*\] (.*)$", messages[1].content, re.MULTILINE)
+        for _, text in lines:
+            if isinstance(codes.get(text), Exception):
+                return codes[text]
+        return proposals(*((f"L{number}", codes.get(text, ""), 0.9) for number, text in lines))
+
+    return answer
+
+
+def lines_sent(messages) -> list[str]:
+    return re.findall(r"^L\d+ \[[^\]]*\] (.*)$", messages[1].content, re.MULTILINE)
+
+
+async def test_lines_are_matched_in_batches_of_four_each_saved_at_once(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    juan = people["headers"]["juan"]
+    events = []
+    real_save = routes.LogbookLineMatchRepository.replace_pending
+
+    async def recorded_save(self, logbook_id, lines, matches):
+        events.append(("save", len(lines)))
+        await real_save(self, logbook_id, lines, matches)
+
+    def recorded_answer(messages):
+        events.append(("call", len(lines_sent(messages))))
+        return answers_by_text(dict.fromkeys(TEN_LINES, "A1"))(messages)
+
+    monkeypatch.setattr(routes.LogbookLineMatchRepository, "replace_pending", recorded_save)
+    model.matching.answer = recorded_answer
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", TEN))["id"]
+
+    # Three calls (4, 4 and 2 lines), one after another, each batch saved before the next call.
+    assert events == [("call", 4), ("save", 4), ("call", 4), ("save", 4), ("call", 2), ("save", 2)]
+    assert [lines_sent(call) for call in model.matching.calls] == [TEN_LINES[0:4], TEN_LINES[4:8], TEN_LINES[8:10]]
+    # Each call without thinking.
+    assert model.matching.options == [{"generation_config": {"thinking_config": {"thinking_budget": 0}}}] * 3
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert (listed["matching_status"], listed["matching_error"]) == ("done", None)
+    assert [(line["match"]["activity_code"], line["match_failed"]) for line in listed["lines"]] == [("A1", False)] * 10
+
+
+async def test_a_failed_batch_keeps_the_others_and_match_again_redoes_only_its_lines(client, people, project_id, model) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    juan = people["headers"]["juan"]
+    codes = dict.fromkeys(TEN_LINES, "A1")
+    codes[TEN_LINES[5]] = RuntimeError("DeadlineExceeded: 504 Deadline expired before operation could complete.")
+    model.matching.answer = answers_by_text(codes)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", TEN))["id"]
+    assert len(model.matching.calls) == 3  # the batch after the failed one is still sent
+
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert listed["matching_status"] == "failed"
+    assert listed["matching_error"] == f"{TOO_SLOW} 4 of 10 lines could not be matched; Match again redoes only those."
+    assert [line["match_failed"] for line in listed["lines"]] == [False] * 4 + [True] * 4 + [False] * 2
+    assert [line["match"] is not None for line in listed["lines"]] == [True] * 4 + [False] * 4 + [True] * 2
+
+    # Match again: only the 4 failed lines are sent (one call), the others keep their proposals.
+    model.matching.answer = answers_by_text(dict.fromkeys(TEN_LINES, "B2"))
+    assert (await client.post(links_url(project_id, logbook).replace("/links", "/matches"), headers=juan)).status_code == 200
+    assert len(model.matching.calls) == 4 and lines_sent(model.matching.calls[-1]) == TEN_LINES[4:8]
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert (listed["matching_status"], listed["matching_error"]) == ("done", None)
+    assert [line["match"]["activity_code"] for line in listed["lines"]] == ["A1"] * 4 + ["B2"] * 4 + ["A1"] * 2
+    assert not any(line["match_failed"] for line in listed["lines"])
+
+
+async def test_after_the_daily_limit_the_remaining_batches_are_not_sent(client, people, project_id, model) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    juan = people["headers"]["juan"]
+    model.matching.answer = RuntimeError("429 ResourceExhausted: You exceeded your current quota")
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", TEN))["id"]
+    assert len(model.matching.calls) == 1
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert (listed["matching_status"], listed["matching_error"]) == ("failed", "Gemini daily limit reached, try again tomorrow.")
+    assert all(line["match_failed"] for line in listed["lines"])
 
 
 async def test_a_logbook_without_activities_to_match_is_not_sent(client, people, project_id, model) -> None:  # noqa: F811

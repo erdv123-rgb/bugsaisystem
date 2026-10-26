@@ -29,3 +29,9 @@ SessionLocal = async_sessionmaker(
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     async with SessionLocal() as session:
         yield session
+
+
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """For work that runs after the response (background tasks): each opens its own session,
+    never the request's, which is closed by then."""
+    return SessionLocal

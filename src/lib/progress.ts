@@ -21,6 +21,7 @@ export type LineLink = {
 };
 
 export type MatchCategory = "proposed" | "needs_review" | "unmatched";
+export type MatchingStatus = "idle" | "running" | "done" | "failed";
 export type MatchDecision = "pending" | "approved" | "changed" | "rejected" | "not_activity";
 
 /** The AI's proposal for a line: only a proposal until the site engineer approves it. */
@@ -44,6 +45,8 @@ export type LogbookLine = {
   states_completion: boolean;
   match: LineMatch | null;
   link: LineLink | null;
+  /** The last matching failed for this line's batch ("Match again" redoes only these lines). */
+  match_failed: boolean;
 };
 
 export type LinkableActivity = { code: string; description: string; work_group: string | null; planned_start: string; planned_finish: string };
@@ -54,6 +57,10 @@ export type LogbookLinks = {
   linkable: boolean;
   /** The AI has matched the lines (false: it failed, or the logbook was verified before matching existed). */
   matched: boolean;
+  /** The AI matching runs in the background: the page polls while it is "running". */
+  matching_status: MatchingStatus;
+  /** Why the last matching failed, in plain language (only when "failed"). */
+  matching_error: string | null;
   match_threshold: number;
   lines: LogbookLine[];
   activities: LinkableActivity[];
@@ -147,16 +154,20 @@ const isLine = (value: unknown): value is LogbookLine =>
   typeof value.states_completion === "boolean" && (value.link === null || isLink(value.link)) && (value.match === null || isMatch(value.match));
 const isActivity = (value: unknown): value is LinkableActivity =>
   isObject(value) && typeof value.code === "string" && typeof value.description === "string";
+const MATCHING_STATUSES: MatchingStatus[] = ["idle", "running", "done", "failed"];
 
 export function parseLogbookLinks(raw: unknown): LogbookLinks | null {
   if (!isObject(raw) || typeof raw.logbook_id !== "string" || typeof raw.linkable !== "boolean") return null;
+  const status = MATCHING_STATUSES.includes(raw.matching_status as MatchingStatus) ? (raw.matching_status as MatchingStatus) : "idle";
   return {
     logbook_id: raw.logbook_id,
     log_date: typeof raw.log_date === "string" ? raw.log_date : "",
     linkable: raw.linkable,
     matched: raw.matched === true,
+    matching_status: status,
+    matching_error: status === "failed" && typeof raw.matching_error === "string" ? raw.matching_error : null,
     match_threshold: typeof raw.match_threshold === "number" ? raw.match_threshold : 0.75,
-    lines: Array.isArray(raw.lines) ? raw.lines.filter(isLine) : [],
+    lines: Array.isArray(raw.lines) ? raw.lines.filter(isLine).map((line) => ({ ...line, match_failed: line.match_failed === true })) : [],
     activities: Array.isArray(raw.activities) ? raw.activities.filter(isActivity) : [],
   };
 }
@@ -304,6 +315,33 @@ export function proposedBatch(lines: LogbookLine[]) {
 
 /** The request body of a line (reject its match). */
 export const lineBody = (line: Pick<LogbookLine, "category" | "line_index">) => ({ category: line.category, line_index: line.line_index });
+
+// --- The AI matching, run in the background by the backend ------------------------------------------
+
+/** While the matching runs, the panel reads the lines again this often. */
+export const MATCHING_POLL_MS = 3000;
+export const MATCHING_RUNNING = "Matching lines with the PERT-CPM…";
+/** Under a line whose batch failed (the reason is in the panel's matching error). */
+export const LINE_MATCH_FAILED = "The AI could not match this line.";
+const MATCHING_FAILED = "The AI matching failed. Try again, or choose each line's activity yourself.";
+
+/** What the panel shows about the matching: running (with the polling), failed with its reason
+ *  and "Match again", or nothing (done: the proposals are on the lines; idle: never run). */
+export function matchingView(links: Pick<LogbookLinks, "matched" | "matching_status" | "matching_error">): {
+  running: boolean;
+  message: string;
+  error: string;
+  button: "Match lines" | "Match again";
+} {
+  const running = links.matching_status === "running";
+  const failed = links.matching_status === "failed";
+  return {
+    running,
+    message: running ? MATCHING_RUNNING : "",
+    error: failed ? links.matching_error || MATCHING_FAILED : "",
+    button: links.matched || failed ? "Match again" : "Match lines",
+  };
+}
 
 // --- S-curve geometry ----------------------------------------------------------------------------------
 

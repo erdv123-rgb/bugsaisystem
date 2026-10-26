@@ -2,12 +2,21 @@
 is a fake: these tests check what is sent, and that its answer is only kept as far as it fits the
 schedule and the lines."""
 
-import pytest
+import logging
+from datetime import datetime, timedelta, timezone
 
+import pytest
+from google.api_core.exceptions import DeadlineExceeded
+from langchain_google_genai import ChatGoogleGenerativeAI
+
+from rag_backend.services.llm_service import GeminiCallError, single_attempt_chat_model
 from rag_backend.services.logbook_matching import (
+    BATCH_SIZE,
+    FAILURE_MESSAGES,
     MATCH_THRESHOLD,
     NEEDS_REVIEW,
     PROPOSED,
+    SHORTLIST_SIZE,
     UNMATCHED,
     ActivityInput,
     LlmLineMatch,
@@ -15,7 +24,12 @@ from rag_backend.services.logbook_matching import (
     LogbookLineInput,
     LogbookLineMatcher,
     LogbookMatchingUnavailableError,
+    batches,
+    build_request,
+    failure_kind,
     match_category,
+    matching_is_stale,
+    shortlist,
 )
 
 from test_daily_logbooks import FakeModel
@@ -130,3 +144,142 @@ async def test_nothing_is_sent_without_lines_or_activities() -> None:
 async def test_a_model_failure_is_reported_as_unavailable(failure) -> None:
     with pytest.raises(LogbookMatchingUnavailableError):
         await run(failure)
+
+
+@pytest.mark.parametrize(
+    ("failure", "kind"),
+    [
+        (RuntimeError("429 ResourceExhausted"), "quota"),
+        (RuntimeError("You exceeded your current quota, please check your plan"), "quota"),
+        (GeminiCallError(DeadlineExceeded("Deadline expired before operation could complete.")), "timeout"),
+        (RuntimeError("504 Deadline expired before operation could complete."), "timeout"),
+        (ConnectionError("connection reset"), "unavailable"),
+        ("not the schema", "invalid"),
+    ],
+)
+async def test_a_failure_keeps_its_reason_and_a_plain_language_message(failure, kind) -> None:
+    with pytest.raises(LogbookMatchingUnavailableError) as raised:
+        await run(failure)
+    assert raised.value.kind == kind and raised.value.message == FAILURE_MESSAGES[kind]
+    assert FAILURE_MESSAGES["quota"] == "Gemini daily limit reached, try again tomorrow."
+    assert FAILURE_MESSAGES["timeout"] == "The AI service was too slow. Try again."  # Gemini's 504 and our own timeout
+    if isinstance(failure, Exception):
+        assert str(failure) in str(raised.value)  # the technical reason, for the log
+
+
+async def test_a_model_too_slow_is_a_timeout_and_the_default_limit_is_120_seconds() -> None:
+    assert LogbookLineMatcher(FakeModel(answer()), model_name="fake-gemini").timeout_seconds == 120
+    slow = LogbookLineMatcher(FakeModel(answer(), delay=0.5), model_name="fake-gemini", timeout_seconds=0.05)
+    with pytest.raises(LogbookMatchingUnavailableError) as raised:
+        await slow.match(LINES, ACTIVITIES)
+    assert raised.value.kind == "timeout" and failure_kind(TimeoutError()) == "timeout"
+
+
+def test_a_running_matching_is_stale_after_five_minutes() -> None:
+    now = datetime(2026, 10, 26, 8, 0, tzinfo=timezone.utc)
+    assert not matching_is_stale(now - timedelta(minutes=4, seconds=59), now)
+    assert matching_is_stale(now - timedelta(minutes=5), now)
+    assert matching_is_stale((now - timedelta(minutes=6)).replace(tzinfo=None), now)  # SQLite: naive UTC
+    assert matching_is_stale(None, now)
+
+
+# 85 activities like the real project's: the right one is deep in the list among similar words.
+DECOYS = [
+    ActivityInput(f"D{index}", description, group)
+    for index, (description, group) in enumerate(
+        [(f"{work} {place}", group) for work, group in [
+            ("Excavation for", "EARTHWORKS"), ("Formworks of", "CONCRETE"), ("Rebar works of", "CONCRETE"),
+            ("Masonry of", "MASONRY"), ("Plastering of", "FINISHES"), ("Painting of", "FINISHES"), ("Waterproofing of", "FINISHES"),
+        ] for place in ["wall footing", "column C1", "beam B2", "slab S1", "stairs", "roof deck", "septic tank", "parapet",
+                        "ramp", "canopy", "gutter", "lintel"]][:84]
+    )
+]
+RIGHT = ActivityInput("900(1)d", "Pouring of footing concrete", "CONCRETE")
+SCHEDULE = DECOYS[:70] + [RIGHT] + DECOYS[70:]
+
+
+def test_the_shortlist_keeps_the_right_activity_among_85() -> None:
+    assert len(SCHEDULE) == 85
+    for text in ["Pouring of footing F-1 to F-4", "Concrete pouring at footings", "900(1)d footing"]:
+        items = shortlist(text, SCHEDULE)
+        assert len(items) == SHORTLIST_SIZE == 10 and items[0] == RIGHT, text
+    # A smaller schedule is sent whole, in its own order when nothing is shared.
+    assert shortlist("Housekeeping", ACTIVITIES) == ACTIVITIES
+
+
+def test_the_request_lists_only_the_shortlisted_activities() -> None:
+    lines = [LogbookLineInput(CIVIL, 0, "Pouring of footing F-1 to F-4"), LogbookLineInput(CIVIL, 1, "Housekeeping")]
+    request = build_request(lines, SCHEDULE)
+    listed = [row for row in request.split("\n\n")[0].splitlines()[1:]]
+    assert "900(1)d | CONCRETE | Pouring of footing concrete" in listed
+    assert len(listed) < len(SCHEDULE) and len(listed) <= 2 * SHORTLIST_SIZE
+    assert "L1 [Civil/ Structural Works] Pouring of footing F-1 to F-4\n  likely activities: 900(1)d, " in request
+    assert request.count("likely activities:") == 2
+
+
+async def test_a_code_outside_the_lines_shortlist_is_still_a_proposal() -> None:
+    """Any code of the schedule is kept as a proposal (the site engineer approves it)."""
+    lines = [LogbookLineInput(CIVIL, 0, "Pouring of footing F-1 to F-4")]
+    far = SCHEDULE[-1]
+    assert far not in shortlist(lines[0].text, SCHEDULE)
+    _, matches, notes = await run(answer(m("L1", far.code, 0.8)), lines=lines, activities=SCHEDULE)
+    assert (matches[0].activity_code, matches[0].match_category, notes) == (far.code, PROPOSED, [])
+
+
+def test_lines_are_split_into_batches_of_at_most_four() -> None:
+    lines = [LogbookLineInput(CIVIL, index, f"line {index}") for index in range(10)]
+    assert BATCH_SIZE == 4
+    assert [[line.line_index for line in batch] for batch in batches(lines)] == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]]
+    assert batches([]) == []
+
+
+async def test_the_call_is_sent_without_thinking_and_logs_its_size_and_duration(caplog) -> None:
+    caplog.set_level(logging.INFO, logger="rag_backend.services.logbook_matching")
+    fake = FakeModel(answer(m("L1", "803"), m("L2"), m("L3"), m("L4")))
+    await LogbookLineMatcher(fake, model_name="fake-gemini").match(LINES, ACTIVITIES, label="of logbook X, batch 1/1")
+    assert fake.options == [{"generation_config": {"thinking_config": {"thinking_budget": 0}}}]
+    size = sum(len(message.content) for message in fake.calls[0])
+    (record,) = [r for r in caplog.records if "Gemini line matching" in r.getMessage()]
+    assert record.getMessage().startswith(f"Gemini line matching of logbook X, batch 1/1: 4 lines, prompt {size} characters, ")
+    assert record.getMessage().endswith(" s, answered")
+    # The model's default when no budget is configured.
+    fake = FakeModel(answer())
+    await LogbookLineMatcher(fake, model_name="fake-gemini", thinking_budget=None).match(LINES[:1], ACTIVITIES)
+    assert fake.options == [{}]
+
+
+class FakeGeminiClient:
+    """Stands in for Google's generative service client: records each request, then fails."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error, self.requests, self.options = error, [], []
+
+    def generate_content(self, request=None, **options):
+        self.requests.append(request)
+        self.options.append(options)
+        raise self.error
+
+
+async def test_the_matching_model_makes_one_attempt_without_thinking_and_a_504_reads_too_slow() -> None:
+    """The real LangChain model (no network): its built-in retry would call twice on a 504."""
+    llm = single_attempt_chat_model(model="gemini-test", api_key="fake-key", timeout_seconds=115)
+    fake = FakeGeminiClient(DeadlineExceeded("Deadline expired before operation could complete."))
+    llm.client._client = fake
+    with pytest.raises(LogbookMatchingUnavailableError) as raised:
+        await LogbookLineMatcher(llm, model_name="gemini-test").match(LINES[:2], ACTIVITIES)
+    assert len(fake.requests) == 1
+    assert (fake.options[0]["retry"], fake.options[0]["timeout"]) == (None, 115)  # Google's retry off, its deadline 115 s
+    thinking = fake.requests[0].generation_config.thinking_config
+    assert "thinking_budget" in thinking and thinking.thinking_budget == 0
+    assert (raised.value.kind, raised.value.message) == ("timeout", "The AI service was too slow. Try again.")
+    assert "DeadlineExceeded" in str(raised.value)  # the technical reason, for the log
+
+
+def test_without_the_single_attempt_client_langchain_retries_a_504() -> None:
+    """Why the matching has its own client: langchain-google-genai 2.1.2 ignores max_retries."""
+    llm = ChatGoogleGenerativeAI(model="gemini-test", google_api_key="fake-key", max_retries=0)
+    fake = FakeGeminiClient(DeadlineExceeded("Deadline expired before operation could complete."))
+    llm.client = fake
+    with pytest.raises(DeadlineExceeded):
+        llm.invoke("hello")
+    assert len(fake.requests) == 2

@@ -721,9 +721,9 @@ class DailyLogbookResponse(DailyLogbookSummaryResponse):
     reviewed_by: str | None
     updated_at: datetime
     review_threshold: float
-    # After verifying: whether the AI matched the activity lines to the PERT-CPM ("matched"), could
-    # not ("unavailable": verified anyway, "Match again" is offered), or had nothing to match.
-    line_matching: Literal["matched", "unavailable", "not_needed"] | None = None
+    # After verifying: whether the AI matching of the activity lines to the PERT-CPM was started in
+    # the background ("started"; the page follows matching_status on .../links) or had nothing to match.
+    line_matching: Literal["started", "not_needed"] | None = None
 
 
 class SaveLogbookReviewRequest(BaseModel):
@@ -803,6 +803,8 @@ class LogbookLineResponse(BaseModel):
     states_completion: bool
     match: LineMatchResponse | None
     link: LineLinkResponse | None
+    # The last matching failed for this line's batch ("Match again" redoes only these lines).
+    match_failed: bool = False
 
 
 class LinkableActivityResponse(BaseModel):
@@ -821,6 +823,10 @@ class LogbookLinksResponse(BaseModel):
     # The AI has matched this logbook's lines (False: matching failed or the logbook was verified
     # before matching existed; the site engineer may run it with "Match lines").
     matched: bool
+    # The background matching: idle (never started), running, done, or failed with matching_error
+    # (plain language; a run cut off before finishing is failed too).
+    matching_status: Literal["idle", "running", "done", "failed"]
+    matching_error: str | None
     match_threshold: float
     lines: list[LogbookLineResponse]
     activities: list[LinkableActivityResponse]

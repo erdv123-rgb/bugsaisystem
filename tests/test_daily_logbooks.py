@@ -93,23 +93,27 @@ def sample_answer(**changes) -> LlmLogbook:
 
 
 class FakeModel:
-    """Stands in for ChatGoogleGenerativeAI (structured output on the scan)."""
+    """Stands in for ChatGoogleGenerativeAI (structured output on the scan). The answer may be a
+    function of the call's messages (a different answer per call); options records each call's
+    keyword options (for example generation_config)."""
 
     def __init__(self, answer, delay: float = 0.0) -> None:
-        self.answer, self.delay, self.calls, self.schemas = answer, delay, [], []
+        self.answer, self.delay, self.calls, self.schemas, self.options = answer, delay, [], [], []
 
     def with_structured_output(self, schema):
         self.schemas.append(schema)
         model = self
 
         class Runnable:
-            def invoke(self, messages):
+            def invoke(self, messages, **options):
                 model.calls.append(messages)
+                model.options.append(options)
                 if model.delay:
                     time.sleep(model.delay)
-                if isinstance(model.answer, Exception):
-                    raise model.answer
-                return model.answer
+                answer = model.answer(messages) if callable(model.answer) else model.answer
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
 
         return Runnable()
 

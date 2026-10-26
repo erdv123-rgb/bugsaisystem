@@ -8,13 +8,14 @@ from rag_backend.database.models import (
     ACTIVITY_SOURCE_CHECK_SQL,
     LINE_LINK_FIELDS_CHECK_SQL,
     NOTIFICATION_FIELDS_CHECK_SQL,
+    DailyLogbook,
     LogbookLineLink,
     LogbookLineMatch,
     ProjectActivity,
     ProjectLetter,
     ProjectSchedulePeriod,
 )
-from rag_backend.services.roles import LINE_MATCH_DECISIONS, LINE_MATCH_HINTS, NOTIFICATION_KINDS
+from rag_backend.services.roles import LINE_MATCH_DECISIONS, LINE_MATCH_HINTS, LINE_MATCHING_STATUSES, NOTIFICATION_KINDS
 
 VERSIONS = Path(__file__).resolve().parent.parent / "migrations" / "versions"
 
@@ -72,10 +73,29 @@ def test_0015_follows_0014_and_matches_the_link_match_and_period_models() -> Non
     assert {c.name for c in ProjectSchedulePeriod.__table__.c} == {"id", "project_id", "sort_order", "label", "start_date", "end_date"}
 
 
-def test_0015_is_the_only_head() -> None:
+def test_0016_follows_0015_and_matches_the_logbook_model() -> None:
+    migration = load("0016_logbook_matching_status.py")
+    assert migration.down_revision == load("0015_progress_from_work_days.py").revision
+    assert len(migration.revision) <= 32
+    assert migration.STATUS_CHECK == "matching_status IN (" + ", ".join(f"'{s}'" for s in LINE_MATCHING_STATUSES) + ")"
+    columns = DailyLogbook.__table__.c
+    assert columns.matching_status.nullable is False and columns.matching_status.server_default.arg == "idle"
+    assert (columns.matching_error.type.length, columns.matching_error.nullable) == (300, True)
+    assert columns.matching_started_at.nullable is True and columns.matching_finished_at.nullable is True
+
+
+def test_0017_follows_0016_and_matches_the_logbook_model() -> None:
+    migration = load("0017_logbook_matching_batches.py")
+    assert migration.down_revision == load("0016_logbook_matching_status.py").revision
+    assert len(migration.revision) <= 32
+    columns = DailyLogbook.__table__.c
+    assert columns.matching_failed_lines.nullable is True and columns.matching_heartbeat_at.nullable is True
+
+
+def test_0017_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0015_progress_from_work_days"}
+    assert heads == {"0017_logbook_matching_batches"}

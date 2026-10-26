@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
 import {
@@ -9,6 +9,7 @@ import {
   initialChoice,
   lineBody,
   lineKey,
+  LINE_MATCH_FAILED,
   lineState,
   logbookLinksBatchUrl,
   logbookLinksUrl,
@@ -16,6 +17,8 @@ import {
   logbookMatchesUrl,
   logbookRejectUrl,
   MATCH_LINES_ANCHOR,
+  MATCHING_POLL_MS,
+  matchingView,
   NOT_ACTIVITY,
   parseLogbookLinks,
   proposedBatch,
@@ -32,18 +35,20 @@ type Props = {
 
 const BATCH = "__batch";
 const MATCHING = "__matching";
-const choicesFor = (links: LogbookLinks) => Object.fromEntries(links.lines.map((line) => [lineKey(line), initialChoice(line)]));
 const json = (method: string, body: unknown): RequestInit => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 // The activity lines of a VERIFIED logbook, each with the AI's match to a PERT-CPM activity
-// (Gemini, run when the logbook was verified). A match is only a proposal: the site engineer
+// (Gemini, run in the background after the logbook was verified; while it runs, the lines are
+// read again every few seconds). A match is only a proposal: the site engineer
 // approves it, chooses another activity, rejects it, or marks the line as not a PERT-CPM
 // activity. Only an approved match counts: the logbook date becomes a work day of the activity.
 // Nothing is typed in, and the logbook itself never changes.
 export default function LogbookActivityLinks({ projectId, initial, canEdit }: Props) {
   const router = useRouter();
   const [links, setLinks] = useState(initial);
-  const [choices, setChoices] = useState<Record<string, string>>(() => choicesFor(initial));
+  // Only the choices the site engineer changed: the other lines follow their link or the AI's
+  // proposal, also when new proposals arrive while they work.
+  const [choices, setChoices] = useState<Record<string, string>>({});
   const [completions, setCompletions] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState("");
   const [problems, setProblems] = useState<Record<string, string>>({});
@@ -52,13 +57,29 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   const approved = links.lines.filter((line) => line.link).length;
   const batch = proposedBatch(links.lines);
   const editing = canEdit && links.activities.length > 0;
+  const matching = matchingView(links);
+
+  // While the matching runs: read the lines again (GET only; nothing is saved here).
+  useEffect(() => {
+    if (!matching.running) return;
+    const timer = window.setInterval(async () => {
+      const response = await requestJson<unknown>(logbookLinksUrl(projectId, links.logbook_id), { cache: "no-store" }, "The lines could not be loaded.");
+      if (!response.ok) {
+        if (response.status === 401) router.replace("/");
+        return; // tried again at the next tick
+      }
+      const updated = parseLogbookLinks(response.data);
+      if (updated) setLinks(updated);
+    }, MATCHING_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [matching.running, projectId, links.logbook_id, router]);
 
   const choiceOf = (line: LogbookLine) => choices[lineKey(line)] ?? initialChoice(line);
   const completedOf = (line: LogbookLine) => completions[lineKey(line)] ?? (line.link?.completed ?? line.match?.status_hint === "completed");
   const clearProblem = (key: string) => setProblems((current) => ({ ...current, [key]: "" }));
 
   /** Sends a change; the changed lines take the backend's values, the other lines keep their choices. */
-  async function send(busyKey: string, changedKeys: string[] | "all", url: string, init: RequestInit, fallback: string): Promise<boolean> {
+  async function send(busyKey: string, changedKeys: string[], url: string, init: RequestInit, fallback: string): Promise<boolean> {
     setBusy(busyKey);
     setNotice("");
     const response = await requestJson<unknown>(url, init, fallback);
@@ -74,16 +95,9 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
       return false;
     }
     setLinks(updated);
-    setChoices((current) => {
-      const next = { ...current };
-      for (const item of updated.lines) if (changedKeys === "all" || changedKeys.includes(lineKey(item))) next[lineKey(item)] = initialChoice(item);
-      return next;
-    });
-    setCompletions((current) => {
-      const next = { ...current };
-      for (const item of updated.lines) if (changedKeys === "all" || changedKeys.includes(lineKey(item))) delete next[lineKey(item)];
-      return next;
-    });
+    const reset = (current: Record<string, unknown>) => Object.fromEntries(Object.entries(current).filter(([key]) => !changedKeys.includes(key)));
+    setChoices((current) => reset(current) as Record<string, string>);
+    setCompletions((current) => reset(current) as Record<string, boolean>);
     router.refresh();
     return true;
   }
@@ -114,9 +128,10 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
     void send(lineKey(line), [lineKey(line)], logbookLinkUrl(projectId, links.logbook_id, line.link.id), { method: "DELETE" }, "The approval could not be undone.");
   }
 
-  async function matchLines() {
-    const ok = await send(MATCHING, "all", logbookMatchesUrl(projectId, links.logbook_id), { method: "POST" }, "The AI matching is unavailable right now.");
-    if (ok) setNotice("The lines were matched again. Lines already decided on were not changed.");
+  /** Starts the matching in the background (the backend answers at once); the choices already
+   *  made are kept, and lines already decided on are not changed. */
+  function matchLines() {
+    void send(MATCHING, [], logbookMatchesUrl(projectId, links.logbook_id), { method: "POST" }, "The AI matching could not be started.");
   }
 
   return (
@@ -133,23 +148,29 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
       ) : (
         <>
           <p className="pd-card-note">{approved} of {links.lines.length} {links.lines.length === 1 ? "line" : "lines"} decided.</p>
+          {matching.message && <p className="pd-card-note" role="status">{matching.message}</p>}
+          {matching.error && <p className="pd-location-error" role="alert">{matching.error}</p>}
           {editing && (
             <div className="pg-save-all">
               {!links.matched && (
-                <button type="button" className="pd-small-button" onClick={matchLines} disabled={busy !== ""}>
-                  {busy === MATCHING ? "Matching…" : "Match lines"}
+                <button type="button" className="pd-small-button" onClick={matchLines} disabled={busy !== "" || matching.running}>
+                  {busy === MATCHING || matching.running ? "Matching…" : matching.button}
                 </button>
               )}
               <button type="button" className="pd-small-button" onClick={approveAll} disabled={busy !== "" || batch.length === 0}>
                 {busy === BATCH ? "Approving…" : `Approve all proposed (${batch.length})`}
               </button>
               {links.matched && (
-                <button type="button" className="button-quiet" onClick={matchLines} disabled={busy !== ""}>{busy === MATCHING ? "Matching…" : "Match again"}</button>
+                <button type="button" className="button-quiet" onClick={matchLines} disabled={busy !== "" || matching.running}>
+                  {busy === MATCHING || matching.running ? "Matching…" : "Match again"}
+                </button>
               )}
               <small>
                 {links.matched
                   ? "Approve all proposed approves only the proposed matches; check the others line by line. A completion is approved on its own line."
-                  : "These lines have not been matched by the AI yet (it was unavailable when the logbook was verified, or the logbook is older). Match them, or choose each activity yourself."}
+                  : matching.running
+                    ? "You can choose each line's activity yourself while the AI works."
+                    : "These lines have not been matched by the AI yet (it failed, or the logbook is older). Match them, or choose each activity yourself."}
               </small>
               {(problems[BATCH] || problems[MATCHING]) && <p className="pd-location-error" role="alert">{problems[BATCH] || problems[MATCHING]}</p>}
               {notice && <p className="pd-card-note" role="status">{notice}</p>}
@@ -176,6 +197,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                       {match.status_hint && <span> The line says: {match.status_hint}.</span>}
                     </p>
                   )}
+                  {line.match_failed && !line.link && <p className="pd-location-error">{LINE_MATCH_FAILED}</p>}
                   {editing && (
                     <div className="pg-link-form">
                       <label>

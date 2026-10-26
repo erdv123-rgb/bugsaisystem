@@ -35,6 +35,9 @@ class Settings(BaseSettings):
         default="models/gemini-embedding-001", alias="GEMINI_EMBEDDING_MODEL"
     )
     gemini_chat_model: str = Field(default="gemini-flash-latest", alias="GEMINI_CHAT_MODEL")
+    # Thinking tokens for the logbook line matching only (0: no thinking, which keeps the call
+    # fast; -1: the model decides). Raise it if the model refuses 0.
+    gemini_matching_thinking_budget: int = Field(default=0, ge=-1, alias="GEMINI_MATCHING_THINKING_BUDGET")
 
     chunk_size: int = Field(default=1200, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(default=120, alias="CHUNK_OVERLAP")

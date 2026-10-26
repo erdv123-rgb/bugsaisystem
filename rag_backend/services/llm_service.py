@@ -1,10 +1,49 @@
 import logging
+from google.api_core.exceptions import GoogleAPIError
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from rag_backend.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+class GeminiCallError(RuntimeError):
+    """A Google API error of a single-attempt call (for example 504 DeadlineExceeded). It is not a
+    GoogleAPIError, so LangChain does not retry it; str() keeps the original type and message."""
+
+    def __init__(self, error: GoogleAPIError) -> None:
+        super().__init__(f"{type(error).__name__}: {error}")
+        self.error = error
+
+
+class _SingleAttemptClient:
+    """Forwards to the Gemini client, but each call is made once: Google's own retry is off, the
+    request's deadline is timeout_seconds (so the call really ends then), and a Google error leaves
+    as GeminiCallError. langchain-google-genai 2.1.2 ignores max_retries and always retries a
+    GoogleAPIError once (_chat_with_retry); this is the only way to switch that off."""
+
+    def __init__(self, client, timeout_seconds: float) -> None:
+        self._client = client
+        self._timeout_seconds = timeout_seconds
+
+    def generate_content(self, *args, **kwargs):
+        kwargs.setdefault("retry", None)
+        kwargs.setdefault("timeout", self._timeout_seconds)
+        try:
+            return self._client.generate_content(*args, **kwargs)
+        except GoogleAPIError as error:
+            raise GeminiCallError(error) from error
+
+    def __getattr__(self, name: str):
+        return getattr(self._client, name)
+
+
+def single_attempt_chat_model(*, model: str, api_key: str, timeout_seconds: float) -> ChatGoogleGenerativeAI:
+    """A Gemini chat model whose calls are never retried (used by the logbook line matching only)."""
+    llm = ChatGoogleGenerativeAI(model=model, google_api_key=api_key, temperature=0.1, max_retries=0, timeout=timeout_seconds)
+    llm.client = _SingleAttemptClient(llm.client, timeout_seconds)
+    return llm
 
 
 class GeminiChatService:

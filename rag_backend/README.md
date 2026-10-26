@@ -516,10 +516,31 @@ The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Lo
    hint (started / ongoing / completed) only when the line's text says so. The answer is
    checked: a code not in the schedule, an answer for an unknown line or a hint whose word is
    not in the line is dropped. `MATCH_THRESHOLD = 0.75`: at or above it a match is **proposed**,
-   below it the line **needs review**; no code leaves it **unmatched**. A matching failure
-   (quota, timeout) never blocks the verification: the page offers **Match lines** / **Match
-   again** (`POST .../matches`), which also serves logbooks verified before matching existed
-   (they are not re-matched automatically). Matching again keeps the lines already decided on.
+   below it the line **needs review**; no code leaves it **unmatched**. To keep each call small
+   and fast, the lines are sent in **batches of at most 4** (one Gemini call each, one after
+   another), each line with a shortlist of its 10 most likely activities (shared words with
+   the description and work group, or the code written in the line; each activity as code,
+   work group and description only); a code of the schedule outside a line's shortlist is
+   still kept as a proposal. Each batch's proposals are saved as soon as it is answered. The
+   matching call is made **without thinking** (`GEMINI_MATCHING_THINKING_BUDGET`, default 0)
+   and **without retries**: langchain-google-genai 2.1.2 ignores `max_retries` and retries any
+   Google error once, so the matching uses its own client (`single_attempt_chat_model()` in
+   `llm_service.py`) whose call is made once, with Google's deadline at 115 s and ours at
+   120 s. Each call logs its batch, number of lines, prompt size in characters and duration.
+   The matching **runs in the background** (it can take longer than a request may wait):
+   verify and **Match lines** / **Match again** (`POST .../matches`) answer at once, and the
+   logbook keeps `matching_status` (idle, running, done or failed) with a plain-language
+   `matching_error` (for example "Gemini daily limit reached, try again tomorrow." on a 429,
+   "The AI service was too slow. Try again." on a 504 or our own timeout; the technical reason
+   is logged). When a batch fails, the other batches are kept: the lines of the failed batch
+   are flagged (`match_failed`) and **Match again** redoes only those; after a 429 the
+   remaining batches are not sent. Only one run at a time; a run with no sign of life (its
+   start or a finished batch) for 5 minutes (for example the backend restarted) counts as
+   failed and may be started again. While it runs, the panel reads the lines every 3 s; the
+   activity dropdowns keep working. A matching failure never blocks the verification: the page
+   offers **Match again**, which also serves logbooks verified before matching existed
+   (they are not re-matched automatically). Lines already decided on (approved, changed,
+   rejected, not an activity) are never sent again.
    The project's Progress section lists the verified logbooks whose lines were never matched
    (no match and no link), each with a link to its **Match lines** button; listing them never
    runs the matching.
@@ -534,8 +555,10 @@ The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Lo
    Links saved before this change (with a typed quantity or percent) still count as work days;
    their quantity or percent is kept as history and no longer counted.
 
-Gemini quota: verifying a logbook uses **one** more request (reading the scan uses one at
-upload); **Match lines** uses one. The free tier allows about 20 requests a day per model.
+Gemini quota: reading the scan uses one request at upload; matching its lines (on verify, or
+**Match lines**) uses one request per batch of 4 lines (a 10-line logbook: 3); **Match again**
+after a failure uses one per failed batch only. The free tier allows about 20 requests a day
+per model.
 
 ### Formulas (`rag_backend/services/progress.py`, computed on the backend only)
 
@@ -616,8 +639,8 @@ schedule was read; it fills in from the schedule and the verified logbooks.
 
 | Method and path | Who | Purpose |
 |-----------------|-----|---------|
-| `GET /projects/{id}/logbooks/{logbook_id}/links` | manager, member site engineer | The verified logbook's activity lines with the AI's matches and the approved links, the threshold, whether the lines were matched, and the PERT-CPM activities |
-| `POST /projects/{id}/logbooks/{logbook_id}/matches` | member Site Engineer | Run the AI matching again (one Gemini call; 503 when unavailable). Lines already decided keep theirs |
+| `GET /projects/{id}/logbooks/{logbook_id}/links` | manager, member site engineer | The verified logbook's activity lines with the AI's matches and the approved links, the threshold, whether the lines were matched, `matching_status` / `matching_error`, each line's `match_failed`, and the PERT-CPM activities |
+| `POST /projects/{id}/logbooks/{logbook_id}/matches` | member Site Engineer | Start the AI matching in the background (one Gemini call per batch of 4 lines; after a failure only the failed lines) and answer at once with `matching_status` "running"; while a run is active nothing new starts. Lines already decided keep theirs |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "completed" }`: approve or change a line (a quantity or percent is refused with 422; `completed` only when the line says so; 409 for a logbook still under review) |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines together ("Approve all proposed"): all are checked first and saved in one commit or none, and the progress status is updated once |
 | `POST /projects/{id}/logbooks/{logbook_id}/matches/reject` | member Site Engineer | `{ "category", "line_index" }`: reject the line's match (a link it had is removed) |
@@ -629,8 +652,8 @@ Uploading the baseline (`POST /projects/pert-cpm`, `POST /projects/{id}/document
 and saves its schedule; the response's `schedule_import` gives `saved`, the number of
 `activities`, or the `problem`. The upload itself never fails because of the schedule.
 
-The verify response (`POST .../verify`) also says whether the lines were matched
-(`line_matching`: matched, unavailable or not needed). Users who cannot open the project get
+The verify response (`POST .../verify`) also says whether the matching of the lines was
+started in the background (`line_matching`: started or not needed). Users who cannot open the project get
 the same 404 as the other project routes. The editor role is `PROGRESS_EDITOR_ROLES` in
 `roles.py`.
 
