@@ -9,6 +9,8 @@ from rag_backend.database.repositories import ProjectRepository
 from rag_backend.main import app
 from rag_backend.services.document_storage import DocumentStorage
 
+from conftest import RecordingProjectIndexer
+
 # maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 from test_project_members import people  # noqa: F401
 
@@ -33,14 +35,19 @@ def storage(client, tmp_path):
 
 @pytest.fixture
 def no_ai_pipeline(client, monkeypatch):
-    """Fail the test if the submission touches parsing (OCR), embeddings or document ingestion."""
+    """Fail the test if the submission is parsed (OCR), embedded or indexed into the personal
+    document collection. Re-indexing the project's records into project_records afterwards is
+    expected (Stage 3), so the project indexer is a fake that records the request."""
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("The PERT-CPM must not be parsed, embedded or indexed.")
+        pytest.fail("The PERT-CPM must not be parsed, embedded or indexed into the personal documents.")
 
+    indexer = RecordingProjectIndexer()
+    app.dependency_overrides[routes.get_project_indexer] = lambda: indexer
     app.dependency_overrides[routes.get_parser_service] = forbidden
     app.dependency_overrides[routes.get_embedding_service] = forbidden
     monkeypatch.setattr(routes, "DocumentIngestionService", forbidden)
+    return indexer
 
 
 async def submit(client, headers, details=DETAILS, filename="pert-cpm.pdf", content=PDF, include_file=True):
@@ -82,7 +89,8 @@ async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, sto
     assert members == []  # managers open every project; members are assigned afterwards
     assert document.project_id == project.id and document.document_type == "pert_cpm"
     assert stored(storage) == [PDF]  # original file, unchanged
-    assert not vector_store.collection_exists()  # not indexed
+    assert not vector_store.collection_exists()  # not indexed into the personal documents
+    assert no_ai_pipeline.synced == [body["id"]]  # the project's records are re-indexed
 
 
 async def test_the_project_and_its_baseline_are_saved_with_foreign_keys_enforced(client, people, storage, session_factory) -> None:  # noqa: F811

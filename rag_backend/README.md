@@ -82,10 +82,12 @@ FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 ├── requirements.txt          Backend production dependencies (incl. openpyxl for the schedule import)
 ├── requirements-dev.txt      Test dependencies
 ├── pytest.ini
-├── migrations/               Alembic migrations 0001-0015
+├── migrations/               Alembic migrations 0001-0017
 ├── rag_backend/
 │   ├── main.py               App setup, startup security checks, error handlers, /health
 │   ├── manage_users.py       Command-line tool to manage accounts and roles
+│   ├── reindex_projects.py   Rebuilds the project knowledge index from the database
+│   ├── retrieval_report.py   Prints what the project retriever returns for the recommendations
 │   ├── api/
 │   │   ├── routes.py         /api/v1 endpoints
 │   │   └── schemas.py        Request and response models
@@ -108,6 +110,8 @@ FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 │       ├── progress_sheet.py         The progress in the official PERT-CPM layout
 │       ├── weather_service.py, weather_advisory.py, geocoding_service.py
 │       ├── project_context.py, recommendation_service.py   Grounded AI recommendations
+│       ├── project_records.py, project_index.py, project_retriever.py   Project knowledge index
+│       │                             and its LangChain retriever (Stage 3)
 │       └── parser_service.py, embedding_service.py, ingestion_service.py, vector_store_service.py,
 │           rerank_service.py, rag_service.py, llm_service.py, errors.py   Personal document Q&A
 ├── src/
@@ -361,7 +365,10 @@ See `.env.example` for every setting with a description. The main ones are liste
 | `GOOGLE_API_KEY`, `LLAMA_CLOUD_API_KEY`, `COHERE_API_KEY` | External API keys |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST_PORT` | Docker PostgreSQL |
 | `DATABASE_URL` | Database URL when the backend runs outside Docker |
-| `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` | Vector database |
+| `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` | Vector database (personal documents) |
+| `QDRANT_PROJECT_COLLECTION` | The project knowledge index (default `project_records`; never mixed with personal documents) |
+| `PROJECT_INDEX_BATCH_PAUSE_SECONDS` | Pause between batches of 100 embedded project records (default 60, for the Gemini free tier's 100 per minute; 0 without such a limit) |
+| `GEMINI_MATCHING_THINKING_BUDGET` | Thinking tokens for the logbook line matching only (default 0) |
 | `GEMINI_EMBEDDING_MODEL`, `GEMINI_CHAT_MODEL` | Gemini models |
 | `CHUNK_SIZE`, `CHUNK_OVERLAP`, `TOP_K_RETRIEVAL`, `TOP_K_RERANK` | Retrieval tuning |
 | `APP_ENV` | `development`, or anything else to enforce secrets |
@@ -740,6 +747,130 @@ significant** notifies nobody. Uploads by the manager create no alert (the `pert
 alerts of earlier contractor uploads are still shown). Migration `0012` adds
 `contractor_notifications.revision_id` and the `plan_change` kind.
 
+## Project knowledge index and retriever (Stage 3)
+
+The Decision Support System generates two recommendations from project facts: the **Daily
+Memorandum** and the **Catch-up Plan** (generated in Stage 4). Stage 3 gives them a LangChain
+retriever over the project's own records, so every fact they use can be cited. There is no
+endpoint or page in Stage 3; the personal document Q&A (`/query`) and the current
+recommendations are unchanged.
+
+**Records** (`services/project_records.py`), in their own Qdrant collection
+`QDRANT_PROJECT_COLLECTION` (default `project_records`), never mixed with personal documents.
+Each record is a short text with metadata `project_id`, `project_code`, `record_type`, `date`,
+`activity_code`, `source_id` (the database row):
+
+| `record_type` | One per | Text |
+|---|---|---|
+| `project` | project | name, code, location and site coordinates, dates, status, number of activities and total planned cost (sum of the PERT-CPM amounts; no contract amount is stored) |
+| `activity` | PERT-CPM activity | code, work group, description, planned dates, No. of Days, amount, predecessors, critical path / float |
+| `logbook` | **verified** logbook | activity lines, weather per hour, manpower, equipment |
+| `line_match` | **approved or changed** link of a line to an activity | date, the line, the activity, completion when approved |
+| `project_progress` | project | as of a date: planned %, actual %, slippage, status, work days, late critical and behind activities |
+| `activity_progress` | activity | as of a date: planned %, actual %, slippage, status, work days, dates, days late; remaining work days `ceil(No. of Days × (100 − actual %) / 100)` and amount `amount × (100 − actual %) / 100` (estimates) |
+
+Unverified logbooks and pending, rejected or "not a PERT-CPM activity" matches are never
+indexed. Before the first approved logbook match, progress records give the planned % only
+and mark nothing as behind (as the progress page shows "—").
+
+**Keeping it up to date** (`services/project_index.py`). A sync builds all of a project's
+records from the database, compares them with the index by fixed point ID and text hash,
+embeds (Gemini) and writes only the new or changed ones and deletes the ones that no longer
+exist. It runs in the background after: project created, baseline uploaded or created with a
+PERT-CPM (schedule read), schedule imported on Schedule setup, location changed, logbook
+verified, line approved / changed / approved in bulk / rejected / undone, and project deleted
+(all its records removed). A failure is logged and never reaches the user. Progress records
+depend on the date, so the two retrievals first sync a project again when its progress records
+are of an earlier date than today (Manila).
+
+Records are embedded in batches of 100, and each batch is written as soon as it is embedded,
+with a pause of `PROJECT_INDEX_BATCH_PAUSE_SECONDS` (default 60) between batches: the Gemini
+free tier allows 100 embedded texts per minute, and a project's first sync has about 200
+records (25PlU02: 207). A failed batch (for example 429 quota exceeded) is not retried; the
+batches already written stay, and the next sync embeds only the rest. Records that no longer
+exist (an undone or rejected line match, a deleted activity) are deleted before anything is
+embedded, so a removal never waits for embedding quota. Normal changes embed far fewer than 100
+records and never pause.
+
+**Rebuild:** `python -m rag_backend.reindex_projects [--project CODE] [--full]` syncs every
+project (or one), removes the records of deleted projects and prints the records per type.
+`--full` embeds every record again (only needed after changing the embedding model). When a
+batch fails it prints how many records were saved and how many are left (exit code 1); run it
+again to continue.
+
+**Retriever** (`services/project_retriever.py`, `ProjectRecordRetriever` on
+`langchain_core`'s `BaseRetriever`; no extra packages). The access scope is fixed when it is
+made and is inside every Qdrant call (never applied afterwards):
+
+| Role | Records |
+|---|---|
+| Site engineer | projects they are a member of, all types |
+| Contractor | projects they are a member of, no `logbook` / `line_match` (they see no logbooks) |
+| Manager | every project (as everywhere in the app), all types |
+| Admin, pending | nothing; an empty scope never searches |
+
+`invoke(query)`: Gemini embedding, Qdrant search with the scope filter, Cohere rerank. The two
+fixed retrievals return LangChain Documents with `metadata["retrieval"]`:
+
+- `for_daily_memorandum(project, date)`, **required** (exact filters): the verified logbook of
+  that date and its approved matches, the project's progress, the progress of the activities
+  worked on that day and of the behind / late critical ones, and the activities planned in the
+  next 7 days (date + 1 to date + 7).
+- `for_catch_up_plan(project)`, **required**: the project's progress, the behind / late
+  critical activities (activity and progress records, with remaining days and amounts), the
+  latest 5 approved logbook lines of each, and their direct successors (`successor_of`).
+- Both, **similar**: for each behind or late-critical activity (late critical first, then the
+  largest slippage), the most similar past approved `line_match` / `logbook` records of the
+  projects in scope, through `invoke()`: 3 per activity, at most 10 in total, at most 10
+  activities queried (for the memorandum: dated up to its date). Required records are never
+  repeated. If Gemini or Cohere fails, the similar part stops; the required records are kept.
+
+"Behind" is the rule of the recommendation facts: late critical-path, days late, or slippage
+at or below −5 percentage points.
+
+**Report:** `python -m rag_backend.retrieval_report --project CODE [--date YYYY-MM-DD] [--as USERNAME]`
+prints both groups for both retrievals (record type, date, activity code, text). `--date`
+defaults to the latest verified logbook; `--as` uses that account's scope (default: a
+manager's).
+
+**Quota.** Indexing: one Gemini embedding request per 100 changed records (a project with 85
+activities is about 200 records the first time; afterwards only changes). Each retrieval:
+no request for the required records; the similar part uses one Gemini embedding and one
+Cohere rerank request per activity it queries (up to 10 each). A trial Cohere key allows
+10 rerank requests per minute: run the report's two retrievals a minute apart if the similar
+part stops.
+
+### Testing with real data (after the Docker rebuild)
+
+Run from the project folder; `25PlU02` is stored with a lowercase L.
+
+1. **Rebuild the index:** `docker compose exec backend python -m rag_backend.reindex_projects`.
+   One line per project, for example `25PlU02: N records (project 1, activity 85, logbook 3,
+   line_match …, project_progress 1, activity_progress 85); N embedded, 0 removed`, then the
+   deleted projects' line.
+2. **Check the counts against the database.** `activity` = the activities on the Schedule page;
+   `logbook` = the verified logbooks; `line_match` = the approved lines (the "decided" lines that
+   are not "Not a PERT-CPM activity"). For example:
+   `docker exec rag_postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT p.project_code, (SELECT count(*) FROM daily_logbooks l WHERE l.project_id = p.id AND l.status = '"'"'verified'"'"') AS verified, (SELECT count(*) FROM logbook_line_links k WHERE k.project_id = p.id AND k.link_type = '"'"'activity'"'"') AS approved FROM projects p"'`
+3. **Run it again:** every line ends with `0 embedded, 0 removed` (nothing changed, no quota used).
+4. **Report for 25PlU02:**
+   `docker compose exec backend python -m rag_backend.retrieval_report --project 25PlU02 --date 2026-03-28`.
+   Daily Memorandum, required: the logbook of 2026-03-28, its approved lines, the project
+   progress, the progress of the activities worked that day and of the behind ones, and the
+   activities planned 2026-03-29 to 2026-04-04. Similar: dated 2026-03-28 or earlier, at most 3
+   per activity and 10 in total, none repeated from the required group. Catch-up Plan, required:
+   the behind activities with "Remaining (estimated from the actual %)", at most 5 recent lines
+   each, and the successors.
+5. **Report for TEST-S2:** `… retrieval_report --project TEST-S2` (the date defaults to its
+   latest verified logbook).
+6. **Scopes:** add `--as <a contractor member>`: no `[logbook]` or `[line_match]` lines; `--as
+   <a site engineer who is not a member>` and `--as <the admin>`: both groups empty.
+7. **Updates:** on a 25PlU02 logbook page approve a line (or undo an approval), then
+   `docker logs rag_backend 2>&1 | findstr "Project records"` shows `Project records of <id>
+   synced: …, 1 embedded …` (plus the changed progress records), and
+   `reindex_projects --project 25PlU02` shows `line_match` one higher (or lower) and
+   `0 embedded, 0 removed`. Verifying a new logbook raises `logbook` by one the same way.
+
 ## Deleting a project (managers only)
 
 A manager can delete a project with **all** its data: **Delete project** on the project page
@@ -844,3 +975,8 @@ it stores chunks (and adds them to an existing collection automatically). Qdrant
 them in place, so no data migration or collection recreation is needed. If you change
 `GEMINI_EMBEDDING_MODEL` to a model with a different vector size, use a new
 `QDRANT_COLLECTION` name (the backend reports a clear error otherwise).
+
+The project records collection (`QDRANT_PROJECT_COLLECTION`) gets its own payload indexes
+(`project_id`, `record_type`, `activity_code`, `predecessors`, `day`, `finish_day`, `behind`,
+`late_critical`) when its first records are written. After changing the embedding model, use a
+new `QDRANT_PROJECT_COLLECTION` name and run `python -m rag_backend.reindex_projects --full`.

@@ -12,6 +12,8 @@ from rag_backend.database.models import DocumentMetadata
 from rag_backend.main import app
 from rag_backend.services.document_storage import DocumentStorage
 
+from conftest import RecordingProjectIndexer
+
 # maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 from test_project_members import create_project, people  # noqa: F401
 
@@ -28,14 +30,19 @@ def storage(client, tmp_path):
 
 @pytest.fixture
 def no_ai_pipeline(client, monkeypatch):
-    """Fail the test if a PERT-CPM upload touches parsing, embedding or document ingestion."""
+    """Fail the test if a PERT-CPM upload is parsed, embedded or indexed into the personal
+    document collection. Re-indexing the project's records into project_records afterwards is
+    expected (Stage 3), so the project indexer is a fake that records the request."""
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("The PERT-CPM must not be parsed, embedded or indexed.")
+        pytest.fail("The PERT-CPM must not be parsed, embedded or indexed into the personal documents.")
 
+    indexer = RecordingProjectIndexer()
+    app.dependency_overrides[routes.get_project_indexer] = lambda: indexer
     app.dependency_overrides[routes.get_parser_service] = forbidden
     app.dependency_overrides[routes.get_embedding_service] = forbidden
     monkeypatch.setattr(routes, "DocumentIngestionService", forbidden)
+    return indexer
 
 
 async def assign(client, people, project_id: str, username: str) -> None:  # noqa: F811
@@ -71,7 +78,8 @@ async def test_upload_is_stored_unchanged_without_parsing_embedding_or_indexing(
     assert document.document_type == "pert_cpm"
     assert str(document.project_id) == project_id
     assert (storage.root / document.storage_key).read_bytes() == PDF
-    assert not vector_store.collection_exists()
+    assert not vector_store.collection_exists()  # not indexed into the personal documents
+    assert no_ai_pipeline.synced == [project_id]  # the project's records are re-indexed
 
 
 async def test_a_project_keeps_its_first_baseline(client, people, project_id, storage, session_factory) -> None:  # noqa: F811

@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     qdrant_url: str = Field(alias="QDRANT_URL")
     qdrant_api_key: str | None = Field(default=None, alias="QDRANT_API_KEY")
     qdrant_collection: str = Field(default="documents", alias="QDRANT_COLLECTION")
+    # The project knowledge index (Stage 3): project records only, never personal documents.
+    qdrant_project_collection: str = Field(default="project_records", alias="QDRANT_PROJECT_COLLECTION")
+    # Pause between batches of 100 embedded project records (the Gemini free tier allows 100
+    # embedded texts per minute); 0 for a provider without such a limit.
+    project_index_batch_pause_seconds: float = Field(default=60, ge=0, alias="PROJECT_INDEX_BATCH_PAUSE_SECONDS")
 
     google_api_key: str = Field(alias="GOOGLE_API_KEY")
     cohere_api_key: str = Field(alias="COHERE_API_KEY")

@@ -4,6 +4,7 @@ from datetime import date, datetime, timezone
 import hashlib
 import logging
 from functools import lru_cache
+from typing import cast
 
 import uuid
 
@@ -41,6 +42,7 @@ from rag_backend.api.schemas import (
     LineRequest,
     LogbookLineResponse,
     LogbookLinksResponse,
+    MatchingStatus,
     OrphanedProgressResponse,
     ProgressSheetResponse,
     ProjectProgressResponse,
@@ -238,6 +240,7 @@ from rag_backend.services.progress import (
     project_progress,
     status_message,
 )
+from rag_backend.services.project_index import ProjectIndexer, ProjectRecordStore
 from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, blank_periods, build_sheet, logbook_counts
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
@@ -320,6 +323,42 @@ def get_logbook_matcher() -> LogbookLineMatcher:
         llm, model_name=settings.gemini_chat_model, timeout_seconds=MATCHING_TIMEOUT_SECONDS,
         thinking_budget=settings.gemini_matching_thinking_budget,
     )
+
+
+# --- The project knowledge index (Stage 3; services/project_index.py) ------------------------------
+# The project records live in their own Qdrant collection on the same client as the personal
+# documents. A change to the project data re-indexes that project after the response (only
+# changed records are embedded); a failure is logged and never reaches the user.
+
+
+def get_project_record_store(vector_store: QdrantVectorStoreService = Depends(get_vector_store_service)) -> ProjectRecordStore:
+    return ProjectRecordStore(vector_store.client, get_settings().qdrant_project_collection)
+
+
+def get_project_indexer(
+    store: ProjectRecordStore = Depends(get_project_record_store),
+    embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> ProjectIndexer:
+    return ProjectIndexer(
+        store, embedding_service, session_factory, load_project_progress,
+        batch_pause_seconds=get_settings().project_index_batch_pause_seconds,
+    )
+
+
+class ProjectIndexSync:
+    """Re-indexes a project after the response (a deleted project's records are removed)."""
+
+    def __init__(self, background_tasks: BackgroundTasks, indexer: ProjectIndexer) -> None:
+        self.background_tasks = background_tasks
+        self.indexer = indexer
+
+    def changed(self, project_id: uuid.UUID | str) -> None:
+        self.background_tasks.add_task(self.indexer.sync_quietly, project_id)
+
+
+def get_project_index_sync(background_tasks: BackgroundTasks, indexer: ProjectIndexer = Depends(get_project_indexer)) -> ProjectIndexSync:
+    return ProjectIndexSync(background_tasks, indexer)
 
 
 @router.post("/auth/login", response_model=LoginResponse)
@@ -905,9 +944,11 @@ async def delete_project(
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
     vector_store: QdrantVectorStoreService = Depends(get_vector_store_service),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> DeletedProjectResponse:
-    """Delete the project and ALL its data in one transaction (managers only). The stored files
-    and the documents' vectors are removed only after the commit; a failure there is logged."""
+    """Delete the project and ALL its data in one transaction (managers only). The stored files,
+    the documents' vectors and the project records are removed only after the commit; a failure
+    there is logged."""
     project = await _project_to_delete(project_id, db_session)
     code, deleted_id = project.project_code, str(project.id)
     try:
@@ -928,6 +969,7 @@ async def delete_project(
             await asyncio.to_thread(vector_store.delete_file, str(document.file_id))
         except Exception as error:
             logger.warning("Vectors of document %s of deleted project %s could not be removed: %s", document.file_id, code, error)
+    index.changed(deleted_id)  # the project no longer exists: its records are removed
     # Stage 7 turns this into a proper audit log.
     logger.info(
         "Project %s (%s) deleted by %s at %s: %s", code, deleted_id, current_user.username,
@@ -941,6 +983,7 @@ async def create_project(
     payload: CreateProjectRequest,
     current_user: CurrentUser = Depends(require_project_admin),
     db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> ProjectResponse:
     _check_location_editor(current_user, payload.latitude, payload.longitude)
     projects = ProjectRepository(db_session)
@@ -959,6 +1002,7 @@ async def create_project(
         await db_session.rollback()
         raise _project_create_error(error) from None
 
+    index.changed(project.id)
     return _project_response(project)
 
 
@@ -1159,6 +1203,7 @@ async def upload_project_document(
     current_user: CurrentUser = Depends(require_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> ProjectDocumentResponse:
     uploader_roles = PROJECT_DOCUMENT_UPLOADERS.get(document_type)
     if uploader_roles is None:
@@ -1209,6 +1254,7 @@ async def upload_project_document(
     )
     if document_type == PERT_CPM:
         response.schedule_import = await _auto_import_schedule(project.id, project.start_date, filename, content, current_user.username, db_session)
+        index.changed(project.id)
     return response
 
 
@@ -1337,12 +1383,14 @@ async def update_project_location(
     payload: UpdateProjectLocationRequest,
     current_user: CurrentUser = Depends(require_location_editor),
     db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> ProjectResponse:
     """Save the location the manager placed on the map."""
     project = await _accessible_project(project_id, current_user, db_session)
     project = await ProjectRepository(db_session).update_location(
         project, latitude=round(payload.latitude, 6), longitude=round(payload.longitude, 6)
     )
+    index.changed(project.id)
     return _project_response(project)
 
 
@@ -1784,6 +1832,7 @@ async def replace_project_activities(
     current_user: CurrentUser = Depends(require_activity_editor),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> ProjectActivitiesResponse:
     """Save the schedule imported from the PERT-CPM file (the baseline, or the chosen file sent
     again), replacing the whole list. The file is read again and must be the previewed one
@@ -1804,6 +1853,7 @@ async def replace_project_activities(
     response = await _activities_response(project, db_session)
     # A changed plan changes the planned % and so the progress status.
     await update_progress_status(project.id, db_session)
+    index.changed(project.id)
     return response
 
 
@@ -2013,6 +2063,7 @@ async def create_project_from_pert_cpm(
     current_user: CurrentUser = Depends(require_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> ProjectDetailResponse:
     if current_user.role not in PROJECT_DOCUMENT_UPLOADERS[PERT_CPM]:
         raise HTTPException(status_code=403, detail="You do not have permission to do that.")
@@ -2065,8 +2116,10 @@ async def create_project_from_pert_cpm(
         raise
 
     await db_session.refresh(document)
+    project_id = project.id  # a failed schedule save rolls back the session and expires `project`
     response = ProjectDetailResponse(**_project_response(project).model_dump(), pert_cpm=_pert_cpm_baseline(document))
-    response.schedule_import = await _auto_import_schedule(project.id, project.start_date, filename, content, current_user.username, db_session)
+    response.schedule_import = await _auto_import_schedule(project_id, project.start_date, filename, content, current_user.username, db_session)
+    index.changed(project_id)
     return response
 
 
@@ -2326,12 +2379,15 @@ async def verify_daily_logbook(
     db_session: AsyncSession = Depends(get_db_session),
     matcher: LogbookLineMatcher = Depends(get_logbook_matcher),
     session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> DailyLogbookResponse:
     """Save the final values and mark the logbook verified (refused while values need review),
     then start the AI matching of its activity lines to the PERT-CPM in the background (one
-    Gemini call; never blocking)."""
+    Gemini call; never blocking). The verified logbook is then indexed as a project record."""
     matching = _MatchingStart(matcher, background_tasks, session_factory)
-    return await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True, matching=matching)
+    response = await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True, matching=matching)
+    index.changed(project_id)
+    return response
 
 
 @router.delete("/projects/{project_id}/logbooks/{logbook_id}", response_model=DeletedLogbookResponse)
@@ -2498,12 +2554,13 @@ class _MatchingStart:
     session_factory: async_sessionmaker[AsyncSession]
 
 
-def _matching_state(logbook: DailyLogbook) -> tuple[str, str | None]:
+def _matching_state(logbook: DailyLogbook) -> tuple[MatchingStatus, str | None]:
     """The matching status shown to the page: a run cut off before finishing is "failed"."""
     last_seen = logbook.matching_heartbeat_at or logbook.matching_started_at
     if logbook.matching_status == "running" and matching_is_stale(last_seen, datetime.now(timezone.utc)):
         return "failed", MATCHING_STOPPED
-    return logbook.matching_status, logbook.matching_error
+    # The database allows only these four values (ck_daily_logbooks_matching_status).
+    return cast(MatchingStatus, logbook.matching_status), logbook.matching_error
 
 
 async def _needs_matching(logbook: DailyLogbook, db_session: AsyncSession) -> bool:
@@ -2708,6 +2765,7 @@ async def save_logbook_line_link(
     payload: SaveLineLinkRequest,
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> LogbookLinksResponse:
     """Approve a line's match, choose another activity, or mark the line as not a PERT-CPM
     activity (member site engineer)."""
@@ -2719,6 +2777,7 @@ async def save_logbook_line_link(
         raise _concurrent_link_error(error, logbook) from None
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
+    index.changed(logbook.project_id)
     return response
 
 
@@ -2729,6 +2788,7 @@ async def save_logbook_line_links(
     payload: SaveLineLinksRequest,
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> LogbookLinksResponse:
     """Save several lines together ("Approve all proposed"): all are checked first and saved in
     one commit, or none is, and the progress status (with its notices) is updated once."""
@@ -2740,6 +2800,7 @@ async def save_logbook_line_links(
         raise _concurrent_link_error(error, logbook) from None
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
+    index.changed(logbook.project_id)
     return response
 
 
@@ -2750,6 +2811,7 @@ async def reject_logbook_line_match(
     payload: LineRequest,
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> LogbookLinksResponse:
     """Reject the AI's match of a line: the line stays unmatched and counts for nothing. A link it
     had is removed (the history keeps it)."""
@@ -2770,6 +2832,7 @@ async def reject_logbook_line_match(
         await db_session.commit()
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
+    index.changed(logbook.project_id)
     return response
 
 
@@ -2780,6 +2843,7 @@ async def remove_logbook_line_link(
     link_id: uuid.UUID,
     current_user: CurrentUser = Depends(require_progress_editor),
     db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> LogbookLinksResponse:
     """Undo an approval: the link is removed (the line becomes "not linked"; the history is kept)
     and the line's AI match is back to waiting for a decision."""
@@ -2797,6 +2861,7 @@ async def remove_logbook_line_link(
     await repository.remove(link, changed_by=current_user.username)
     response = await _links_response(logbook, db_session)
     await update_progress_status(logbook.project_id, db_session)
+    index.changed(logbook.project_id)
     return response
 
 

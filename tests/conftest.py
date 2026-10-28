@@ -98,6 +98,16 @@ class FakeLLM:
         return "ANSWER FROM: " + " | ".join(contexts)
 
 
+class RecordingProjectIndexer:
+    """Stands in for the project_records indexer (Stage 3): records which projects were re-indexed."""
+
+    def __init__(self) -> None:
+        self.synced: list[str] = []
+
+    async def sync_quietly(self, project_id) -> None:
+        self.synced.append(str(project_id))
+
+
 @pytest.fixture
 async def session_factory(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")

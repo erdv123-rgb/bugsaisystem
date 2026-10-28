@@ -815,6 +815,9 @@ class LinkableActivityResponse(BaseModel):
     planned_finish: date
 
 
+MatchingStatus = Literal["idle", "running", "done", "failed"]
+
+
 class LogbookLinksResponse(BaseModel):
     logbook_id: str
     log_date: date
@@ -825,7 +828,7 @@ class LogbookLinksResponse(BaseModel):
     matched: bool
     # The background matching: idle (never started), running, done, or failed with matching_error
     # (plain language; a run cut off before finishing is failed too).
-    matching_status: Literal["idle", "running", "done", "failed"]
+    matching_status: MatchingStatus
     matching_error: str | None
     match_threshold: float
     lines: list[LogbookLineResponse]
