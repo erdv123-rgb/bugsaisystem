@@ -26,7 +26,14 @@ export function pertCpmPreviewKind(contentType: string): "pdf" | "image" | "down
   return "download";
 }
 
-export type Coordinates = { latitude: number; longitude: number };
+/** An Excel workbook (.xlsx), shown in the page as Excel draws it; checked by type or, for a generic type, by name. */
+export function isExcelFile(contentType: string, filename: string): boolean {
+  const type = contentType.split(";")[0].trim().toLowerCase();
+  if (type === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") return true;
+  return (type === "" || type === "application/octet-stream" || type === "application/zip") && /\.xlsx$/i.test(filename);
+}
+
+export type Coordinates ={ latitude: number; longitude: number };
 
 /** The project's stored coordinates, or null when it has none (they are never guessed). */
 export function projectCoordinates(project: { latitude: number | null; longitude: number | null }): Coordinates | null {

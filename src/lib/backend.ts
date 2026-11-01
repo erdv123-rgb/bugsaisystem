@@ -98,6 +98,28 @@ export async function proxyToBackend(path: string, init: RequestInit = {}, optio
 }
 
 /**
+ * The bytes of a stored file, for drawing it on the server (for example a project's PERT-CPM
+ * Excel file), with the same API key and session as proxyToBackend; null when the backend
+ * refuses or cannot be reached.
+ */
+export async function fetchFileFromBackend(path: string): Promise<Buffer | null> {
+  const headers = new Headers();
+  const apiKey = process.env.API_KEY;
+  if (apiKey) headers.set("X-API-Key", apiKey);
+  const token = await getSessionToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  try {
+    const response = await fetch(`${backendUrl}${path}`, { headers, cache: "no-store", signal: AbortSignal.timeout(TIMEOUTS.query) });
+    if (!response.ok) return null;
+    return Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    console.error(`Backend request to ${path} failed:`, error instanceof Error ? error.message : "unknown error");
+    return null;
+  }
+}
+
+/**
  * Streams a stored file (for example a project's PERT-CPM) from the backend unchanged,
  * with the same API key and session as proxyToBackend. Errors are returned like
  * proxyToBackend's JSON errors.

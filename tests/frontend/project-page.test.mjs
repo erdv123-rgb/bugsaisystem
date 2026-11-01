@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { mapLinkUrl, pertCpmFileUrl, pertCpmPreviewKind, projectCoordinates } from "../../src/lib/project-detail.ts";
+import { isExcelFile, mapLinkUrl, pertCpmFileUrl, pertCpmPreviewKind, projectCoordinates } from "../../src/lib/project-detail.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const source = (path) => readFileSync(join(root, path), "utf8");
@@ -45,6 +45,17 @@ describe("PERT-CPM viewer (the original file, never redrawn)", () => {
     assert.equal(pertCpmPreviewKind("image/png"), "image");
     assert.equal(pertCpmPreviewKind("image/jpeg"), "image");
     assert.equal(pertCpmPreviewKind("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"), "download");
+  });
+
+  it("shows .xlsx workbooks in the page and leaves other spreadsheets as downloads", () => {
+    assert.equal(isExcelFile("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "PERT-CPM.xlsx"), true);
+    assert.equal(isExcelFile("application/octet-stream", "PERT-CPM.XLSX"), true);
+    assert.equal(isExcelFile("application/octet-stream", "schedule.xls"), false);
+    assert.equal(isExcelFile("text/csv", "schedule.csv"), false);
+    assert.equal(isExcelFile("application/pdf", "schedule.xlsx"), false);
+    const viewer = source("src/components/PertCpmViewer.tsx");
+    assert.match(viewer, /<PertCpmExcel projectId=\{projectId\} \/>/);
+    assert.match(source("src/components/PertCpmExcel.tsx"), /fetchFileFromBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/pert-cpm\/file`\)/);
   });
 
   it("loads the file from this app's server for the project", () => {
