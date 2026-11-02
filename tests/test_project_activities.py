@@ -149,6 +149,9 @@ async def test_the_bar_chart_period_headers_are_saved_with_the_schedule(client, 
         async with session_factory() as session:
             return [(p.label, p.start_date, p.end_date) for p in await ProjectActivityRepository(session).list_periods(uuid.UUID(project))]
 
+    async with session_factory() as session:  # each bar's parts are saved with it (NEW-16)
+        saved = await ProjectActivityRepository(session).list_for_project(uuid.UUID(project))
+    assert [(a.code, a.bar_segments) for a in saved][:2] == [("1.1", [["2025-03-28", "2025-04-30"]]), ("1.2", [["2025-03-28", "2025-05-31"]])]
     assert await periods() == [
         ("March 28 - April 30, 2025", date(2025, 3, 28), date(2025, 4, 30)),
         ("May 1 - May 31, 2025", date(2025, 5, 1), date(2025, 5, 31)),

@@ -4,6 +4,7 @@ Actual progress comes from work days: verified logbook dates with an approved ma
 earning weather factor / No. of Days of the activity.
 """
 
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -65,6 +66,26 @@ def test_planned_percent_is_linear_counted_at_the_end_of_each_day() -> None:
     assert planned_percent(four, day(3)) == 50
     assert planned_percent(four, day(5)) == 100
     assert planned_percent(four, day(30)) == 100
+
+
+def test_a_split_bar_counts_only_the_days_of_its_parts() -> None:
+    # 8 days drawn as 4 + 4 (Mobilization/ Demobilization): half after the first part, flat
+    # between the parts, then the second half (as the PERT-CPM Excel counts bar days / No. of Days).
+    split = replace(act("B.9", 1, 8), planned_finish=day(30), segments=((day(1), day(4)), (day(27), day(30))))
+    assert [planned_percent(split, day(d)) for d in (1, 2, 4, 5, 26, 27, 29, 30, 31)] == [12.5, 25, 50, 50, 50, 62.5, 87.5, 100, 100]
+    # Without the parts (an import made before NEW-16) it is linear over the 30-day span.
+    assert planned_percent(replace(split, segments=None), day(4)) == pytest.approx(4 / 30 * 100)
+
+
+def test_no_of_days_is_used_when_the_drawn_days_differ_by_one() -> None:
+    seventy = replace(act("8042-B", 1, 70), planned_finish=day(71))  # drawn on 71 days, No. of Days 70
+    assert planned_percent(seventy, day(10)) == pytest.approx(10 / 70 * 100)
+    assert planned_percent(seventy, day(70)) == 100 and planned_percent(seventy, day(71)) == 100  # capped, 100 at the finish
+    sixty_nine = replace(act("A", 1, 70), planned_finish=day(69))  # one day shorter: still No. of Days
+    assert planned_percent(sixty_nine, day(7)) == pytest.approx(10)
+    # More than one day apart: spread over the drawn days (the import warns about it).
+    painting = replace(act("1032-c", 1, 30), planned_finish=day(40), segments=((day(1), day(2)), (day(11), day(40))))
+    assert planned_percent(painting, day(2)) == pytest.approx(2 / 32 * 100)
 
 
 def test_a_milestone_is_planned_0_before_its_date_and_100_from_it() -> None:

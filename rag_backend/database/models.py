@@ -248,6 +248,9 @@ class ProjectActivity(Base):
     work_setting: Mapped[str | None] = mapped_column(String(16), nullable=True)
     planned_start: Mapped[date] = mapped_column(Date, nullable=False)
     planned_finish: Mapped[date] = mapped_column(Date, nullable=False)
+    # The parts of the bar in the PERT-CPM bar chart ([["2026-03-28", "2026-03-31"], ...]) when the
+    # dates come from the bars (source 'import_bars'); NULL otherwise and for imports made before.
+    bar_segments: Mapped[list | None] = mapped_column(JSON, nullable=True)
     total_float: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_critical: Mapped[bool] = mapped_column(Boolean, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False)

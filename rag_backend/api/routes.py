@@ -2590,6 +2590,7 @@ async def _save_schedule(project: Project, table: ImportedTable, schedule: Impor
             unit=item.unit, quantity=item.quantity, unit_cost=item.unit_cost, amount=item.amount,
             work_setting=item.work_setting, planned_start=item.planned_start, planned_finish=item.planned_finish,
             total_float=item.total_float, is_critical=item.is_critical, sort_order=index,
+            bar_segments=[[start.isoformat(), end.isoformat()] for start, end in item.bar_segments] if item.bar_segments else None,
             source=SOURCE_BY_BASIS[schedule.basis], entered_by=username,
         )
         for index, item in enumerate(schedule.activities)
@@ -3083,11 +3084,18 @@ def _logbook_lines(logbook: DailyLogbook) -> list[tuple[str, int, str]]:
     return lines
 
 
+def bar_segments(activity: ProjectActivity) -> tuple[tuple[date, date], ...] | None:
+    """The stored bar parts as dates (None when the schedule did not come from the bars)."""
+    if not activity.bar_segments:
+        return None
+    return tuple((date.fromisoformat(start), date.fromisoformat(end)) for start, end in activity.bar_segments)
+
+
 def _planned(activity: ProjectActivity) -> PlannedActivity:
     return PlannedActivity(
         code=activity.code, description=activity.description, duration_days=activity.duration_days,
         planned_start=activity.planned_start, planned_finish=activity.planned_finish, is_critical=activity.is_critical,
-        quantity=activity.quantity, unit=activity.unit, amount=activity.amount,
+        quantity=activity.quantity, unit=activity.unit, amount=activity.amount, segments=bar_segments(activity),
     )
 
 
@@ -3670,7 +3678,7 @@ async def get_progress_sheet(
             SheetActivity(
                 code=a.code, item_no=a.item_no, work_group=a.work_group, description=a.description, unit=a.unit, quantity=a.quantity,
                 unit_cost=a.unit_cost, amount=a.amount, duration_days=a.duration_days, planned_start=a.planned_start,
-                planned_finish=a.planned_finish, is_critical=a.is_critical,
+                planned_finish=a.planned_finish, is_critical=a.is_critical, segments=bar_segments(a),
             )
             for a in activities
         ],

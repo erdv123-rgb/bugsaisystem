@@ -157,10 +157,17 @@ def test_0021_follows_0020_and_matches_the_models() -> None:
     assert not any(column.nullable for column in MonthlyReport.__table__.c)
 
 
-def test_0021_is_the_only_head() -> None:
+def test_0022_follows_0021_and_matches_the_activity_model() -> None:
+    migration = load("0022_activity_bar_segments.py")
+    assert migration.down_revision == load("0021_monthly_reports.py").revision
+    assert len(migration.revision) <= 32
+    assert ProjectActivity.__table__.c.bar_segments.nullable
+
+
+def test_0022_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0021_monthly_reports"}
+    assert heads == {"0022_activity_bar_segments"}

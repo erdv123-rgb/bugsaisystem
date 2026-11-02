@@ -238,10 +238,11 @@ def test_period_headers_written_like_the_contractors_file_are_all_read() -> None
     assert built.basis == BASIS_BAR_CHART
     first, second, third = built.activities
     assert (first.planned_start, first.planned_finish) == (date(2025, 10, 30), date(2026, 1, 21))
-    assert first.warnings == [
-        "The bar is drawn in 2 separate parts; the planned dates run from the first part to the last (84 days, while No. of Days is 8)."
-    ]
+    assert first.warnings == ["The bar is drawn in 2 separate parts (37 bar days, No. of Days 8); the planned % counts only the days of its parts."]
+    # The parts are kept (NEW-16): the planned % counts only their days.
+    assert first.bar_segments == [(date(2025, 10, 30), date(2025, 11, 14)), (date(2026, 1, 1), date(2026, 1, 21))]
     assert (second.planned_start, second.planned_finish) == (date(2025, 11, 15), date(2025, 12, 15))
+    assert second.bar_segments == [(date(2025, 11, 15), date(2025, 12, 15))]  # adjacent columns: one part
     # January is one column wide (the day counts end there), not two like December.
     assert (third.planned_start, third.planned_finish) == (date(2025, 12, 16), date(2026, 1, 21))
     assert second.warnings == third.warnings == []

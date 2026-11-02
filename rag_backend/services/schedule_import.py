@@ -11,7 +11,8 @@ In an Excel file the schedule may also be drawn as bars: filled cells (or cells 
 the time columns to the right of the item table, under period headers such as
 "March 28 - April 30, 2025", "April 2025", real dates or "Month 1". Each time column is given
 the dates of its period (a period over several columns is split evenly between them), and each
-row's bar runs from its first to its last filled column. CSV files have no fills, so their
+row's bar runs from its first to its last filled column, in one or more parts (segments: runs of
+adjacent filled columns; the planned % counts only their days). CSV files have no fills, so their
 schedule needs a Predecessor column or Start and Finish columns (see schedule_build).
 
 The file is never changed and nothing is saved here.
@@ -97,6 +98,8 @@ class ImportedRow:
     work_setting: str | None = None
     # First and last day of the row's bar in the time columns (Excel only), or None.
     bar: tuple[date, date] | None = None
+    # The bar's parts (adjacent filled columns), first and last day of each; one part when unbroken.
+    segments: list[tuple[date, date]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
 
@@ -594,13 +597,19 @@ def _read_table(
             on = [c for c in sorted(dates) if c < len(cells) and (cells[c].filled or _text(cells[c].value))]
             if on:
                 row.bar = (dates[on[0]][0], dates[on[-1]][1])
-                parts = 1 + sum(1 for left, right in zip(on, on[1:]) if right - left > 1)
-                if parts > 1:
-                    days = (row.bar[1] - row.bar[0]).days + 1
+                runs = [[on[0], on[0]]]
+                for column in on[1:]:
+                    if column == runs[-1][1] + 1:
+                        runs[-1][1] = column
+                    else:
+                        runs.append([column, column])
+                row.segments = [(dates[first][0], dates[last][1]) for first, last in runs]
+                if len(runs) > 1:
+                    days = sum((end - start).days + 1 for start, end in row.segments)
                     row.notes.append(
-                        f"The bar is drawn in {parts} separate parts; the planned dates run from the first part "
-                        f"to the last ({days} days"
-                        + (f", while No. of Days is {row.duration_days:g})." if row.duration_days is not None else ").")
+                        f"The bar is drawn in {len(runs)} separate parts ({days} bar days"
+                        + (f", No. of Days {row.duration_days:g}" if row.duration_days is not None else "")
+                        + "); the planned % counts only the days of its parts."
                     )
 
     columns = [name for name in _HEADER_ALIASES if name in found]

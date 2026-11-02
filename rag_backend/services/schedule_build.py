@@ -54,6 +54,8 @@ class ScheduledActivity:
     total_float: int | None  # None: no dependencies, so float is not available
     is_critical: bool
     warnings: list[str] = field(default_factory=list)
+    # The bar's parts when the dates come from the bar chart (first and last day of each), else None.
+    bar_segments: list[tuple[date, date]] | None = None
 
 
 @dataclass
@@ -247,7 +249,7 @@ def build_schedule(table: ImportedTable, project_start: date) -> ImportedSchedul
                 weight_percent=row.weight_percent, duration_days=durations[index], predecessors=predecessors[index],
                 work_setting=row.work_setting, planned_start=start, planned_finish=finish,
                 total_float=timing.total_float if timing else None, is_critical=timing.critical if timing else False,
-                warnings=row_warnings,
+                warnings=row_warnings, bar_segments=list(row.segments) if basis == BASIS_BAR_CHART and row.segments else None,
             )
         )
 

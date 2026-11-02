@@ -11,10 +11,11 @@ Definitions:
 - Day convention: an activity of D days runs on planned_start .. planned_finish inclusive
   (pert_cpm.planned_dates), and progress is counted at the END of each day.
 - Planned % of an activity on day d: 0 before planned_start, 100 from planned_finish on,
-  otherwise (d - planned_start + 1) / (planned_finish - planned_start + 1) x 100: linear over the
-  stored planned dates (for a CPM schedule they span exactly D days; dates from the PERT-CPM
-  file's Start/Finish columns or bar chart may differ). A milestone (D = 0) is 0 before its date
-  and 100 from it.
+  otherwise the planned days up to d / planned_divisor x 100 (planned_percent). Imported from the
+  bar chart, only the days inside the bar's parts count (a split bar is flat between its parts,
+  as the PERT-CPM Excel counts each period's bar days / No. of Days); otherwise the days from
+  planned_start. The divisor is No. of Days when it is within one day of those planned days, else
+  the planned days. A milestone (D = 0) is 0 before its date and 100 from it.
 - Work day: a verified logbook date on which the activity has an approved match. Several lines
   for the same activity on the same date count once.
 - Weather factor of a work day: the share of the working hours 7:00-17:00 on that logbook's
@@ -85,6 +86,9 @@ class PlannedActivity:
     quantity: float | None = None
     unit: str | None = None
     amount: float | None = None
+    # The parts of the activity's bar in the PERT-CPM bar chart (first and last day of each), when
+    # the schedule was imported from the bars; None otherwise (planned_start..planned_finish).
+    segments: tuple[tuple[date, date], ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -195,17 +199,31 @@ def status_message(progress: "ProjectProgress") -> str:
     )
 
 
+def planned_divisor(planned_days: int, duration_days: int) -> int:
+    """The days an activity's planned % is spread over: its No. of Days when that is within one
+    day of the days it is drawn or dated on (a bar or Start-Finish span one day longer or shorter
+    than No. of Days, as the PERT-CPM Excel counts it), otherwise those days."""
+    return duration_days if abs(planned_days - duration_days) <= 1 else planned_days
+
+
 def planned_percent(activity: PlannedActivity, day: date) -> float:
-    """Linear over the stored planned dates (for a CPM schedule they span exactly the duration;
-    dates from the file's Start/Finish columns or bar chart may span more or fewer days)."""
+    """The days planned up to the end of `day` / planned_divisor x 100, capped at 100 and 100 from
+    planned_finish on. With bar segments only the days that have a bar count (a bar split into
+    4 + 4 days of 8 is 50% after its first part, then flat until its second part), as the PERT-CPM
+    Excel counts each period's bar days / No. of Days; without them the days from planned_start."""
     if activity.duration_days <= 0:
         return 100.0 if day >= activity.planned_finish else 0.0
     if day < activity.planned_start:
         return 0.0
     if day >= activity.planned_finish:
         return 100.0
-    span = (activity.planned_finish - activity.planned_start).days + 1
-    return ((day - activity.planned_start).days + 1) / span * 100
+    if activity.segments:
+        done = sum((min(end, day) - start).days + 1 for start, end in activity.segments if start <= day)
+        planned_days = sum((end - start).days + 1 for start, end in activity.segments)
+    else:
+        done = (day - activity.planned_start).days + 1
+        planned_days = (activity.planned_finish - activity.planned_start).days + 1
+    return min(100.0, done / planned_divisor(planned_days, activity.duration_days) * 100)
 
 
 def weights(activities: list[PlannedActivity]) -> tuple[dict[str, float], str]:

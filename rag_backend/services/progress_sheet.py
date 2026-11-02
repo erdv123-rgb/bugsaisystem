@@ -47,11 +47,12 @@ class SheetActivity:
     planned_start: date
     planned_finish: date
     is_critical: bool
+    segments: tuple[tuple[date, date], ...] | None = None  # the bar's parts (progress.PlannedActivity)
 
     def planned(self) -> PlannedActivity:
         return PlannedActivity(
             self.code, self.description, self.duration_days, self.planned_start, self.planned_finish, self.is_critical,
-            self.quantity, self.unit, self.amount,
+            self.quantity, self.unit, self.amount, self.segments,
         )
 
 
