@@ -20,13 +20,12 @@ import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
-import google.ai.generativelanguage_v1beta as glm
 import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
 from sqlalchemy import select, update
 
-from conftest import login
+from conftest import gemini_reply, login, real_model_replying
 from google.api_core.exceptions import DeadlineExceeded
 
 from rag_backend.api import routes
@@ -839,32 +838,9 @@ async def test_the_answer_schema_is_forced_for_any_model_name() -> None:
     assert result == DAILY_ANSWER and fake.tool_choices == ["LlmDailyMemorandum"]
 
 
-def _real_model_replying(response) -> tuple:
-    """The real LangChain model (no network) for a gemini-3.x name, whose Gemini client records
-    the request and answers with the given response."""
-    class Client:
-        def __init__(self) -> None:
-            self.requests = []
-
-        def generate_content(self, request=None, **options):
-            self.requests.append(request)
-            return response
-
-    llm = single_attempt_chat_model(model="gemini-3.5-flash", api_key="fake-key", timeout_seconds=115)
-    llm.client._client = Client()
-    return llm, llm.client._client
-
-
-def _gemini_reply(*, text: str = "", call: dict | None = None, finish: str = "STOP") -> glm.GenerateContentResponse:
-    part = glm.Part(function_call=glm.FunctionCall(name=call["name"], args=call["args"])) if call else glm.Part(text=text)
-    return glm.GenerateContentResponse(candidates=[glm.Candidate(
-        content=glm.Content(parts=[part], role="model"), finish_reason=getattr(glm.Candidate.FinishReason, finish), index=0,
-    )])
-
-
 async def test_the_request_forces_the_schema_call_and_its_answer_is_read() -> None:
     args = {"recommendations": [{"text": "Consider reviewing A1.", "basis": ["P0"]}], "limitations": ["No crew data."]}
-    llm, client = _real_model_replying(_gemini_reply(call={"name": "LlmDailyMemorandum", "args": args}))
+    llm, client = real_model_replying(gemini_reply(call={"name": "LlmDailyMemorandum", "args": args}))
     result = await DssWriter(llm, model_name="gemini-3.5-flash", thinking_budget=0).write(LlmDailyMemorandum, "system", "prompt", label="test")
     assert result == LlmDailyMemorandum.model_validate(args)
     (request,) = client.requests
@@ -876,7 +852,7 @@ async def test_the_request_forces_the_schema_call_and_its_answer_is_read() -> No
 async def test_the_catch_up_request_caps_the_answer_length() -> None:
     """The real request carries both the thinking budget and the output cap."""
     args = {"measures": [{"activity_code": "B2", "measures": "Consider adding a crew.", "basis": ["C1"]}], "limitations": []}
-    llm, client = _real_model_replying(_gemini_reply(call={"name": "LlmCatchUpPlan", "args": args}))
+    llm, client = real_model_replying(gemini_reply(call={"name": "LlmCatchUpPlan", "args": args}))
     writer = DssWriter(llm, model_name="gemini-3.5-flash", thinking_budget=0)
     await writer.write(LlmCatchUpPlan, "system", "prompt", label="test", max_output_tokens=CATCH_UP_MAX_OUTPUT_TOKENS)
     (request,) = client.requests
@@ -886,7 +862,7 @@ async def test_the_catch_up_request_caps_the_answer_length() -> None:
 async def test_a_reply_without_the_schema_call_is_logged_and_refused(caplog) -> None:
     caplog.set_level(logging.INFO, logger="rag_backend.services.dss_documents")
     text = "Here is the memorandum. " * 20  # 480 characters of plain text
-    llm, _ = _real_model_replying(_gemini_reply(text=text, finish="MAX_TOKENS"))
+    llm, _ = real_model_replying(gemini_reply(text=text, finish="MAX_TOKENS"))
     with pytest.raises(DssGenerationError) as raised:
         await DssWriter(llm, model_name="gemini-3.5-flash").write(LlmDailyMemorandum, "system", "prompt", label="daily_memorandum X")
     assert raised.value.message == CANNOT_CREATE
@@ -900,7 +876,7 @@ async def test_a_reply_without_the_schema_call_is_logged_and_refused(caplog) -> 
 
 async def test_a_schema_call_with_wrong_values_is_logged_and_refused(caplog) -> None:
     caplog.set_level(logging.INFO, logger="rag_backend.services.dss_documents")
-    llm, _ = _real_model_replying(_gemini_reply(call={"name": "LlmDailyMemorandum", "args": {"recommendations": "not a list"}}))
+    llm, _ = real_model_replying(gemini_reply(call={"name": "LlmDailyMemorandum", "args": {"recommendations": "not a list"}}))
     with pytest.raises(DssGenerationError) as raised:
         await DssWriter(llm, model_name="gemini-3.5-flash").write(LlmDailyMemorandum, "system", "prompt", label="test")
     assert raised.value.message == CANNOT_CREATE

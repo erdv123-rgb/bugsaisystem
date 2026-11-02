@@ -1,6 +1,6 @@
 """Matching the activity lines of a VERIFIED Daily Logbook to the project's PERT-CPM activities.
 
-Gemini (LangChain structured output, like logbook_extraction.py) receives the logbook's verified
+Gemini (one forced schema call, like logbook_extraction.py) receives the logbook's verified
 activity lines and the baseline activities (code, work group, description) as text, and answers
 for each line: the activity code or none, a confidence from 0 to 1, a one-sentence reason, and a
 status hint (started / ongoing / completed) only when the line's text says so. To keep each
@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, ValidationError
 
+from rag_backend.services.llm_service import SchemaAnswerError, call_with_schema
 from rag_backend.services.logbook_extraction import clean_text, load_glossary
 from rag_backend.services.roles import LINE_MATCH_HINTS
 
@@ -141,7 +142,7 @@ def failure_kind(error: BaseException) -> str:
         return QUOTA
     if _DEADLINE_WORDS.search(text):
         return TIMEOUT
-    if isinstance(error, ValidationError) or "OutputParser" in type(error).__name__:
+    if isinstance(error, (ValidationError, SchemaAnswerError)) or "OutputParser" in type(error).__name__:
         return INVALID
     return UNAVAILABLE
 
@@ -301,7 +302,8 @@ def validate_matches(
 
 class LogbookLineMatcher:
     """Matches activity lines of a verified logbook to the PERT-CPM with Gemini: one structured
-    output call per match() (one batch of lines; the caller splits them with batches()). In
+    output call per match() (one batch of lines; the caller splits them with batches()), whose
+    schema is the one function the model must call (llm_service.call_with_schema). In
     production the model is single_attempt_chat_model() (no retries); thinking_budget is sent
     for this call only (None: the model's default)."""
 
@@ -323,10 +325,9 @@ class LogbookLineMatcher:
         prompt_size = sum(len(message.content) for message in messages)
         started = time.monotonic()
         try:
-            structured = self.llm.with_structured_output(LlmLineMatches)
-            answer = await asyncio.wait_for(asyncio.to_thread(structured.invoke, messages, **options), self.timeout_seconds)
-            if isinstance(answer, dict):
-                answer = LlmLineMatches.model_validate(answer)
+            answer = await call_with_schema(
+                self.llm, LlmLineMatches, messages, options=options, timeout_seconds=self.timeout_seconds, label=f"line matching {label}".rstrip(),
+            )
         except Exception as error:  # network, quota, timeout or an answer that is not the schema
             detail = f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
             kind = failure_kind(error)
@@ -339,6 +340,4 @@ class LogbookLineMatcher:
             "Gemini line matching %s: %d lines, prompt %d characters, %.1f s, answered",
             label, len(lines), prompt_size, time.monotonic() - started,
         )
-        if not isinstance(answer, LlmLineMatches):
-            raise LogbookMatchingUnavailableError("The model returned an unexpected answer.", INVALID)
         return validate_matches(answer, lines, activities)

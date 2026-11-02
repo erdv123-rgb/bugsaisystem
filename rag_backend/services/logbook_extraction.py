@@ -1,7 +1,7 @@
 """Daily Construction Logbook Sheet (SD-ECO-ECO-008, Rev. 00): scanned sheet -> the form's fields.
 
-Gemini reads the scan itself (an image as it is, a PDF as a PDF) in one LangChain structured
-output call and places the handwritten values into the official fields only, the weather clock
+Gemini reads the scan itself (an image as it is, a PDF as a PDF) in one call whose answer
+schema is forced (llm_service.call_with_schema) and places the handwritten values into the official fields only, the weather clock
 included. Reading the image keeps what a text transcription loses: the coloured clock, the
 ✓/x/N/A equipment marks, the ticked gender column and the row a number is written on. The
 model's answer is never trusted as is: validate_extraction() keeps only the form's own roles,
@@ -19,7 +19,6 @@ result has the LogbookData shape of src/lib/forms/form-data.ts so the official f
 (LogbookDocument) can show it.
 """
 
-import asyncio
 import csv
 import logging
 import math
@@ -30,6 +29,8 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
+
+from rag_backend.services.llm_service import call_with_schema
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +258,8 @@ WEATHER_UNREAD_LABEL = "Weather (the clock could not be read automatically)"
 
 
 class LogbookReader:
-    """Reads the scanned sheet into the form's fields with Gemini (LangChain structured output)."""
+    """Reads the scanned sheet into the form's fields with Gemini: one call whose schema
+    (LlmLogbook) is the one function the model must call (llm_service.call_with_schema)."""
 
     def __init__(self, llm, *, model_name: str, timeout_seconds: float = 180.0) -> None:
         self.llm = llm
@@ -276,14 +278,9 @@ class LogbookReader:
             HumanMessage(content=[{"type": "text", "text": SCAN_INSTRUCTION}, {"type": "media", "mime_type": mime_type, "data": content}]),
         ]
         try:
-            structured = self.llm.with_structured_output(LlmLogbook)
-            answer = await asyncio.wait_for(asyncio.to_thread(structured.invoke, messages), self.timeout_seconds)
-            if isinstance(answer, dict):
-                answer = LlmLogbook.model_validate(answer)
+            answer = await call_with_schema(self.llm, LlmLogbook, messages, options={}, timeout_seconds=self.timeout_seconds, label="logbook reading")
         except Exception as error:  # network, quota, timeout or an answer that is not the schema
             raise LogbookExtractionUnavailableError(str(error) or type(error).__name__) from error
-        if not isinstance(answer, LlmLogbook):
-            raise LogbookExtractionUnavailableError("The model returned an unexpected answer.")
         return answer
 
 

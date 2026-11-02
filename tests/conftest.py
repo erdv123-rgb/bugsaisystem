@@ -101,6 +101,34 @@ class FakeLLM:
         return "ANSWER FROM: " + " | ".join(contexts)
 
 
+def real_model_replying(response, model: str = "gemini-3.5-flash") -> tuple:
+    """The real LangChain model (no network) for a gemini-3.x name, whose Gemini client records
+    each request and answers with the given response."""
+    from rag_backend.services.llm_service import single_attempt_chat_model
+
+    class Client:
+        def __init__(self) -> None:
+            self.requests = []
+
+        def generate_content(self, request=None, **options):
+            self.requests.append(request)
+            return response
+
+    llm = single_attempt_chat_model(model=model, api_key="fake-key", timeout_seconds=115)
+    llm.client._client = Client()
+    return llm, llm.client._client
+
+
+def gemini_reply(*, text: str = "", call: dict | None = None, finish: str = "STOP"):
+    """A Gemini response with one part: a function call, or plain text."""
+    import google.ai.generativelanguage_v1beta as glm
+
+    part = glm.Part(function_call=glm.FunctionCall(name=call["name"], args=call["args"])) if call else glm.Part(text=text)
+    return glm.GenerateContentResponse(candidates=[glm.Candidate(
+        content=glm.Content(parts=[part], role="model"), finish_reason=getattr(glm.Candidate.FinishReason, finish), index=0,
+    )])
+
+
 class RecordingProjectIndexer:
     """Stands in for the project_records indexer (Stage 3): records which projects were re-indexed."""
 

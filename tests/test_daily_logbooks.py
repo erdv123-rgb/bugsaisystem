@@ -17,6 +17,7 @@ from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
+from conftest import gemini_reply, real_model_replying
 from rag_backend.api import routes
 from rag_backend.database.models import DailyLogbook, DocumentMetadata
 from rag_backend.main import app
@@ -95,13 +96,11 @@ def sample_answer(**changes) -> LlmLogbook:
 
 
 class FakeModel:
-    """Stands in for ChatGoogleGenerativeAI (structured output on the scan). The answer may be a
-    function of the call's messages (a different answer per call); options records each call's
-    keyword options (for example generation_config).
-
-    bind_tools (the memoranda: the schema as the one function to call) answers with that function
-    call, or returns the answer itself when it is an AIMessage (a plain-text reply);
-    tool_choices records the forced function of each bind."""
+    """Stands in for ChatGoogleGenerativeAI, through bind_tools only (every call forces its schema:
+    llm_service.call_with_schema). The answer may be a function of the call's messages (a different
+    answer per call); it comes back as that function's call, or as is when it is an AIMessage (a
+    plain-text reply). options records each call's keyword options (for example
+    generation_config); tool_choices records the forced function of each bind."""
 
     def __init__(self, answer, delay: float = 0.0) -> None:
         self.answer, self.delay, self.calls, self.schemas, self.options = answer, delay, [], [], []
@@ -116,16 +115,6 @@ class FakeModel:
         if isinstance(answer, Exception):
             raise answer
         return answer
-
-    def with_structured_output(self, schema):
-        self.schemas.append(schema)
-        model = self
-
-        class Runnable:
-            def invoke(self, messages, **options):
-                return model._answer(messages, options)
-
-        return Runnable()
 
     def bind_tools(self, tools, *, tool_choice=None):
         (schema,) = tools
@@ -559,6 +548,31 @@ async def test_the_reader_refuses_other_files_and_oversized_scans() -> None:
     with pytest.raises(LogbookExtractionUnavailableError):
         await reader.read(b"x" * (MAX_SCAN_BYTES + 1), "png")
     assert (await reader.read(PNG, "PNG")).clock_found is True
+
+
+async def test_the_reader_forces_the_schema_call_and_sends_the_scan(caplog) -> None:
+    """The real request (no network) for a gemini-3.x name: LlmLogbook is the one function the
+    model must call, and the scan goes with it as inline image data."""
+    fake = FakeModel(sample_answer())
+    await LogbookReader(fake, model_name="fake-gemini").read(PNG, "png")
+    assert fake.tool_choices == ["LlmLogbook"]
+
+    args = sample_answer().model_dump()
+    llm, client = real_model_replying(gemini_reply(call={"name": "LlmLogbook", "args": args}))
+    assert await LogbookReader(llm, model_name="gemini-3.5-flash").read(PNG, "png") == sample_answer()
+    (request,) = client.requests
+    config = request.tool_config.function_calling_config
+    assert (config.mode.name, list(config.allowed_function_names)) == ("ANY", ["LlmLogbook"])
+    (content,) = request.contents
+    assert content.parts[0].text == SCAN_INSTRUCTION
+    assert (content.parts[1].inline_data.mime_type, content.parts[1].inline_data.data) == ("image/png", PNG)
+
+    # A plain-text reply cannot be read, is logged, and is not asked again.
+    llm, client = real_model_replying(gemini_reply(text="I see a logbook.", finish="STOP"))
+    with pytest.raises(LogbookExtractionUnavailableError, match="OutputParser"):
+        await LogbookReader(llm, model_name="gemini-3.5-flash").read(PNG, "png")
+    assert len(client.requests) == 1
+    assert any("Gemini logbook reading: no answer in the schema LlmLogbook" in r.getMessage() for r in caplog.records)
 
 
 # --- Extraction checks (no API) ---------------------------------------------------------------------

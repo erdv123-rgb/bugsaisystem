@@ -9,6 +9,7 @@ import pytest
 from google.api_core.exceptions import DeadlineExceeded
 from langchain_google_genai import ChatGoogleGenerativeAI
 
+from conftest import gemini_reply, real_model_replying
 from rag_backend.services.llm_service import GeminiCallError, single_attempt_chat_model
 from rag_backend.services.logbook_matching import (
     BATCH_SIZE,
@@ -246,6 +247,29 @@ async def test_the_call_is_sent_without_thinking_and_logs_its_size_and_duration(
     fake = FakeModel(answer())
     await LogbookLineMatcher(fake, model_name="fake-gemini", thinking_budget=None).match(LINES[:1], ACTIVITIES)
     assert fake.options == [{}]
+
+
+async def test_the_matching_forces_the_schema_call_and_a_text_reply_is_invalid(caplog) -> None:
+    """The real request (no network) for a gemini-3.x name: LlmLineMatches is the one function the
+    model must call; a plain-text reply is logged and fails the batch as invalid, without a re-ask."""
+    fake = FakeModel(answer(m("L1", "803")))
+    await LogbookLineMatcher(fake, model_name="fake-gemini").match(LINES[:1], ACTIVITIES)
+    assert fake.tool_choices == ["LlmLineMatches"]
+
+    args = answer(m("L1", "803")).model_dump()
+    llm, client = real_model_replying(gemini_reply(call={"name": "LlmLineMatches", "args": args}))
+    matches, _ = await LogbookLineMatcher(llm, model_name="gemini-3.5-flash").match(LINES[:1], ACTIVITIES, label="of logbook X")
+    assert matches[0].activity_code == "803"
+    (request,) = client.requests
+    config = request.tool_config.function_calling_config
+    assert (config.mode.name, list(config.allowed_function_names)) == ("ANY", ["LlmLineMatches"])
+    assert request.generation_config.thinking_config.thinking_budget == 0
+
+    llm, client = real_model_replying(gemini_reply(text="Line L1 is excavation.", finish="STOP"))
+    with pytest.raises(LogbookMatchingUnavailableError) as raised:
+        await LogbookLineMatcher(llm, model_name="gemini-3.5-flash").match(LINES[:1], ACTIVITIES, label="of logbook X")
+    assert raised.value.kind == "invalid" and len(client.requests) == 1
+    assert any("Gemini line matching of logbook X: no answer in the schema LlmLineMatches" in r.getMessage() for r in caplog.records)
 
 
 class FakeGeminiClient:

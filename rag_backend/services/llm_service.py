@@ -1,11 +1,58 @@
+import asyncio
 import logging
+
 from google.api_core.exceptions import GoogleAPIError
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.output_parsers.openai_tools import PydanticToolsParser
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_google_genai import ChatGoogleGenerativeAI
+from pydantic import BaseModel
 
 from rag_backend.config.settings import get_settings
 
 logger = logging.getLogger(__name__)
+
+REPLY_PREVIEW_CHARACTERS = 300
+
+
+class SchemaAnswerError(ValueError):
+    """The model answered, but not with a call of the forced schema function."""
+
+
+def _reply_text(reply) -> str:
+    content = getattr(reply, "content", "")
+    if isinstance(content, str):
+        return content
+    return "".join(part if isinstance(part, str) else str(part.get("text", "")) for part in content or [] if isinstance(part, (str, dict)))
+
+
+async def call_with_schema(llm, schema: type[BaseModel], messages: list, *, options: dict, timeout_seconds: float, label: str) -> BaseModel:
+    """One structured-output call whose answer schema is the one function the model MUST call
+    (tool_choice = its name). langchain-google-genai 2.1.2's with_structured_output forces it
+    only for model names with "gemini-1.5" or "gemini-2", so a gemini-3.x model could answer in
+    plain text and nothing could be read. One attempt, no re-ask: an answer that is not the
+    schema raises (SchemaAnswerError, or the parser's OutputParserException) and its reply is
+    logged (finish reason, tool calls, length and its first 300 characters)."""
+    tool_name = convert_to_openai_tool(schema)["function"]["name"]
+    reply = None
+    try:
+        bound = llm.bind_tools([schema], tool_choice=tool_name)
+        reply = await asyncio.wait_for(asyncio.to_thread(bound.invoke, messages, **options), timeout_seconds)
+        answer = PydanticToolsParser(tools=[schema], first_tool_only=True).invoke(reply)
+        if isinstance(answer, dict):
+            answer = schema.model_validate(answer)
+        if not isinstance(answer, schema):
+            raise SchemaAnswerError(f"OutputParser: the model returned {type(answer).__name__}, not {schema.__name__}")
+    except Exception:
+        if reply is not None:  # an answer came back, but not in the schema
+            text = _reply_text(reply)
+            logger.warning(
+                "Gemini %s: no answer in the schema %s: finish reason %s, %d tool calls, reply %d characters: %r",
+                label, tool_name, (getattr(reply, "response_metadata", None) or {}).get("finish_reason"),
+                len(getattr(reply, "tool_calls", None) or []), len(text), text[:REPLY_PREVIEW_CHARACTERS],
+            )
+        raise
+    return answer
 
 
 class GeminiCallError(RuntimeError):

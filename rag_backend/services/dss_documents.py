@@ -29,7 +29,6 @@ four steps that every kind follows (Stage 5 adds its alerts as more kinds):
    fact ID is ever shown.
 """
 
-import asyncio
 import logging
 import re
 import textwrap
@@ -39,10 +38,9 @@ from datetime import date, timedelta
 
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_core.output_parsers.openai_tools import PydanticToolsParser
-from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import BaseModel, Field
 
+from rag_backend.services.llm_service import call_with_schema
 from rag_backend.services.logbook_matching import INVALID, QUOTA, TIMEOUT, UNAVAILABLE, failure_kind
 from rag_backend.services.progress import STATUS_PHRASES, ActivityProgress, ProjectProgress, actual_percent_on, status_for
 from rag_backend.services.project_records import (
@@ -545,26 +543,11 @@ def _basis(items: list[str]) -> list[str]:
 # --- The AI call ------------------------------------------------------------------------------------
 
 
-REPLY_PREVIEW_CHARACTERS = 300
-
-
-def _reply_text(reply) -> str:
-    content = getattr(reply, "content", "")
-    if isinstance(content, str):
-        return content
-    return "".join(part if isinstance(part, str) else str(part.get("text", "")) for part in content or [] if isinstance(part, (str, dict)))
-
-
 class DssWriter:
     """One structured-output call per document (no hidden retries: the model is the project's
     single-attempt client in production). thinking_budget is sent for this call only (None: the
-    model's default), as for the logbook matching.
-
-    The answer schema is bound as the one function the model MUST call (tool_choice = its name).
-    langchain-google-genai 2.1.2's with_structured_output forces it only for model names with
-    "gemini-1.5" or "gemini-2", so a gemini-3.x model could answer in plain text and nothing could
-    be read. When no answer in the schema comes back, the reply is logged (finish reason, tool
-    calls, length and its first 300 characters)."""
+    model's default), as for the logbook matching. The answer schema is the one function the
+    model must call (llm_service.call_with_schema, which logs a reply that is not the schema)."""
 
     def __init__(
         self, llm, *, model_name: str, timeout_seconds: float = GENERATION_TIMEOUT_SECONDS, thinking_budget: int | None = None
@@ -584,28 +567,13 @@ class DssWriter:
         if max_output_tokens is not None:
             config["max_output_tokens"] = max_output_tokens
         options = {"generation_config": config} if config else {}
-        tool_name = convert_to_openai_tool(schema)["function"]["name"]
         started = time.monotonic()
-        reply = None
         try:
-            bound = self.llm.bind_tools([schema], tool_choice=tool_name)
-            reply = await asyncio.wait_for(asyncio.to_thread(bound.invoke, messages, **options), self.timeout_seconds)
-            answer = PydanticToolsParser(tools=[schema], first_tool_only=True).invoke(reply)
-            if isinstance(answer, dict):
-                answer = schema.model_validate(answer)
-            if not isinstance(answer, schema):
-                raise ValueError(f"OutputParser: the model returned {type(answer).__name__}, not {schema.__name__}")
+            answer = await call_with_schema(self.llm, schema, messages, options=options, timeout_seconds=self.timeout_seconds, label=label)
         except Exception as error:
-            kind = INVALID if isinstance(error, ValueError) and "OutputParser" in str(error) else failure_kind(error)
+            kind = failure_kind(error)
             # WARNING, so the size and time are in the Docker log (no INFO logging is configured).
             logger.warning("Gemini %s: prompt %d characters, %.1f s, failed (%s)", label, len(prompt), time.monotonic() - started, kind)
-            if reply is not None:  # an answer came back, but not in the schema
-                text = _reply_text(reply)
-                logger.warning(
-                    "Gemini %s: no answer in the schema %s: finish reason %s, %d tool calls, reply %d characters: %r",
-                    label, tool_name, (getattr(reply, "response_metadata", None) or {}).get("finish_reason"),
-                    len(getattr(reply, "tool_calls", None) or []), len(text), text[:REPLY_PREVIEW_CHARACTERS],
-                )
             raise DssGenerationError(f"{type(error).__name__}: {error}", FAILURE_MESSAGES[kind]) from error
         logger.warning("Gemini %s: prompt %d characters, %.1f s", label, len(prompt), time.monotonic() - started)
         return answer
