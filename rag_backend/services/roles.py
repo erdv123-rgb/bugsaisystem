@@ -96,6 +96,20 @@ NOTES_REQUIRED_TYPES: tuple[str, ...] = (MATERIALS_MEMO, QUALITY_MEMO)
 NOTES_OPTIONAL_TYPES: tuple[str, ...] = (SAFETY_MEMO, INCIDENT_MEMO)
 MEMO_NOTES_MAX = 2000
 
+# Weekly Accomplishment Report (SD-ECO-ECO-009, Stage 6): built by code from the verified data of
+# a Monday-Sunday week (no AI), only when a manager asks; every generation is saved as history.
+# The manager and the project's site engineer and contractor members view and print the saved
+# reports (read-only); admins never see them.
+WEEKLY_REPORT_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
+WEEKLY_REPORT_VIEWER_ROLES: tuple[str, ...] = (MANAGER, SITE_ENGINEER, CONTRACTOR)
+# Monthly Progress Report (Stage 6): the same rules as the weekly report, for a calendar month.
+MONTHLY_REPORT_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
+MONTHLY_REPORT_VIEWER_ROLES: tuple[str, ...] = (MANAGER, SITE_ENGINEER, CONTRACTOR)
+# Contract changes (revised contract amount, suspension, approved time extensions) used by the
+# Monthly Progress Report: entered by the manager only, on a saved report's statement; each save
+# is kept (history).
+CONTRACT_CHANGE_ROLES: tuple[str, ...] = (MANAGER,)
+
 # Project document types (document_metadata.document_type) and the roles that may upload
 # each one. The PERT-CPM is prepared by the contractor, verified by the manager outside the
 # system and uploaded by the manager; it is stored as the original file only (not parsed or

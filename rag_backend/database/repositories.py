@@ -24,6 +24,9 @@ from rag_backend.database.models import (
     ProjectProgressStatus,
     ProjectSchedulePeriod,
     User,
+    WeeklyReport,
+    ContractChange,
+    MonthlyReport,
 )
 from rag_backend.services.progress import NOTIFIED_STATUSES
 from rag_backend.services.roles import ADMIN, NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
@@ -623,6 +626,108 @@ class DssDocumentRepository:
         return letter, notification
 
 
+class WeeklyReportRepository:
+    """The generated Weekly Accomplishment Reports of a project (never edited: a week generated
+    again is a new row)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def add(self, report: WeeklyReport) -> WeeklyReport:
+        try:
+            self.session.add(report)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(report)
+        return report
+
+    async def get(self, project_id: uuid.UUID, report_id: uuid.UUID) -> WeeklyReport | None:
+        report = await self.session.get(WeeklyReport, report_id)
+        return report if report is not None and report.project_id == project_id else None
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[WeeklyReport]:
+        """Latest week first; within a week, the latest generation first."""
+        result = await self.session.execute(
+            select(WeeklyReport)
+            .where(WeeklyReport.project_id == project_id)
+            .order_by(WeeklyReport.week_start.desc(), WeeklyReport.created_at.desc(), WeeklyReport.id)
+        )
+        return list(result.scalars().all())
+
+
+class MonthlyReportRepository:
+    """The generated Monthly Progress Reports of a project (a month generated again is a new row;
+    only the contract values on a report's statement are edited, see save_contract)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def add(self, report: MonthlyReport) -> MonthlyReport:
+        try:
+            self.session.add(report)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(report)
+        return report
+
+    async def get(self, project_id: uuid.UUID, report_id: uuid.UUID) -> MonthlyReport | None:
+        report = await self.session.get(MonthlyReport, report_id)
+        return report if report is not None and report.project_id == project_id else None
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[MonthlyReport]:
+        """Latest month first; within a month, the latest generation first."""
+        result = await self.session.execute(
+            select(MonthlyReport)
+            .where(MonthlyReport.project_id == project_id)
+            .order_by(MonthlyReport.month_start.desc(), MonthlyReport.created_at.desc(), MonthlyReport.id)
+        )
+        return list(result.scalars().all())
+
+    async def save_contract(self, report: MonthlyReport, change: ContractChange, content: dict) -> MonthlyReport:
+        """The new contract change (kept as history) and the report's revised content, in ONE commit."""
+        try:
+            self.session.add(change)
+            report.content = content
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(report)
+        return report
+
+
+class ContractChangeRepository:
+    """A project's contract changes: every save is kept; the latest applies."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def add(self, change: ContractChange) -> ContractChange:
+        try:
+            self.session.add(change)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(change)
+        return change
+
+    async def history(self, project_id: uuid.UUID) -> list[ContractChange]:
+        """Latest first."""
+        result = await self.session.execute(
+            select(ContractChange).where(ContractChange.project_id == project_id).order_by(ContractChange.created_at.desc(), ContractChange.id)
+        )
+        return list(result.scalars().all())
+
+    async def latest(self, project_id: uuid.UUID) -> ContractChange | None:
+        changes = await self.history(project_id)
+        return changes[0] if changes else None
+
+
 class LetterRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -884,6 +989,24 @@ class DailyLogbookRepository:
         )
         return {log_date: (reviewed if reviewed is not None else extracted) or {} for log_date, reviewed, extracted in result.all()}
 
+    async def verified_dates(self, project_id: uuid.UUID) -> list[date]:
+        result = await self.session.execute(
+            select(DailyLogbook.log_date).where(DailyLogbook.project_id == project_id, DailyLogbook.status == "verified")
+        )
+        return list(result.scalars().all())
+
+    async def verified_between(self, project_id: uuid.UUID, first: date, last: date) -> list[DailyLogbook]:
+        """The verified logbooks dated first..last (inclusive), oldest first."""
+        result = await self.session.execute(
+            select(DailyLogbook)
+            .where(
+                DailyLogbook.project_id == project_id, DailyLogbook.status == "verified",
+                DailyLogbook.log_date >= first, DailyLogbook.log_date <= last,
+            )
+            .order_by(DailyLogbook.log_date)
+        )
+        return list(result.scalars().all())
+
     async def never_matched(self, project_id: uuid.UUID) -> list[DailyLogbook]:
         """Verified logbooks whose lines were never matched: no AI match and no link at all (for
         example verified before the matching existed, or when it was unavailable), oldest first."""
@@ -995,6 +1118,9 @@ class ProjectDeletionRepository:
             ("logbook line matches", LogbookLineMatch, LogbookLineMatch.project_id == project_id),
             ("daily logbooks", DailyLogbook, DailyLogbook.project_id == project_id),
             ("memoranda", DssDocument, DssDocument.project_id == project_id),
+            ("weekly reports", WeeklyReport, WeeklyReport.project_id == project_id),
+            ("monthly reports", MonthlyReport, MonthlyReport.project_id == project_id),
+            ("contract changes", ContractChange, ContractChange.project_id == project_id),
             (
                 "notifications", ContractorNotification,
                 or_(ContractorNotification.project_id == project_id, ContractorNotification.letter_id.in_(self._letters(project_id))),

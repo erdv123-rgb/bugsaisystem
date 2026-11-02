@@ -8,7 +8,6 @@ import {
   formatLongDate,
   shareByPeriod,
 } from "../../src/lib/forms/schedule.ts";
-import { computeTimeElapsed } from "../../src/lib/forms/monthly.ts";
 import { computeSwa } from "../../src/lib/forms/swa.ts";
 
 const close = (actual, expected, tolerance = 0.005) =>
@@ -107,26 +106,5 @@ describe("SWA formulas", () => {
     const { items } = computeSwa([item]);
     close(items[0].cost.toDate, 149543.49, 0.01);
     close(items[0].cost.balance, -3.62, 0.01);
-  });
-});
-
-describe("monthly statement of time elapsed", () => {
-  it("computes contract time, expiry dates, elapsed time and slippage", () => {
-    const result = computeTimeElapsed({
-      effectivityDate: "2025-03-28",
-      originalContractDays: 500,
-      extensionDays: 30,
-      suspensionDays: 10,
-      asOfDate: "2026-03-31",
-      plannedPercent: 20,
-      actualPercent: 16.6,
-    });
-    assert.equal(result.revisedContractDays, 530);
-    assert.equal(result.originalExpiryDate, "2026-08-09"); // matches the SWA sample's completion date
-    assert.equal(result.revisedExpiryDate, "2026-09-18"); // + 30 days extension + 10 days suspension
-    assert.equal(result.calendarDaysElapsed, 369);
-    assert.equal(result.contractTimeElapsed, 359);
-    close(result.percentTimeElapsed, (359 / 530) * 100);
-    close(result.slippage, -3.4);
   });
 });

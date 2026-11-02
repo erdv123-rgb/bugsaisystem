@@ -700,6 +700,86 @@ class DssDocumentResponse(BaseModel):
     can_edit: bool
 
 
+class CreateWeeklyReportRequest(BaseModel):
+    """Generate the Weekly Accomplishment Report of the week starting on this Monday."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    week_start: date
+
+
+class WeeklyReportWeekResponse(BaseModel):
+    """A Monday-Sunday week with verified logbooks, which a manager may report."""
+
+    week_start: date
+    week_end: date
+    war_no: int
+    logbook_days: int
+
+
+class WeeklyReportSummaryResponse(BaseModel):
+    id: str
+    project_id: str
+    week_start: date
+    week_end: date
+    war_no: int
+    created_by: str
+    created_at: datetime
+
+
+class WeeklyReportResponse(WeeklyReportSummaryResponse):
+    """A saved report with every value placed on the form (services/weekly_reports.py), as it
+    was when generated."""
+
+    content: dict
+
+
+class ContractChangeRequest(BaseModel):
+    """The contract values the manager enters on a Monthly Progress Report's statement, as they now
+    stand: the revised contract amount (None: the original amount, no change order), the
+    suspension days and the approved time extensions in days (0: none)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    revised_contract_amount: Annotated[float, Field(ge=0, le=1e15)] | None = None
+    suspension_days: Annotated[int, Field(ge=0, le=36500)] = 0
+    extension_days: Annotated[int, Field(ge=0, le=36500)] = 0
+
+
+class CreateMonthlyReportRequest(BaseModel):
+    """Generate the Monthly Progress Report of the month starting on this first day."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    month_start: date
+
+
+class MonthlyReportMonthResponse(BaseModel):
+    """A calendar month with verified logbooks, which a manager may report."""
+
+    month_start: date
+    as_of: date
+    mpr_no: int
+    logbook_days: int
+
+
+class MonthlyReportSummaryResponse(BaseModel):
+    id: str
+    project_id: str
+    month_start: date
+    as_of: date
+    mpr_no: int
+    created_by: str
+    created_at: datetime
+
+
+class MonthlyReportResponse(MonthlyReportSummaryResponse):
+    """A saved report with every value placed on the three pages (services/monthly_reports.py),
+    as it was when generated."""
+
+    content: dict
+
+
 LogbookStatus = Literal["needs_review", "verified"]
 
 

@@ -60,6 +60,9 @@ type Props = {
   extracted?: { project: FormProject; data: SwaData };
   /** Monthly report only: page numbers of the SWA pages. */
   pageNumbering?: { first: number; total: number };
+  /** Columns and totals computed by the backend (a generated Monthly Progress Report), used
+   *  instead of computing them here from the quantities. */
+  computed?: { items: (SwaItemResult | null)[]; totals: SwaTotals };
 };
 
 /** Empty rows of the blank form: as many as fit on one page above the summary. */
@@ -106,11 +109,11 @@ const qty = (value: number) => new Intl.NumberFormat("en-US", { minimumFractionD
 const actualQty = (value: number) => value.toFixed(2);
 const weight = (value: number) => formatPercent(value, value > 0 && value < 0.01 ? 4 : 2);
 
-export default function SwaPages({ variant, extracted, pageNumbering }: Props) {
+export default function SwaPages({ variant, extracted, pageNumbering, computed }: Props) {
   const layout = SWA_LAYOUTS[variant];
   const rows = extracted?.data.rows ?? [];
   const lowConfidence = extracted?.data.lowConfidence ?? {};
-  const { items, totals } = computeSwa(rows);
+  const { items, totals } = computed ?? computeSwa(rows);
   const display: DisplayRow[] = rows.length
     ? rows.map((row, index) => (row.kind === "group" ? { kind: "group", ...splitGroup(row.label) } : { kind: "item", row, result: items[index] as SwaItemResult }))
     : Array.from({ length: blankRowCount(layout) }, () => ({ kind: "blank" }));

@@ -111,6 +111,9 @@ FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 │       ├── weather_service.py, weather_advisory.py, geocoding_service.py
 │       ├── dss_documents.py      Daily Memo and Catch-up Plan: facts, the AI call, the silent check, the letter
 │       ├── daily_memos.py        The Daily Memo types read from the verified logbook (and notes)
+│       ├── weekly_reports.py     Weekly Accomplishment Report, built by code (no AI)
+│       ├── monthly_reports.py    Monthly Progress Report and its SWA, built by code (no AI)
+│       ├── boq.py                The BOQ items and Project Cost for the reports (temporary: PERT-CPM items)
 │       ├── project_context.py    Missing project data listed by the weather notes
 │       ├── project_records.py, project_index.py, project_retriever.py   Project knowledge index
 │       │                             and its LangChain retriever (Stage 3)
@@ -1037,13 +1040,212 @@ Concerns.
 10. Watch the backend log. The Gemini requests are 1 per generation, on `GEMINI_DSS_MODEL`. Only
     the Site Report, Site Instruction and Catch-up Plan use embeddings and Cohere.
 
+## Weekly Accomplishment Report (Stage 6)
+
+The official Weekly Accomplishment Report (form SD-ECO-ECO-009, Rev. 00) for one Monday–Sunday
+week. It is in the project page's **Weekly Accomplishment Reports** section
+(`services/weekly_reports.py`, `services/boq.py`, table `weekly_reports`, migration `0020`).
+
+**No AI.** Every value is built by code from verified data:
+- The week's verified logbooks, approved line matches and logbook concerns come from the project
+  records through `ProjectRecordRetriever.for_weekly_report` (exact filters only). There is no
+  progress refresh, embedding or rerank call, so a report uses no Gemini or Cohere request.
+- Before building, the backend checks that the records match the database: the week's verified
+  logbooks, those with concerns, and the approved lines. If they differ (a re-index not finished
+  or failed), it answers 409 and asks to try again later. Nothing is saved.
+
+**Fields:**
+- **WAR No.:** the project week. Week 1 is the Monday–Sunday week that contains the start date.
+- **Reporting period:** the Monday and the Sunday.
+- **Project ID, title, location, dates, duration, status:** from the project.
+- **Project Cost:** the sum of the amounts from `boq_items()`. **Temporary:** the items are the
+  PERT-CPM item table (`project_activities`). When the official BOQ is added, only `boq_items()`
+  changes; the Monthly Progress Report and the SWA must use the same helper.
+- **Contractor/ Builder:** the full name of the active contractor member added first.
+- **Contract ID:** blank for now.
+- **Major accomplishments:** the week's approved line matches grouped by activity, one line each:
+  "description (code)". Ordered by the number of logbook days with an approved line on the
+  activity (most frequent first), then schedule order.
+- **Project concerns** (Issues/ Risk, Personnel/ Equipment Constraints, Mitigation/
+  Contingency): the week's logbook concerns, exact repeats merged (spaces and letter case
+  ignored), most frequent first. The logbook's "Comments" has no row on this form. Empty when the
+  week has none.
+- **Look ahead:** the PERT-CPM activities whose planned dates overlap the next Monday–Sunday week.
+- **Photo page:** left blank for printing.
+- **Signatory names:** typed on the report page, not saved.
+
+**Page 1 layout** (`src/lib/forms/weekly.ts`): the page opens below the accomplishments box and
+each concern row when they need more lines. The opening is filled with that row's border
+pattern, and the rest moves down into the blank space above the footer (up to 200 pt).
+- First, the form's own size and spacing are tried.
+- If that does not fit, a slightly smaller size is used.
+- Only if that still does not fit do the remaining items go to a continuation sheet. The pages
+  are then numbered "of 3".
+
+**Roles and history:**
+- Only a manager generates.
+- Each generation is saved as a new row, so the reports of a week are its history.
+- The manager and the project's site engineer and contractor members open and print the saved
+  reports (read-only). Admins get 403.
+
+| Method and path (under `/api/v1`) | Who | Purpose |
+|---|---|---|
+| `GET /projects/{id}/weekly-reports/weeks` | manager | Weeks with verified logbooks (WAR No., logbook days) |
+| `POST /projects/{id}/weekly-reports` `{week_start}` | manager | Build and save the week's report. 422 if the date is not a Monday, is before week 1, or the week has no verified logbook; 409 if the records are not up to date |
+| `GET /projects/{id}/weekly-reports` | manager, member site engineer and contractor | The saved reports (no content) |
+| `GET /projects/{id}/weekly-reports/{report_id}` | same | One report with every value on the form |
+
+The report page is `/dashboard/projects/{id}/weekly-reports/{report_id}` (Print / Save as PDF).
+
+**Tests:**
+- `python -m pytest tests/test_weekly_reports.py tests/test_migrations.py`:
+  - the week and WAR No., and the values counted from the records (grouping, merging, look-ahead);
+  - the exact-filter retrieval, with no embedding or rerank call;
+  - the stale-records refusal, and the BOQ total;
+  - the history, the roles, and the refusals.
+- `npm test` (`tests/frontend/weekly-reports.test.mjs`): the page 1 layout (opening, compact size,
+  continuation), the roles, the answers, and the values placed on the form.
+
+**Real-data test (25PlU02):**
+1. Rebuild and check that migration `0020` ran.
+2. As the manager, generate **Mar 23–29, 2026**. Expected:
+   - WAR No. 1, 1 logbook day;
+   - 10 accomplishments, "description (code)" each;
+   - 6 look-ahead activities, no concerns;
+   - Project Cost 98,064,906.95.
+3. Generate **Mar 30–Apr 5, 2026**. Expected:
+   - WAR No. 2, 3 logbook days;
+   - 16 accomplishments, the 7 recorded on 2 days first (SPL-1, 100227, 10183, 10462a2, 1100,
+     1101, 1027-c);
+   - all on page 1 at the smaller size.
+4. Print both and check the layout.
+5. As the site engineer and the contractor members: view and print only; no Generate.
+6. As the admin: no access.
+
+## Monthly Progress Report and contract changes (Stage 6)
+
+The Monthly Progress Report for one calendar month: page 1 (project details, Statement of Time
+Elapsed and Work Accomplished, project concerns), the Statement of Work Accomplished (SWA) pages,
+and the photo page. It is in the project page's **Monthly Progress Reports** section
+(`services/monthly_reports.py`, tables `monthly_reports` and `contract_changes`, migration `0021`).
+
+**No AI.** Every number is computed by the backend and saved with the report; the browser only
+formats it (the former browser-side `computeTimeElapsed` was removed).
+- The month's verified logbooks, approved lines and concerns come from
+  `ProjectRecordRetriever.for_monthly_report` (exact filters only). The same records check as the
+  weekly report applies (409 when the records are not up to date).
+- Planned %, actual % and slippage come from the progress code (`services/progress.py`) as of the
+  report's date.
+
+**Month and number:**
+- **MPR No.:** the project month. Month 1 is the calendar month that contains the start date.
+- **Reporting period as of:** the month's last day, or today while the month is not over.
+
+**Contract changes** (on the report, manager only):
+- The manager edits Revised Contract Amount (blank = the original amount, no change order),
+  Shutdown Time due to Suspension and Approved Contract Time Extensions (days; 0 = "None")
+  directly in the report's Statement of Time Elapsed, then **Save**. The cells are read-only for
+  the site engineer and contractor, and only the saved values print.
+- Save stores a new `contract_changes` row (history) and computes that report's Revised Contract
+  Time, Revised Expiry Date, Contract Time Elapsed and Percent Time Elapsed again
+  (`revise_contract`, same as-of date); the saved report is updated. The rest of the report does
+  not change.
+- New reports start from the latest saved values (they carry forward).
+
+**Statement of Time Elapsed and Work Accomplished:**
+- **Original Contract Amount:** `project_cost()` from `services/boq.py`.
+- **Revised Contract Amount:** the contract change's amount, or the original when there is none.
+- **Contract Effectivity Date:** the project start date.
+- **Shutdown Time due to Suspension / Approved Contract Time Extensions:** from the contract
+  changes; "None" when 0.
+- **Revised Contract Time:** original duration + extensions + suspension days.
+- **Original Expiry Date:** the project end date.
+- **Revised Expiry Date:** the original expiry + extensions + suspension days.
+- **Total Number of Calendar Days Elapsed to Date:** as-of date − start date + 1.
+- **Total Number of Contract Time Elapsed:** calendar days elapsed − suspension days.
+- **Percent Time Elapsed:** contract time elapsed / revised contract time.
+- **Planning Accomplishment and Slippage:** from the progress code. The form has no row for the
+  actual %; it appears on the SWA as "Total accomplishment to date".
+- **Remarks:** the status from the slippage, with the same thresholds as the progress page:
+  Critically behind / Behind / On schedule / Ahead / Far ahead of schedule. Before any approved
+  logbook line, it says there is no actual progress yet, and the slippage shows "—".
+
+**Project concerns:** the month's logbook concerns, merged as on the weekly report. The fourth
+row ("Remarks") stays blank. The rows do not grow: text that does not fit uses a smaller size,
+and anything still left over goes to a continuation sheet after page 1.
+
+**SWA:** one row per BOQ item from `boq_items()`, with a group row where the work group changes.
+The SWA spans as many pages as needed, in the official columns. Each item's "share" is its
+activity's actual % from the progress code. "Previous" is the share at the end of the month
+before; "to date" is the share on the as-of date; "this period" is the difference.
+- **Actual quantity:** quantity × share.
+- **% columns:** share × Wt.% (the item's part of the project, as on the official SWA). The
+  balance is Wt.% − % to date.
+- **Cost:** amount × share. The balance is amount − cost to date. Some items' amounts differ
+  from quantity × unit cost (27 of 85 in 25PlU02); the cost columns still use the amount.
+- **Summary:** this period, previous and total accomplishment to date (the sums of the % columns).
+
+**Note on the planned %:** the progress code spreads each activity evenly over its imported
+planned dates (first to last bar). The contractor's Excel instead counts each bar's typed days ÷
+No. of Days. For an activity whose bar is split (for example 25PlU02's B.9 Mobilization/
+Demobilization: 8 days, 4 at the start and 4 at the end), the two methods differ. That is why
+25PlU02's planned % as of Apr 30, 2026 is 2.10%, while the Excel's row 119 shows 2.24%.
+
+**Roles and history:**
+- Only a manager generates reports and enters contract changes.
+- Each generation is a new row.
+- The manager and the project's site engineer and contractor members view and print the
+  reports. Admins get 403.
+
+| Method and path (under `/api/v1`) | Who | Purpose |
+|---|---|---|
+| `GET /projects/{id}/monthly-reports/months` | manager | Months with verified logbooks (MPR No., as-of date, logbook days) |
+| `POST /projects/{id}/monthly-reports` `{month_start}` | manager | Build and save the month's report. 422 if the date is not the 1st, the month is in the future or before month 1, the month has no verified logbook, or there is no schedule; 409 if the records are not up to date |
+| `GET /projects/{id}/monthly-reports` | manager, member site engineer and contractor | The saved reports (no content) |
+| `GET /projects/{id}/monthly-reports/{report_id}` | same | One report with every value on the form |
+| `PUT /projects/{id}/monthly-reports/{report_id}/contract` `{revised_contract_amount, suspension_days, extension_days}` | manager | Save the contract values entered on the report (a new contract change) and return the report with its statement computed again |
+
+The report page is `/dashboard/projects/{id}/monthly-reports/{report_id}` (Print / Save as PDF).
+
+**Tests:**
+- `python -m pytest tests/test_monthly_reports.py tests/test_migrations.py`:
+  - the month, MPR No. and as-of date (including a month not yet over);
+  - the statement with and without contract changes, and with no actual progress yet;
+  - a saved report revised with the contract values entered on it;
+  - the SWA columns from the actual %;
+  - the contract values saved on a report (history, carried forward), the saved reports, the
+    roles, and the refusals.
+- `npm test` (`tests/frontend/monthly-reports.test.mjs`): the statement texts ("None", the slippage
+  sign), the SWA values as drawn, the fitting of the concern rows, the contract value check and
+  the editable cells, and the roles.
+
+**Real-data test (25PlU02, no contract changes):**
+1. Rebuild and check that migration `0021` ran.
+2. As the manager, generate **March 2026**. Expected:
+   - MPR No. 1, as of Mar 31; 4 C.D. elapsed, 1.33%;
+   - planned 0.09%, slippage +0.99, On schedule;
+   - SWA total to date 1.07%.
+3. Generate **April 2026**. Expected:
+   - MPR No. 2, as of Apr 30; 34 C.D., 11.33%;
+   - planned 2.10%, slippage −0.70, On schedule;
+   - SWA previous 1.07% + this period 0.33% = 1.40%.
+4. Both months: revised amount = original (98,064,906.95), suspension and extensions "None", no
+   concerns. Print and check the SWA pages.
+5. As the manager, on April: enter 5 days' suspension and 10 days' extension, Save. Expected:
+   Revised Contract Time 315 C.D., Revised Expiry Feb 5, 2027, contract time elapsed 29 C.D.,
+   9.21%. Generate May: it starts from those values.
+6. As the site engineer and the contractor members: view and print only; no Generate, and the
+   contract cells are not editable.
+7. As the admin: no access.
+
 ## Deleting a project (managers only)
 
 A manager can delete a project with **all** its data: **Delete project** on the project page
 and in the selected project's panel of the project list (Projects). The confirmation dialog
 lists what will be removed (members, PERT-CPM and logbook files, revisions, activities and
 schedule periods, daily logbooks, the AI's line matches, logbook links and their history, the
-stored progress status, alerts, letters and contractor notifications) and enables **Delete** only when the exact project code is typed.
+stored progress status, alerts, letters and contractor notifications, memoranda, Weekly
+Accomplishment Reports, Monthly Progress Reports and contract changes) and enables **Delete** only when the exact project code is typed.
 Afterwards the manager is sent to the project list with "Project <code> was deleted." User
 accounts are never deleted.
 

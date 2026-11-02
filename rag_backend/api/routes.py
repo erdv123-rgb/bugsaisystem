@@ -1,6 +1,6 @@
 import asyncio
 from dataclasses import asdict, dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import logging
 from functools import lru_cache
@@ -92,6 +92,15 @@ from rag_backend.api.schemas import (
     SendDssDocumentRequest,
     UpdateDssDocumentRequest,
     UpdateProjectLocationRequest,
+    CreateWeeklyReportRequest,
+    WeeklyReportResponse,
+    WeeklyReportSummaryResponse,
+    WeeklyReportWeekResponse,
+    ContractChangeRequest,
+    CreateMonthlyReportRequest,
+    MonthlyReportMonthResponse,
+    MonthlyReportResponse,
+    MonthlyReportSummaryResponse,
 )
 from rag_backend.config.settings import get_settings
 from rag_backend.database.errors import violates_unique
@@ -111,6 +120,9 @@ from rag_backend.database.repositories import (
     ProjectRepository,
     UserDeletionRepository,
     UserRepository,
+    WeeklyReportRepository,
+    ContractChangeRepository,
+    MonthlyReportRepository,
     link_values,
     weather_clock,
 )
@@ -129,6 +141,9 @@ from rag_backend.database.models import (
     ProjectMember,
     ProjectSchedulePeriod,
     User,
+    WeeklyReport,
+    ContractChange,
+    MonthlyReport,
 )
 from rag_backend.middleware.auth import (
     CurrentUser,
@@ -202,6 +217,11 @@ from rag_backend.services.roles import (
     SITE_REPORT,
     WEATHER_ADVISORY_ROLES,
     WEATHER_REPORT,
+    WEEKLY_REPORT_EDITOR_ROLES,
+    WEEKLY_REPORT_VIEWER_ROLES,
+    MONTHLY_REPORT_EDITOR_ROLES,
+    MONTHLY_REPORT_VIEWER_ROLES,
+    CONTRACT_CHANGE_ROLES,
 )
 from rag_backend.services.daily_memos import NO_LOGBOOK, PROGRESS_TYPES, MemoInput, clean_notes, generate_memo, memo_problem
 from rag_backend.services.dss_documents import (
@@ -226,6 +246,31 @@ from rag_backend.services.dss_documents import (
     without_citations,
 )
 from rag_backend.services.project_retriever import ProjectRecordRetriever, RecordScope, scope_for_account
+from rag_backend.services.project_records import concern_rows
+from rag_backend.services.boq import BOQ_SOURCE, boq_items, project_cost
+from rag_backend.services.monthly_reports import (
+    BEFORE_START_MONTH,
+    FUTURE_MONTH,
+    NO_SCHEDULE,
+    NO_VERIFIED_LOGBOOK_MONTH,
+    NOT_FIRST_OF_MONTH,
+    ContractValues,
+    as_of_date,
+    build_monthly_report,
+    mpr_no,
+    report_months,
+    revise_contract,
+)
+from rag_backend.services.weekly_reports import (
+    BEFORE_START,
+    NO_VERIFIED_LOGBOOK,
+    NOT_A_MONDAY,
+    ReportProject,
+    build_weekly_report,
+    records_problem,
+    report_weeks,
+    war_no,
+)
 from rag_backend.services.document_storage import INLINE_MEDIA_TYPES, DocumentStorage, media_type_for
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
 from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient
@@ -2131,6 +2176,282 @@ async def send_dss_document(
         username=current_user.username,
     )
     return await _dss_response(document, project, current_user, db_session)
+
+
+# --- Weekly Accomplishment Report (SD-ECO-ECO-009, Stage 6) ---------------------------------
+# Built by code (services/weekly_reports.py), no AI: the week's verified logbook data comes from
+# the project records through the retriever's exact filters (for_weekly_report), the project
+# details from the project and the Project Cost from boq_items(). Only a manager generates; each
+# generation is saved (the history of the week). The manager and the project's site engineer and
+# contractor members view and print the saved reports; admins are refused.
+
+require_weekly_report_viewer = require_roles(*WEEKLY_REPORT_VIEWER_ROLES)
+require_weekly_report_editor = require_roles(*WEEKLY_REPORT_EDITOR_ROLES)
+REPORT_NOT_FOUND = "Report not found."
+
+
+def _weekly_summary(report: WeeklyReport) -> dict:
+    return {
+        "id": str(report.id), "project_id": str(report.project_id), "week_start": report.week_start, "week_end": report.week_end,
+        "war_no": report.war_no, "created_by": report.created_by, "created_at": report.created_at,
+    }
+
+
+async def _report_records(project: Project, current_user: CurrentUser, store: ProjectRecordStore, fetch) -> list:
+    """The records of a report, read with the manager's scope (every project, every record type)
+    and exact filters only, so the embedding and rerank services are never called."""
+    retriever = ProjectRecordRetriever(store=store, embedding_service=None, rerank_service=None, scope=RecordScope.for_user(current_user.role, []))
+    try:
+        return await fetch(retriever)
+    except Exception as error:
+        logger.warning("Report records of %s could not be read: %s", project.project_code, error)
+        raise HTTPException(status_code=503, detail="The project records could not be read right now. Try again later.") from None
+
+
+async def _check_records(project: Project, logbooks: list[DailyLogbook], documents: list, db_session: AsyncSession) -> None:
+    """409 when the indexed records of the period differ from the database (records_problem)."""
+    logbook_ids = {str(logbook.id) for logbook in logbooks}
+    link_ids = {
+        str(link.id) for link in await LogbookLineLinkRepository(db_session).list_activity_links(project.id)
+        if str(link.logbook_id) in logbook_ids and link.activity_code
+    }
+    concern_ids = {
+        str(logbook.id) for logbook in logbooks
+        if concern_rows((logbook.reviewed_data if logbook.reviewed_data is not None else logbook.extracted_data) or {})
+    }
+    problem = records_problem(documents, logbook_ids=logbook_ids, concern_logbook_ids=concern_ids, link_ids=link_ids)
+    if problem:
+        raise HTTPException(status_code=409, detail=problem)
+
+
+async def _report_project(project: Project, db_session: AsyncSession) -> ReportProject:
+    """PROJECT DETAILS of the reports, as they are now (Project Cost from boq_items())."""
+    return ReportProject(
+        code=project.project_code, title=project.name, location=project.location, start_date=project.start_date,
+        completion_date=project.end_date, status=project.status, project_cost=project_cost(await boq_items(project, db_session)),
+        cost_source=BOQ_SOURCE, contractor=await _project_contractor(project, db_session),
+    )
+
+
+async def _project_contractor(project: Project, db_session: AsyncSession) -> str:
+    """The full name of the project's contractor: the active contractor member added first
+    (blank when there is none or the account has no name)."""
+    members = [
+        (member.assigned_at, user) for member, user in await ProjectRepository(db_session).list_members(project.id)
+        if user.role == CONTRACTOR and user.is_active
+    ]
+    members.sort(key=lambda pair: pair[0])
+    return (members[0][1].name or "").strip() if members else ""
+
+
+@router.get("/projects/{project_id}/weekly-reports/weeks", response_model=list[WeeklyReportWeekResponse])
+async def list_weekly_report_weeks(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_weekly_report_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[WeeklyReportWeekResponse]:
+    """The Monday-Sunday weeks with verified logbooks (latest first), for the manager to choose."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    weeks = report_weeks(project.start_date, await DailyLogbookRepository(db_session).verified_dates(project.id))
+    return [
+        WeeklyReportWeekResponse(week_start=monday, week_end=monday + timedelta(days=6), war_no=war_no(project.start_date, monday), logbook_days=days)
+        for monday, days in weeks
+    ]
+
+
+@router.get("/projects/{project_id}/weekly-reports", response_model=list[WeeklyReportSummaryResponse])
+async def list_weekly_reports(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_weekly_report_viewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[WeeklyReportSummaryResponse]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    return [WeeklyReportSummaryResponse(**_weekly_summary(report)) for report in await WeeklyReportRepository(db_session).list_for_project(project.id)]
+
+
+@router.get("/projects/{project_id}/weekly-reports/{report_id}", response_model=WeeklyReportResponse)
+async def get_weekly_report(
+    project_id: uuid.UUID,
+    report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_weekly_report_viewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> WeeklyReportResponse:
+    project = await _accessible_project(project_id, current_user, db_session)
+    report = await WeeklyReportRepository(db_session).get(project.id, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
+    return WeeklyReportResponse(**_weekly_summary(report), content=report.content)
+
+
+@router.post("/projects/{project_id}/weekly-reports", response_model=WeeklyReportResponse, status_code=201)
+async def create_weekly_report(
+    project_id: uuid.UUID,
+    payload: CreateWeeklyReportRequest,
+    current_user: CurrentUser = Depends(require_weekly_report_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    store: ProjectRecordStore = Depends(get_project_record_store),
+) -> WeeklyReportResponse:
+    """Build the week's report from the verified data and save it (a new row every time)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    monday = payload.week_start
+    if monday.weekday() != 0:
+        raise HTTPException(status_code=422, detail=NOT_A_MONDAY)
+    if war_no(project.start_date, monday) < 1:
+        raise HTTPException(status_code=422, detail=BEFORE_START)
+    sunday = monday + timedelta(days=6)
+    logbooks = await DailyLogbookRepository(db_session).verified_between(project.id, monday, sunday)
+    if not logbooks:
+        raise HTTPException(status_code=422, detail=NO_VERIFIED_LOGBOOK)
+    documents = await _report_records(project, current_user, store, lambda retriever: retriever.for_weekly_report(project.id, monday))
+    await _check_records(project, logbooks, documents, db_session)
+    activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    content = build_weekly_report(
+        await _report_project(project, db_session), monday, documents, activities={activity.code: (activity.description, activity.sort_order) for activity in activities}
+    )
+    report = await WeeklyReportRepository(db_session).add(
+        WeeklyReport(
+            id=uuid.uuid4(), project_id=project.id, week_start=monday, week_end=sunday, war_no=content["war_no"], content=content,
+            created_by=current_user.username, created_at=datetime.now(timezone.utc),
+        )
+    )
+    return WeeklyReportResponse(**_weekly_summary(report), content=report.content)
+
+
+# --- Monthly Progress Report and contract changes (Stage 6) ---------------------------------
+# Built by code (services/monthly_reports.py), no AI, with the same rules as the weekly report:
+# the month's logbook data through the retriever's exact filters (for_monthly_report), the
+# progress from the progress code, the BOQ from boq_items() and the latest contract change. Only
+# a manager generates and enters the contract values (on a saved report's statement); the manager
+# and the project's site engineer and contractor members view and print the saved reports; admins
+# are refused.
+
+require_monthly_report_viewer = require_roles(*MONTHLY_REPORT_VIEWER_ROLES)
+require_monthly_report_editor = require_roles(*MONTHLY_REPORT_EDITOR_ROLES)
+require_contract_change_editor = require_roles(*CONTRACT_CHANGE_ROLES)
+
+
+def _monthly_summary(report: MonthlyReport) -> dict:
+    return {
+        "id": str(report.id), "project_id": str(report.project_id), "month_start": report.month_start, "as_of": report.as_of,
+        "mpr_no": report.mpr_no, "created_by": report.created_by, "created_at": report.created_at,
+    }
+
+
+def _contract_values(change: ContractChange) -> ContractValues:
+    return ContractValues(
+        revised_contract_amount=change.revised_contract_amount, suspension_days=change.suspension_days, extension_days=change.extension_days,
+    )
+
+
+def _contract_change_ref(change: ContractChange) -> dict:
+    """Which contract change a report's statement uses (saved in the report)."""
+    return {"id": str(change.id), "created_by": change.created_by, "created_at": change.created_at.isoformat()}
+
+
+@router.get("/projects/{project_id}/monthly-reports/months", response_model=list[MonthlyReportMonthResponse])
+async def list_monthly_report_months(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_monthly_report_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[MonthlyReportMonthResponse]:
+    """The calendar months with verified logbooks (latest first), for the manager to choose."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    today = local_time.today()
+    months = report_months(project.start_date, await DailyLogbookRepository(db_session).verified_dates(project.id))
+    return [
+        MonthlyReportMonthResponse(month_start=first, as_of=as_of_date(first, today), mpr_no=mpr_no(project.start_date, first), logbook_days=days)
+        for first, days in months if first <= today
+    ]
+
+
+@router.get("/projects/{project_id}/monthly-reports", response_model=list[MonthlyReportSummaryResponse])
+async def list_monthly_reports(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_monthly_report_viewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[MonthlyReportSummaryResponse]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    return [MonthlyReportSummaryResponse(**_monthly_summary(report)) for report in await MonthlyReportRepository(db_session).list_for_project(project.id)]
+
+
+@router.get("/projects/{project_id}/monthly-reports/{report_id}", response_model=MonthlyReportResponse)
+async def get_monthly_report(
+    project_id: uuid.UUID,
+    report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_monthly_report_viewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> MonthlyReportResponse:
+    project = await _accessible_project(project_id, current_user, db_session)
+    report = await MonthlyReportRepository(db_session).get(project.id, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
+    return MonthlyReportResponse(**_monthly_summary(report), content=report.content)
+
+
+@router.post("/projects/{project_id}/monthly-reports", response_model=MonthlyReportResponse, status_code=201)
+async def create_monthly_report(
+    project_id: uuid.UUID,
+    payload: CreateMonthlyReportRequest,
+    current_user: CurrentUser = Depends(require_monthly_report_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    store: ProjectRecordStore = Depends(get_project_record_store),
+) -> MonthlyReportResponse:
+    """Build the month's report (as of its last day, or today) and save it (a new row every time)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    first, today = payload.month_start, local_time.today()
+    if first.day != 1:
+        raise HTTPException(status_code=422, detail=NOT_FIRST_OF_MONTH)
+    if first > today:
+        raise HTTPException(status_code=422, detail=FUTURE_MONTH)
+    if mpr_no(project.start_date, first) < 1:
+        raise HTTPException(status_code=422, detail=BEFORE_START_MONTH)
+    as_of = as_of_date(first, today)
+    logbooks = await DailyLogbookRepository(db_session).verified_between(project.id, first, as_of)
+    if not logbooks:
+        raise HTTPException(status_code=422, detail=NO_VERIFIED_LOGBOOK_MONTH)
+    progress, _, _ = await load_project_progress(project, db_session, as_of)
+    if progress is None:
+        raise HTTPException(status_code=422, detail=NO_SCHEDULE)
+    documents = await _report_records(project, current_user, store, lambda retriever: retriever.for_monthly_report(project.id, first, as_of))
+    await _check_records(project, logbooks, documents, db_session)
+    latest = await ContractChangeRepository(db_session).latest(project.id)
+    content = build_monthly_report(
+        await _report_project(project, db_session), first, as_of, documents, await boq_items(project, db_session), progress,
+        _contract_values(latest) if latest else ContractValues(), contract_change=_contract_change_ref(latest) if latest else None,
+    )
+    report = await MonthlyReportRepository(db_session).add(
+        MonthlyReport(
+            id=uuid.uuid4(), project_id=project.id, month_start=first, as_of=as_of, mpr_no=content["mpr_no"], content=content,
+            created_by=current_user.username, created_at=datetime.now(timezone.utc),
+        )
+    )
+    return MonthlyReportResponse(**_monthly_summary(report), content=report.content)
+
+
+@router.put("/projects/{project_id}/monthly-reports/{report_id}/contract", response_model=MonthlyReportResponse)
+async def save_monthly_report_contract(
+    project_id: uuid.UUID,
+    report_id: uuid.UUID,
+    payload: ContractChangeRequest,
+    current_user: CurrentUser = Depends(require_contract_change_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> MonthlyReportResponse:
+    """The contract values entered on the report's statement: saved as a new contract change (the
+    earlier ones stay as history; later reports start from it) and the report's contract rows
+    computed again and saved."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    reports = MonthlyReportRepository(db_session)
+    report = await reports.get(project.id, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
+    change = ContractChange(
+        id=uuid.uuid4(), project_id=project.id, revised_contract_amount=payload.revised_contract_amount,
+        suspension_days=payload.suspension_days, extension_days=payload.extension_days,
+        created_by=current_user.username, created_at=datetime.now(timezone.utc),
+    )
+    content = revise_contract(report.content, _contract_values(change), _contract_change_ref(change))
+    report = await reports.save_contract(report, change, content)
+    return MonthlyReportResponse(**_monthly_summary(report), content=report.content)
 
 
 # --- General weather and location (main dashboard) ---------------------------------------

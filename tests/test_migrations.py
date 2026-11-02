@@ -15,6 +15,9 @@ from rag_backend.database.models import (
     ProjectActivity,
     ProjectLetter,
     ProjectSchedulePeriod,
+    WeeklyReport,
+    ContractChange,
+    MonthlyReport,
 )
 from rag_backend.services.roles import (
     DSS_DOCUMENT_KINDS,
@@ -134,10 +137,30 @@ def test_0019_follows_0018_and_matches_the_dss_document_model() -> None:
     assert (columns.cited_body.type.length, columns.cited_body.nullable) == (LETTER_BODY_MAX, True)
 
 
-def test_0019_is_the_only_head() -> None:
+def test_0020_follows_0019_and_matches_the_weekly_report_model() -> None:
+    migration = load("0020_weekly_reports.py")
+    assert migration.down_revision == load("0019_daily_memo_types.py").revision
+    assert len(migration.revision) <= 32
+    assert {c.name for c in WeeklyReport.__table__.c} == {"id", "project_id", "week_start", "week_end", "war_no", "content", "created_by", "created_at"}
+    assert not any(column.nullable for column in WeeklyReport.__table__.c)
+
+
+def test_0021_follows_0020_and_matches_the_models() -> None:
+    migration = load("0021_monthly_reports.py")
+    assert migration.down_revision == load("0020_weekly_reports.py").revision
+    assert len(migration.revision) <= 32
+    assert {c.name for c in ContractChange.__table__.c} == {
+        "id", "project_id", "revised_contract_amount", "suspension_days", "extension_days", "created_by", "created_at",
+    }
+    assert [c.name for c in ContractChange.__table__.c if c.nullable] == ["revised_contract_amount"]
+    assert {c.name for c in MonthlyReport.__table__.c} == {"id", "project_id", "month_start", "as_of", "mpr_no", "content", "created_by", "created_at"}
+    assert not any(column.nullable for column in MonthlyReport.__table__.c)
+
+
+def test_0021_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0019_daily_memo_types"}
+    assert heads == {"0021_monthly_reports"}

@@ -357,6 +357,41 @@ class ProjectRecordRetriever(BaseRetriever):
         """The records of a Daily Memo type other than the Site Report and Site Instruction Memo."""
         return await getattr(self, MEMO_RETRIEVALS[memo_type])(project_id, day)
 
+    # --- The Weekly Accomplishment Report (Stage 6; exact filters, nothing similar) -------------
+
+    async def for_weekly_report(self, project_id: uuid.UUID | str, monday: date) -> list[Document]:
+        """The verified logbooks, approved line matches and logbook concerns of the Monday-Sunday
+        week, and the activities planned in the next Monday-Sunday week (their planned dates
+        overlap it). No progress refresh and no embedding or rerank call: the report is built by
+        code from these records only."""
+        project_id = str(project_id)
+        if not self.scope.allows_project(project_id):
+            return []
+        next_monday = monday + timedelta(days=7)
+        week = await self._logbook_period(project_id, monday, monday + timedelta(days=6))
+        look_ahead = await self._fetch_async(
+            project_id, [ACTIVITY],
+            FieldCondition(key="day", range=Range(lte=(next_monday + timedelta(days=6)).toordinal())),
+            FieldCondition(key="finish_day", range=Range(gte=next_monday.toordinal())),
+        )
+        return _order([*week, *look_ahead])
+
+    async def _logbook_period(self, project_id: str, first: date, last: date) -> list[Document]:
+        """The verified logbooks, approved line matches and logbook concerns dated first..last."""
+        in_period = FieldCondition(key="day", range=Range(gte=first.toordinal(), lte=last.toordinal()))
+        return await self._fetch_async(project_id, [LOGBOOK, LINE_MATCH, LOGBOOK_CONCERNS], in_period)
+
+    # --- The Monthly Progress Report (Stage 6; exact filters, nothing similar) ------------------
+
+    async def for_monthly_report(self, project_id: uuid.UUID | str, first: date, last: date) -> list[Document]:
+        """The verified logbooks, approved line matches and logbook concerns of the month (first
+        day to the "as of" date). The progress comes from the progress code, not from records;
+        no refresh, embedding or rerank call."""
+        project_id = str(project_id)
+        if not self.scope.allows_project(project_id):
+            return []
+        return _order(await self._logbook_period(project_id, first, last))
+
 
 MEMO_RETRIEVALS = {
     MANPOWER_REPORT: "for_manpower_report",

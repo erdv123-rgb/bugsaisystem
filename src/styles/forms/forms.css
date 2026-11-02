@@ -52,6 +52,12 @@
 .doc-review ul { margin: 8px 0 0; padding-left: 20px; }
 .doc-review li span { color: #7a6420; }
 
+/* The manager's contract values on a Monthly Progress Report (entered in the statement cells). */
+.doc-contract { align-items: center; background: #fff6dc; border: 1px solid #e7c25b; color: #4a3a05; display: flex; flex-wrap: wrap; font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; gap: 10px 16px; margin: 20px 0; max-width: 1120px; padding: 14px 18px; }
+.doc-contract p { flex: 1 1 420px; margin: 0; }
+.doc-contract button { padding: 9px 14px; }
+.doc-contract .doc-contract-error { color: #9b1c1c; }
+
 /* Pages wider than the screen scroll inside this box, never the whole page. */
 .doc-pages { max-width: 100%; overflow-x: auto; padding-bottom: 12px; }
 
@@ -64,6 +70,17 @@
 .tpl-page { background: #fff; box-shadow: 0 10px 40px rgba(0, 0, 0, .35); container-type: inline-size; margin: 0 auto 28px; position: relative; user-select: none; width: calc(var(--page-w) * 1.3333px); }
 .tpl-bg { display: block; height: 100%; inset: 0; pointer-events: none; position: absolute; width: 100%; }
 .tpl-slice { display: block; height: 100%; pointer-events: none; width: 100%; }
+/* A band of rows of the page image (the image is sized to the whole page and moved up). */
+.tpl-crop { overflow: hidden; }
+.tpl-crop-img { display: block; left: 0; pointer-events: none; position: absolute; width: 100%; }
+/* Hides what is printed underneath (a printed bullet or page number replaced by another). */
+.tpl-cover { background: #fff; }
+/* The Weekly Accomplishment Report's continuation sheet (plain page, the form's font). */
+.tpl-continuation { color: #111; overflow: hidden; }
+.tpl-continuation p, .tpl-continuation h2, .tpl-continuation ul { font-size: calc(var(--fs) * 100cqw / var(--page-w)); line-height: 1.35; margin: 0 0 .9em; }
+.tpl-continuation-title { font-weight: 700; letter-spacing: .02em; text-align: center; }
+.tpl-continuation h2 { font-weight: 700; margin-top: 1.4em; text-transform: uppercase; }
+.tpl-continuation ul { padding-left: 1.4em; }
 .tpl-placed { position: absolute; }
 .tpl-svg { height: 100%; inset: 0; position: absolute; width: 100%; }
 
@@ -74,6 +91,9 @@
 .tpl-value--wrap { align-items: flex-start; padding-top: .25cqw; white-space: normal; }
 .tpl-value--narrow { font-family: "Arial Narrow", "Liberation Sans Narrow", "Roboto Condensed", Arial, sans-serif; }
 .tpl-mark { font-weight: 700; }
+/* An editable cell (on screen only); the saved value under it prints instead. */
+.tpl-edit input { background: #fffbe8; border: 1px solid #c79a3b; box-sizing: border-box; color: #111; font: inherit; font-size: calc(9 * 100cqw / var(--page-w)); height: 100%; padding: 0 .25cqw; user-select: text; width: 100%; }
+.tpl-print-only { display: none; }
 .tpl-fill { background: #111; }
 .tpl-signatory { background: #fff; font-weight: 800; text-transform: uppercase; }
 .tpl-page-number { color: #1d1d1b; }
@@ -149,6 +169,7 @@
   .tpl-page { box-shadow: none; break-after: page; margin: 0; width: 100%; }
   .tpl-review span { background: none; box-shadow: none; }
   .tpl-review span::after { content: none; }
+  .tpl-print-only { display: block; }
 }
 
 

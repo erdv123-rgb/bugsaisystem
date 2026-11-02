@@ -8,6 +8,8 @@ import PertCpmRevisions from "@/components/PertCpmRevisions";
 import PertCpmViewer from "@/components/PertCpmViewer";
 import ProjectLocation from "@/components/ProjectLocation";
 import ProjectMemoranda from "@/components/ProjectMemoranda";
+import ProjectMonthlyReports from "@/components/ProjectMonthlyReports";
+import ProjectWeeklyReports from "@/components/ProjectWeeklyReports";
 import DeleteProjectButton from "@/components/DeleteProjectButton";
 import ProjectProgress from "@/components/ProjectProgress";
 import ProjectWeather from "@/components/ProjectWeather";
@@ -16,7 +18,15 @@ import { getSignedInUser } from "@/lib/dashboard";
 import { canOpenProjects } from "@/lib/roles";
 import { canEditLogbooks, canViewLogbooks, logbooksPagePath } from "@/lib/daily-logbooks";
 import { canReviewRevision, canUploadRevision } from "@/lib/dashboard-feeds";
-import { loadProjectMemoranda, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
+import {
+  loadMonthlyReportMonths,
+  loadMonthlyReports,
+  loadProjectMemoranda,
+  loadProjectMembers,
+  loadProjectRevisions,
+  loadWeeklyReports,
+  loadWeeklyReportWeeks,
+} from "@/lib/feeds";
 import { isUuid } from "@/lib/ids";
 import { manilaToday } from "@/lib/local-date";
 import { canUploadPertCpm } from "@/lib/pert-cpm-upload";
@@ -27,6 +37,8 @@ import { canEditProjectLocation } from "@/lib/project-location";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
 import { loadProgressSheet, loadProjectDetail, loadProjectLogbooks, loadProjectProgress, loadProjectWeather } from "@/lib/projects";
 import { canEditMemoranda, canViewMemoranda, catchUpNeeded, memorandumDates } from "@/lib/memoranda";
+import { canGenerateMonthlyReports, canViewMonthlyReports } from "@/lib/monthly-reports";
+import { canGenerateWeeklyReports, canViewWeeklyReports } from "@/lib/weekly-reports";
 import "@/styles/dashboards/project-detail.css";
 
 export const dynamic = "force-dynamic";
@@ -57,12 +69,20 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   const today = manilaToday(); // the projects' local date, as the backend uses
   const showMemoranda = canViewMemoranda(user.role);
   const editMemoranda = canEditMemoranda(user.role); // the manager: needs the contractor members to send to
-  const [revisions, members, logbooks, progress, memoranda] = await Promise.all([
+  const showWeeklyReports = canViewWeeklyReports(user.role);
+  const generateWeeklyReports = canGenerateWeeklyReports(user.role);
+  const showMonthlyReports = canViewMonthlyReports(user.role);
+  const generateMonthlyReports = canGenerateMonthlyReports(user.role);
+  const [revisions, members, logbooks, progress, memoranda, weeklyReports, reportWeeks, monthlyReports, reportMonths] = await Promise.all([
     loadProjectRevisions(project.id),
     editMemoranda ? loadProjectMembers(project.id) : null,
     showLogbooks ? loadProjectLogbooks(project.id) : null,
     loadProjectProgress(project.id, today),
     showMemoranda ? loadProjectMemoranda(project.id) : null,
+    showWeeklyReports ? loadWeeklyReports(project.id) : null,
+    generateWeeklyReports ? loadWeeklyReportWeeks(project.id) : null,
+    showMonthlyReports ? loadMonthlyReports(project.id) : null,
+    generateMonthlyReports ? loadMonthlyReportMonths(project.id) : null,
   ]);
   const revisionList = revisions.ok ? revisions.data : [];
   const verifiedLogbooks = logbooks?.ok ? logbooks.logbooks.filter((logbook) => logbook.status === "verified").length : 0;
@@ -121,6 +141,26 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
             contractors={members?.ok ? members.data.filter((member) => member.role === "contractor") : []}
             dates={logbooks?.ok ? memorandumDates(logbooks.logbooks) : []}
             catchUpPossible={catchUpNeeded(progress)}
+          />
+        )}
+
+        {weeklyReports && (
+          <ProjectWeeklyReports
+            projectId={project.id}
+            initial={weeklyReports.ok ? weeklyReports.data : null}
+            initialError={weeklyReports.ok ? (reportWeeks && !reportWeeks.ok ? reportWeeks.message : undefined) : weeklyReports.message}
+            canGenerate={generateWeeklyReports}
+            weeks={reportWeeks?.ok ? reportWeeks.data : []}
+          />
+        )}
+
+        {monthlyReports && (
+          <ProjectMonthlyReports
+            projectId={project.id}
+            initial={monthlyReports.ok ? monthlyReports.data : null}
+            initialError={monthlyReports.ok ? (reportMonths && !reportMonths.ok ? reportMonths.message : undefined) : monthlyReports.message}
+            canGenerate={generateMonthlyReports}
+            months={reportMonths?.ok ? reportMonths.data : []}
           />
         )}
 

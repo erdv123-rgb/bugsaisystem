@@ -13,6 +13,8 @@ type Props = {
   signatories: SignatoryRole[];
   /** True when extracted (OCR) and project values are placed on the form; false = blank form. */
   hasData: boolean;
+  /** False for values the system generated from verified data (no review controls). */
+  reviewable?: boolean;
   reviewItems: ReviewItem[];
   children: ReactNode;
 };
@@ -20,7 +22,7 @@ type Props = {
 // Wraps the official pages of one form. Everything here sits outside the document: the
 // review controls (only when extracted values are shown), the signatory names (the only
 // information a person types in; the positions themselves are fixed by the form) and printing.
-export default function FormDocument({ signatories, hasData, reviewItems, children }: Props) {
+export default function FormDocument({ signatories, hasData, reviewable = true, reviewItems, children }: Props) {
   const [showReview, setShowReview] = useState(true);
   const [names, setNames] = useState<Record<string, string>>({});
   const [editingNames, setEditingNames] = useState(false);
@@ -28,7 +30,7 @@ export default function FormDocument({ signatories, hasData, reviewItems, childr
   return (
     <ViewProvider value={{ showData: hasData, showReview, names }}>
       <div className="doc-controls no-print">
-        {hasData && (
+        {hasData && reviewable && (
           <label className="doc-toggle">
             <input type="checkbox" checked={showReview} onChange={(event) => setShowReview(event.target.checked)} />
             Highlight values that need review

@@ -17,3 +17,10 @@ export function manilaDate(timestamp: string): string {
   const parsed = new Date(hasZone || !timestamp.includes("T") ? timestamp : `${timestamp}Z`);
   return Number.isNaN(parsed.getTime()) ? timestamp : manilaToday(parsed);
 }
+
+/** The Manila clock time (24-hour "HH:MM") of a backend timestamp; "" when unreadable. */
+export function manilaTime(timestamp: string): string {
+  const hasZone = /(Z|[+-]\d{2}:?\d{2})$/i.test(timestamp);
+  const parsed = new Date(hasZone || !timestamp.includes("T") ? timestamp : `${timestamp}Z`);
+  return Number.isNaN(parsed.getTime()) ? "" : parsed.toLocaleTimeString("en-GB", { timeZone: PROJECT_TIME_ZONE, hour: "2-digit", minute: "2-digit", hour12: false });
+}

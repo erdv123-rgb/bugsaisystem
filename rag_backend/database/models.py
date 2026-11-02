@@ -435,6 +435,70 @@ class DssDocument(Base):
     )
 
 
+class WeeklyReport(Base):
+    """A generated Weekly Accomplishment Report (SD-ECO-ECO-009, Stage 6) of one Monday-Sunday
+    week. content holds every value placed on the form as it was when generated (the project
+    details too), so a saved report never changes; generating the week again adds a new row (the
+    history)."""
+
+    __tablename__ = "weekly_reports"
+    __table_args__ = (CheckConstraint("war_no >= 1", name="ck_weekly_reports_war_no"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # The Monday and the Sunday of the reporting period.
+    week_start: Mapped[date] = mapped_column(Date, nullable=False)
+    week_end: Mapped[date] = mapped_column(Date, nullable=False)
+    war_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
+class ContractChange(Base):
+    """The project's contract changes as saved by a manager (Stage 6). Each save is a new row (the
+    history); the latest applies to a Monthly Progress Report when it is generated.
+    revised_contract_amount NULL means no change order; 0 days means none."""
+
+    __tablename__ = "contract_changes"
+    __table_args__ = (
+        CheckConstraint("revised_contract_amount IS NULL OR revised_contract_amount >= 0", name="ck_contract_changes_amount"),
+        CheckConstraint("suspension_days >= 0 AND extension_days >= 0", name="ck_contract_changes_days"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    revised_contract_amount: Mapped[float | None] = mapped_column(Numeric(18, 2, asdecimal=False), nullable=True)
+    suspension_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    extension_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
+class MonthlyReport(Base):
+    """A generated Monthly Progress Report (Stage 6) of one calendar month. content holds every
+    value placed on the form as it was when generated; generating the month again adds a row."""
+
+    __tablename__ = "monthly_reports"
+    __table_args__ = (CheckConstraint("mpr_no >= 1", name="ck_monthly_reports_mpr_no"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # The first day of the month and the "Reporting period as of" date.
+    month_start: Mapped[date] = mapped_column(Date, nullable=False)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    mpr_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    content: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
 NOTIFICATION_FIELDS_CHECK_SQL = (
     "(kind = 'letter' AND letter_id IS NOT NULL)"
     " OR (kind = 'progress_status' AND letter_id IS NULL AND project_id IS NOT NULL"

@@ -129,9 +129,9 @@ export function SignatoryName({ box, role, size = 10 }: { box: Box; role: string
 }
 
 /** Covers a printed page number with the correct one (pages vary with the SWA length). */
-export function PageNumber({ box, text, size = 10, italic = true }: { box: Box; text: string; size?: number; italic?: boolean }) {
+export function PageNumber({ box, text, size = 10, italic = true, cover = false }: { box: Box; text: string; size?: number; italic?: boolean; cover?: boolean }) {
   return (
-    <Placed box={box} className="tpl-value tpl-value--right tpl-page-number" style={{ "--fs": size, fontStyle: italic ? "italic" : "normal" } as CSSProperties}>
+    <Placed box={box} className={`tpl-value tpl-value--right tpl-page-number${cover ? " tpl-cover" : ""}`} style={{ "--fs": size, fontStyle: italic ? "italic" : "normal" } as CSSProperties}>
       <span>{text}</span>
     </Placed>
   );

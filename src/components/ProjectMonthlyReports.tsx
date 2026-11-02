@@ -1,0 +1,113 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { requestJson } from "@/lib/api-client";
+import { manilaDate, manilaTime } from "@/lib/local-date";
+import { groupByMonth, monthLabel, monthlyReportPagePath, monthlyReportsUrl, parseMonthlyReport } from "@/lib/monthly-reports";
+import type { MonthlyReportMonth, MonthlyReportSummary } from "@/lib/monthly-reports";
+import { formatProjectDate } from "@/lib/project-home";
+
+type Props = {
+  projectId: string;
+  /** Loaded with the page; null when that failed (initialError says why). */
+  initial: MonthlyReportSummary[] | null;
+  initialError?: string;
+  canGenerate: boolean;
+  /** The months with verified logbooks (manager only), latest first. */
+  months: MonthlyReportMonth[];
+};
+
+// Monthly Progress Reports: the manager picks a calendar month with verified logbooks and
+// generates its report (as of the month's last day, or today), built by the system from the
+// verified data, the PERT-CPM and the latest contract changes (no AI). Every generation is kept;
+// the manager and the project's site engineer and contractor open and print them.
+export default function ProjectMonthlyReports({ projectId, initial, initialError = "", canGenerate, months }: Props) {
+  const router = useRouter();
+  const [month, setMonth] = useState(months[0]?.month_start ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(initialError);
+  const groups = groupByMonth(initial ?? []);
+
+  async function generate() {
+    setBusy(true);
+    setError("");
+    const response = await requestJson<unknown>(
+      monthlyReportsUrl(projectId),
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ month_start: month }) },
+      "The report could not be generated.",
+    );
+    if (!response.ok) {
+      setBusy(false);
+      if (response.status === 401) return router.replace("/");
+      return setError(response.message);
+    }
+    const report = parseMonthlyReport(response.data);
+    if (report) router.push(monthlyReportPagePath(projectId, report.id));
+    else setBusy(false);
+  }
+
+  return (
+    <section className="pd-card pd-memo" aria-label="Monthly Progress Reports">
+      <h2>Monthly Progress Reports</h2>
+      <p className="pd-card-sub">
+        The official monthly report with the Statement of Work Accomplished, for a calendar month, filled in from the verified
+        daily logbooks, the PERT-CPM and the contract changes. Open a report to print it or save it as PDF.
+      </p>
+
+      {canGenerate && (
+        <div className="pd-memo-actions">
+          <label>
+            Month
+            <select value={month} onChange={(event) => setMonth(event.target.value)} disabled={busy || months.length === 0}>
+              {months.length === 0 && <option value="">No month with a verified logbook yet</option>}
+              {months.map((item) => (
+                <option key={item.month_start} value={item.month_start}>
+                  MPR No. {item.mpr_no}: {monthLabel(item.month_start)}, as of {formatProjectDate(item.as_of)} ({item.logbook_days} verified {item.logbook_days === 1 ? "logbook" : "logbooks"})
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" className="pd-small-button" onClick={() => void generate()} disabled={busy || !month}>
+            {busy ? "Generating…" : "Generate"}
+          </button>
+        </div>
+      )}
+      {error && <p className="pd-location-error" role="alert">{error}</p>}
+
+      <h3 className="pd-memo-heading">Saved reports ({initial?.length ?? 0})</h3>
+      {groups.length === 0 ? (
+        <p className="pd-card-empty">No monthly report has been generated yet.</p>
+      ) : (
+        <div className="pd-memo-history">
+          <table>
+            <thead>
+              <tr><th>MPR No.</th><th>Month</th><th>Generated (as of)</th></tr>
+            </thead>
+            <tbody>
+              {groups.map((group) => (
+                <tr key={group.month_start}>
+                  <td>{group.mpr_no}</td>
+                  <td>{monthLabel(group.month_start)}</td>
+                  <td>
+                    {group.reports.map((report, index) => (
+                      <span key={report.id}>
+                        {index > 0 && " · "}
+                        <Link href={monthlyReportPagePath(projectId, report.id)}>
+                          {formatProjectDate(manilaDate(report.created_at))} {manilaTime(report.created_at)}
+                        </Link>
+                        {` (as of ${formatProjectDate(report.as_of)})`}
+                        {index === 0 && group.reports.length > 1 && " (latest)"}
+                      </span>
+                    ))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}

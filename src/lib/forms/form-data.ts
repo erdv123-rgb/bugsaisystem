@@ -51,21 +51,8 @@ export type WeeklyData = {
   periodFrom: Extracted;
   periodTo: Extracted;
   accomplishments: Extracted[];
-  concerns: Record<string, Extracted>;
-};
-
-// --- Monthly Progress Report -------------------------------------------------------------
-
-export type MonthlyData = {
-  mprNo: Extracted;
-  asOfDate: string;
-  revisedContractAmount: Extracted;
-  suspensionDays: number;
-  extensionDays: number;
-  /** From the PERT-CPM cumulative planned accomplishment. */
-  plannedPercent: number;
-  remarks: Extracted;
-  concerns: Record<string, Extracted>;
+  /** The items of each concern row (CONCERNS.weekly, the last being the look-ahead). */
+  concerns: Record<string, Extracted[]>;
 };
 
 // --- SWA -----------------------------------------------------------------------------------
