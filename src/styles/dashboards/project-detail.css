@@ -83,15 +83,34 @@
   .pd-grid, .pd-lower { grid-template-columns: 1fr; }
 }
 
-/* AI construction recommendations (generated on request, each with the data it is based on). */
-.pd-ai-list { display: grid; gap: 10px; list-style: none; margin: 14px 0 0; padding: 0; }
-.pd-ai-item { border: 1px solid var(--line); border-left: 4px solid #6b8f7b; border-radius: 8px; padding: 10px 12px; }
-.pd-ai-item p { font-size: .88rem; line-height: 1.45; margin: 0; }
-.pd-ai-item p + p { margin-top: 4px; }
-.pd-ai-high { border-left-color: #a23b1d; }
-.pd-ai-medium { border-left-color: #c58a2b; }
-.pd-ai-item .pd-ai-meta { color: var(--muted); font-size: .72rem; letter-spacing: .04em; text-transform: uppercase; }
-.pd-ai-item .pd-ai-basis { color: var(--muted); font-size: .78rem; }
-.pd-ai-details { color: var(--muted); font-size: .82rem; line-height: 1.45; margin-top: 12px; }
-.pd-ai-details summary { color: var(--ink); cursor: pointer; }
-.pd-ai-details ul { margin: 6px 0 0; padding-left: 18px; }
+/* Memoranda (the manager's only): a Daily Memo or the Catch-up Plan, generated on request,
+   previewed as the letter, edited, then sent; the sent letters below. */
+.pd-memo-choices { align-items: start; display: grid; gap: 14px; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); margin-top: 12px; }
+.pd-memo-choice { border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 8px; padding: 12px; }
+.pd-memo-choice h3 { font-size: .92rem; margin: 0; }
+.pd-memo-choice label, .pd-memo-recipient { display: grid; font-size: .82rem; gap: 4px; }
+.pd-memo-choice .pd-small-button { justify-self: start; }
+.pd-memo-notes textarea { min-height: 72px; width: 100%; }
+.pd-memo-recipient { grid-column: 1 / -1; max-width: 420px; }
+.pd-memo-history { margin-top: 8px; overflow-x: auto; }
+.pd-memo-history table { border-collapse: collapse; font-size: .84rem; width: 100%; }
+.pd-memo-history th, .pd-memo-history td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.pd-memo-history th { color: var(--muted); font-size: .74rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.pd-memo-history .pd-memo-open td { background: #fbfaf7; }
+.pd-memo-actions { align-items: end; display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.pd-memo-actions label { display: grid; font-size: .82rem; gap: 4px; }
+.pd-memo-list { display: grid; gap: 10px; list-style: none; margin: 14px 0 0; padding: 0; }
+.pd-memo-heading { font-size: .92rem; margin: 18px 0 0; }
+.pd-memo-heading + .pd-card-empty { margin-top: 6px; }
+.pd-memo-item { border: 1px solid var(--line); border-left: 4px solid #6b8f7b; border-radius: 8px; padding: 10px 12px; }
+.pd-memo-item.pd-memo-failed { border-left-color: #a23b1d; }
+.pd-memo-item.pd-memo-sent { border-left-color: #47627a; }
+.pd-memo-meta { color: var(--muted); font-size: .76rem; margin: 0; }
+.pd-memo-text { background: #fbfaf7; border: 1px solid var(--line); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .76rem; line-height: 1.45; margin: 8px 0 0; max-height: 520px; overflow: auto; padding: 10px; white-space: pre; }
+.pd-memo-editor { display: grid; gap: 8px; margin-top: 8px; }
+.pd-memo-editor label { display: grid; font-size: .82rem; gap: 4px; }
+.pd-memo-edit { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .76rem; min-height: 360px; width: 100%; }
+
+@media (max-width: 720px) {
+  .pd-memo-choices { grid-template-columns: 1fr; }
+}

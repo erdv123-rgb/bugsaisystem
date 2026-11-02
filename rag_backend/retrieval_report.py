@@ -1,4 +1,4 @@
-"""Print what the project retriever (Stage 3) returns for the two recommendations, to check it
+"""Print what the project retriever (Stage 3) returns for the two memoranda, to check it
 on real data before Stage 4 generates them.
 
 Usage (from the project root, or inside the backend container):
@@ -6,7 +6,8 @@ Usage (from the project root, or inside the backend container):
 
 For the Daily Memorandum (of --date; default: the project's latest verified logbook, else today)
 and the Catch-up Plan, it prints the "required" records (exact filters) and the "similar" ones
-(embedding search + rerank) separately: record type, date, activity code and text. --as uses
+(embedding search + rerank; the Daily Memorandum only, as generated) separately: record type,
+date, activity code and text. --as uses
 that account's access scope (role and project membership); without it, a manager's scope.
 The progress records are refreshed first when they are of an earlier date than today. The
 similar part uses one Gemini embedding and one Cohere rerank request per activity it queries.
@@ -28,7 +29,7 @@ from rag_backend.services.roles import MANAGER
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m rag_backend.retrieval_report", description="Print the records retrieved for the recommendations.")
+    parser = argparse.ArgumentParser(prog="python -m rag_backend.retrieval_report", description="Print the records retrieved for the memoranda.")
     parser.add_argument("--project", metavar="CODE", required=True, help="the project code")
     parser.add_argument("--date", metavar="YYYY-MM-DD", help="the Daily Memorandum's date (default: the latest verified logbook)")
     parser.add_argument("--as", dest="username", metavar="USERNAME", help="use this account's access scope (default: a manager's)")
@@ -95,7 +96,8 @@ async def run(
     out(f"Project {project.project_code}, scope of {who}.")
     for line in report(f"\nDaily Memorandum of {day.isoformat()}", await retriever.for_daily_memorandum(project.id, day)):
         out(line)
-    for line in report("\nCatch-up Plan", await retriever.for_catch_up_plan(project.id)):
+    # As the Catch-up Plan is generated: without the similar part.
+    for line in report("\nCatch-up Plan", await retriever.for_catch_up_plan(project.id, with_similar=False)):
         out(line)
     return 0
 

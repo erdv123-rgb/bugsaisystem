@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from langchain_core.messages import AIMessage
+from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from rag_backend.api import routes
@@ -95,10 +97,25 @@ def sample_answer(**changes) -> LlmLogbook:
 class FakeModel:
     """Stands in for ChatGoogleGenerativeAI (structured output on the scan). The answer may be a
     function of the call's messages (a different answer per call); options records each call's
-    keyword options (for example generation_config)."""
+    keyword options (for example generation_config).
+
+    bind_tools (the memoranda: the schema as the one function to call) answers with that function
+    call, or returns the answer itself when it is an AIMessage (a plain-text reply);
+    tool_choices records the forced function of each bind."""
 
     def __init__(self, answer, delay: float = 0.0) -> None:
         self.answer, self.delay, self.calls, self.schemas, self.options = answer, delay, [], [], []
+        self.tool_choices: list = []
+
+    def _answer(self, messages, options):
+        self.calls.append(messages)
+        self.options.append(options)
+        if self.delay:
+            time.sleep(self.delay)
+        answer = self.answer(messages) if callable(self.answer) else self.answer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def with_structured_output(self, schema):
         self.schemas.append(schema)
@@ -106,14 +123,23 @@ class FakeModel:
 
         class Runnable:
             def invoke(self, messages, **options):
-                model.calls.append(messages)
-                model.options.append(options)
-                if model.delay:
-                    time.sleep(model.delay)
-                answer = model.answer(messages) if callable(model.answer) else model.answer
-                if isinstance(answer, Exception):
-                    raise answer
-                return answer
+                return model._answer(messages, options)
+
+        return Runnable()
+
+    def bind_tools(self, tools, *, tool_choice=None):
+        (schema,) = tools
+        self.schemas.append(schema)
+        self.tool_choices.append(tool_choice)
+        model = self
+
+        class Runnable:
+            def invoke(self, messages, **options):
+                answer = model._answer(messages, options)
+                if isinstance(answer, AIMessage):
+                    return answer
+                args = answer.model_dump() if isinstance(answer, BaseModel) else answer
+                return AIMessage(content="", tool_calls=[{"name": schema.__name__, "args": args, "id": "call-1"}])
 
         return Runnable()
 

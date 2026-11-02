@@ -498,7 +498,9 @@ class ProjectActivitiesResponse(BaseModel):
 
 RevisionStatus = Literal["pending_review", "confirmed_significant", "not_significant"]
 AlertKind = Literal["pert_cpm_uploaded", "plan_change_confirmed"]
-LetterCategory = Literal["plan_change", "project_concern", "other"]
+# New letters are only the memoranda (daily_memorandum, catch_up_plan); the first three are the
+# manual letters sent before Stage 4, still listed and shown to their contractor.
+LetterCategory = Literal["plan_change", "project_concern", "other", "daily_memorandum", "catch_up_plan"]
 
 
 class PertCpmRevisionResponse(BaseModel):
@@ -547,16 +549,6 @@ class ManagerAlertResponse(BaseModel):
     status: str
     detail: str | None
     actor: str | None
-
-
-class SendLetterRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    recipient_id: uuid.UUID
-    category: LetterCategory
-    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
-    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
-    revision_id: uuid.UUID | None = None
 
 
 class ProjectLetterResponse(BaseModel):
@@ -632,53 +624,80 @@ class ContractorNotificationsResponse(BaseModel):
     notifications: list[ContractorNotificationResponse]
 
 
-class RecommendationFactResponse(BaseModel):
-    """One piece of project data a recommendation may cite (ID such as S1 or W2)."""
+DssDocumentKind = Literal["daily_memorandum", "catch_up_plan"]
+DssDocumentStatus = Literal["generating", "failed", "draft", "sent"]
+MemoType = Literal[
+    "site_report", "manpower", "equipment", "materials", "safety", "weather", "site_instruction", "quality", "incident"
+]
+
+
+class CreateDssDocumentRequest(BaseModel):
+    """Generate a Daily Memo (its type, for a date with a verified logbook) or a Catch-up Plan
+    Memorandum. notes are the manager's (required for materials and quality, optional for safety
+    and incident, ignored otherwise). The recipient (a contractor member) may be chosen later,
+    before sending."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: DssDocumentKind
+    memo_type: MemoType | None = None
+    memo_date: date | None = None
+    notes: Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None = None
+    recipient_id: uuid.UUID | None = None
+
+
+class UpdateDssDocumentRequest(BaseModel):
+    """The manager's edits of a draft (only the fields sent are changed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=18000)] | None = None
+    recipient_id: uuid.UUID | None = None
+
+
+class SendDssDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recipient_id: uuid.UUID | None = None
+
+
+class DssDocumentResponse(BaseModel):
+    """A DSS document, as the letter only. title is the memo type's (or the Catch-up Plan's);
+    header is the memorandum header for the current recipient; body is the clean text the
+    manager edits; letter is header and text as the contractor receives them (the letter as
+    sent, or a draft's preview); read_at is when the contractor opened the sent letter. The facts,
+    the text with its fact IDs and the check are never returned (kept for audit). Decision
+    support only: nothing is changed in the schedule, progress or any other record."""
 
     id: str
-    source: str
-    label: str
-    text: str
-
-
-class MissingDataResponse(BaseModel):
-    key: str
-    label: str
-    reason: str
-    integration_needed: str
-
-
-class RecommendationItemResponse(BaseModel):
-    title: str
-    recommendation: str
-    category: str
-    priority: str
-    basis: list[str]
-
-
-class ProjectRecommendationsResponse(BaseModel):
-    """AI construction recommendations grounded in the project's own data (decision support only).
-
-    status "insufficient-data": there was nothing to ground recommendations on, so the model
-    was not called. facts lists every piece of data the model was given; missing_data lists
-    what the system does not store yet.
-    """
-
-    status: Literal["ok", "insufficient-data"]
     project_id: str
-    generated_at: datetime | None = None
-    model: str | None = None
-    reused: bool = False
-    recommendations: list[RecommendationItemResponse] = []
-    withheld: int = 0
-    limitations: list[str] = []
-    facts: list[RecommendationFactResponse]
-    missing_data: list[MissingDataResponse]
-    weather_status: str
-    disclaimer: str = (
-        "Decision support only. Recommendations are generated from the data listed here; a forecast is not "
-        "a guarantee, and no schedule, cost, progress record or decision is changed automatically."
-    )
+    kind: DssDocumentKind
+    title: str
+    memo_type: MemoType | None = None
+    notes: str | None = None
+    status: DssDocumentStatus
+    error: str | None
+    memo_date: date | None
+    as_of: date | None
+    recipient_id: str | None
+    recipient_username: str | None
+    recipient_name: str | None
+    subject: str | None
+    header: str | None
+    body: str | None
+    letter: str | None
+    model: str | None
+    created_by: str
+    created_at: datetime
+    updated_by: str
+    updated_at: datetime
+    generated_at: datetime | None
+    sent_by: str | None
+    sent_at: datetime | None
+    letter_id: str | None
+    read_at: datetime | None = None
+    can_edit: bool
 
 
 LogbookStatus = Literal["needs_review", "verified"]

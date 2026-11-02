@@ -5,9 +5,7 @@ import { describe, it } from "node:test";
 import {
   alertSourceLabel,
   canReviewRevision,
-  canSendLetters,
   canUploadRevision,
-  EMPTY_LETTER,
   generalGeocodeUrl,
   generalWeatherUrl,
   notificationReadUrl,
@@ -15,11 +13,9 @@ import {
   parseGeneralLocation,
   parseNotifications,
   PROGRESS_NOTICE_TITLES,
-  projectLettersUrl,
   revisionFileUrl,
   revisionReviewUrl,
   revisionsUrl,
-  validateLetter,
   validateReview,
 } from "../../src/lib/dashboard-feeds.ts";
 
@@ -149,23 +145,10 @@ describe("contractor notifications and manager letters", () => {
     assert.equal(notificationReadUrl(ID), `/api/notifications/${ID}/read`);
   });
 
-  it("checks a letter before sending it", () => {
-    const form = { ...EMPTY_LETTER, recipient_id: ID, subject: " Revised roofing dates ", body: " Please confirm. " };
-    assert.deepEqual(validateLetter(form), { ok: true, payload: { recipient_id: ID, category: "plan_change", subject: "Revised roofing dates", body: "Please confirm.", revision_id: null } });
-    assert.match(validateLetter({ ...form, recipient_id: "" }).message, /Choose the contractor/);
-    assert.match(validateLetter({ ...form, subject: " " }).message, /subject/);
-    assert.match(validateLetter({ ...form, body: "" }).message, /Write the letter/);
-    assert.match(validateLetter({ ...form, category: "gossip" }).message, /what the letter is about/);
-  });
-
-  it("offers letters on the project page to managers only, addressed to contractor members", () => {
+  it("loads the contractor members for the manager, who sends the memoranda to them", () => {
     const projectPage = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(projectPage, /const managing = canSendLetters\(user\.role\);/);
-    assert.match(projectPage, /\{managing && letters && members && \(/);
-    assert.match(projectPage, /members\.data\.filter\(\(member\) => member\.role === "contractor"\)/);
-    assert.equal(canSendLetters("manager"), true);
-    for (const role of ["admin", "site_engineer", "contractor", "pending"]) assert.equal(canSendLetters(role), false, role);
-    assert.equal(projectLettersUrl(ID), `/api/projects/${ID}/letters`);
+    assert.match(projectPage, /editMemoranda \? loadProjectMembers\(project\.id\) : null/);
+    assert.match(projectPage, /members\?\.ok \? members\.data\.filter\(\(member\) => member\.role === "contractor"\) : \[\]/);
   });
 });
 
@@ -200,7 +183,6 @@ describe("PERT-CPM revisions and review", () => {
       "src/app/api/projects/[projectId]/pert-cpm/revisions/route.ts",
       "src/app/api/projects/[projectId]/pert-cpm/revisions/[revisionId]/file/route.ts",
       "src/app/api/projects/[projectId]/pert-cpm/revisions/[revisionId]/review/route.ts",
-      "src/app/api/projects/[projectId]/letters/route.ts",
       "src/app/api/notifications/[notificationId]/read/route.ts",
     ]) {
       assert.match(source(route), /isUuid\(/, route);

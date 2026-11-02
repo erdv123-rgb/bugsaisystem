@@ -6,6 +6,8 @@ Accounts (test_project_members): maria admin, ana manager, juan/rosa site engine
 contractor, nobody pending. The project from test_daily_logbooks has juan and pedro as members.
 """
 
+import uuid
+
 import pytest
 
 from test_daily_logbooks import model, project_id, storage, url as logbook_url  # noqa: F401
@@ -73,10 +75,13 @@ async def test_every_write_endpoint_refuses_a_contractor_member(client, people, 
         ("GET", f"{base}/assignable-users", {}),
         ("POST", f"{base}/members", {"json": {"user_id": people["ids"]["rosa"]}}),
         ("DELETE", f"{base}/members/{people['ids']['juan']}", {}),
-        ("POST", f"{base}/letters", {"json": {"recipient_id": people["ids"]["pedro"], "category": "other", "subject": "x", "body": "x"}}),
+        ("GET", f"{base}/letters", {}),
         ("GET", f"{base}/deletion-summary", {}),
         ("DELETE", base, {}),
-        ("POST", f"{base}/recommendations", {}),
+        ("GET", f"{base}/memoranda", {}),
+        ("POST", f"{base}/memoranda", {"json": {"kind": "catch_up_plan"}}),
+        ("GET", f"{base}/memoranda/{uuid.uuid4()}", {}),
+        ("POST", f"{base}/memoranda/{uuid.uuid4()}/send", {"json": {}}),
         ("POST", f"{base}/logbooks", {"data": {"log_date": "2026-01-11"}, "files": {"file": ("logbook.png", b"x")}}),
         ("PUT", f"{base}/logbooks/{logbook}", {"json": {"data": {}}}),
         ("POST", f"{base}/logbooks/{logbook}/verify", {"json": {"data": {}}}),

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
+import { memorandumSummary, parseMemorandum } from "../../src/lib/memoranda.ts";
 import { confirmsDeletion, deletionPrompt, deletionSummary, userDeletionUrl } from "../../src/lib/user-deletion.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -42,8 +43,12 @@ describe("deleting a user account (admin console)", () => {
     assert.match(console, /\{user\.is_active \? "Deactivate" : "Activate"\}/);
   });
 
-  it("keeps the letters of a deleted recipient on the project, marked as such", () => {
-    const letters = source("src/components/ProjectLetters.tsx");
-    assert.match(letters, /\{letter\.recipient_deleted \? " \(account deleted\)" : ""\}/);
+  it("keeps the username of a deleted recipient on a sent memorandum", () => {
+    // The backend clears recipient_id and recipient_name; the username stays (project history).
+    const sent = parseMemorandum({
+      id: "22222222-2222-4222-8222-222222222222", kind: "catch_up_plan", status: "sent", recipient_id: null, recipient_name: null,
+      recipient_username: "pedro", subject: "Catch-up Plan Memorandum, PRJ-1", facts: [],
+    });
+    assert.equal(memorandumSummary(sent), "Sent · Catch-up Plan Memorandum, PRJ-1 · to pedro");
   });
 });

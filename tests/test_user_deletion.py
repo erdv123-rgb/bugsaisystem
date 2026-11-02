@@ -14,6 +14,7 @@ from conftest import upload
 from rag_backend.database.models import ContractorNotification, DocumentMetadata, Project, ProjectLetter, ProjectMember, User
 from rag_backend.database.repositories import UserDeletionRepository
 
+from test_dashboard_feeds import existing_letter
 from test_pert_cpm_submission import DETAILS, PDF, storage, stored, submit  # noqa: F401
 from test_project_members import people  # noqa: F401
 
@@ -26,18 +27,14 @@ async def delete_user(client, headers, username: str, confirm: str | None = None
     return await client.request("DELETE", user_url(username), headers=headers, json={"confirm_username": confirm or username})
 
 
-async def project_with_history(client, people) -> str:  # noqa: F811
+async def project_with_history(client, people, session_factory) -> str:  # noqa: F811
     """ana's project with its PERT-CPM baseline, juan and pedro as members, and a letter to pedro."""
     ana = people["headers"]["ana"]
     project = (await submit(client, ana)).json()["id"]
     for username in ("juan", "pedro"):
         added = await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][username]}, headers=ana)
         assert added.status_code == 201, added.text
-    letter = await client.post(
-        f"/api/v1/projects/{project}/letters", headers=ana,
-        json={"recipient_id": people["ids"]["pedro"], "category": "other", "subject": "Site meeting", "body": "Monday 8 AM."},
-    )
-    assert letter.status_code == 201, letter.text
+    await existing_letter(session_factory, project, people["ids"]["pedro"], category="other", subject="Site meeting", body="Monday 8 AM.")
     return project
 
 
@@ -47,7 +44,7 @@ async def count(session_factory, model, *conditions) -> int:
 
 
 async def test_deleting_a_contractor_keeps_the_letter_and_the_project(client, people, storage, session_factory) -> None:  # noqa: F811
-    project = await project_with_history(client, people)
+    project = await project_with_history(client, people, session_factory)
     pedro = people["headers"]["pedro"]
     assert len((await client.get("/api/v1/notifications", headers=pedro)).json()["notifications"]) == 1
 
@@ -72,7 +69,7 @@ async def test_deleting_a_contractor_keeps_the_letter_and_the_project(client, pe
 
 
 async def test_deleting_the_manager_keeps_the_projects_they_created(client, people, storage, session_factory) -> None:  # noqa: F811
-    project = await project_with_history(client, people)
+    project = await project_with_history(client, people, session_factory)
     files_before = stored(storage)
 
     response = await delete_user(client, people["headers"]["maria"], "ana")
@@ -148,7 +145,7 @@ async def test_the_last_active_admin_is_never_deleted(client, people, session_fa
 
 
 async def test_a_failed_deletion_removes_nothing(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811
-    await project_with_history(client, people)
+    await project_with_history(client, people, session_factory)
 
     async def failing_commit(self):
         raise RuntimeError("database connection lost")

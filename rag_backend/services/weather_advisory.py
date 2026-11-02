@@ -20,7 +20,7 @@ HOT_DAY_C = 35.0  # heat stress and fresh concrete
 THUNDERSTORM_CODES = frozenset({95, 96, 99})
 
 # These notes use the forecast only, so they never consider the project's construction data
-# (the AI recommendations use whatever of it is stored).
+# (the memoranda use the project records instead).
 MISSING_PROJECT_DATA: tuple[str, ...] = tuple(item.label for item in MISSING_DATA)
 
 

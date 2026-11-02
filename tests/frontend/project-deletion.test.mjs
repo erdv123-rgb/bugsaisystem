@@ -35,14 +35,15 @@ describe("deleting a project (managers only; the backend checks again)", () => {
     const lines = deletionLines({
       members: 2, documents: 3, "PERT-CPM revisions": 1, activities: 12, "daily logbooks": 1, "logbook links": 2,
       "logbook link history": 4, "logbook line matches": 5, "schedule periods": 10, "progress status": 1, alerts: 2, letters: 1,
-      notifications: 3,
+      notifications: 3, memoranda: 2,
     });
     assert.deepEqual(lines, [
       "2 members", "3 PERT-CPM and logbook files", "1 PERT-CPM revision", "12 PERT-CPM activities", "1 daily logbook",
       "2 logbook links (recorded progress)", "4 logbook link changes", "5 AI line matches", "10 schedule periods",
-      "1 stored progress status", "2 manager alerts", "1 letter", "3 contractor notifications",
+      "1 stored progress status", "2 manager alerts", "1 letter", "3 contractor notifications", "2 memoranda (drafts and sent)",
     ]);
-    assert.equal(deletionLines({}).length, 13); // missing kinds are shown as 0
+    assert.equal(deletionLines({ memoranda: 1 }).at(-1), "1 memorandum (draft or sent)");
+    assert.equal(deletionLines({}).length, 14); // missing kinds are shown as 0
     assert.equal(deletionLines({})[0], "0 members");
   });
 

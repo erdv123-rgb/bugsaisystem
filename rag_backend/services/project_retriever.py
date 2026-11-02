@@ -1,4 +1,4 @@
-"""The LangChain retriever over the project records (Stage 3), for the two recommendations the
+"""The LangChain retriever over the project records (Stage 3), for the two memoranda the
 Decision Support System generates in Stage 4: the Daily Memorandum and the Catch-up Plan.
 
 The access scope is fixed when the retriever is made (RecordScope.for_user) and is part of every
@@ -10,7 +10,7 @@ Qdrant call (the filter is inside the search, never applied afterwards):
 - admin and pending: nothing; an empty scope never searches
 
 Two fixed functions return LangChain Documents marked metadata["retrieval"]:
-- "required": selected with exact metadata filters, so nothing a recommendation needs is missed
+- "required": selected with exact metadata filters, so nothing a memorandum needs is missed
 - "similar": for each behind or late-critical activity, the most similar past approved
   line_match / logbook records of the projects in scope, found with invoke() (Gemini embedding,
   Qdrant search with the scope filter, Cohere rerank): SIMILAR_PER_ACTIVITY per activity, at
@@ -41,12 +41,27 @@ from rag_backend.services.project_records import (
     ACTIVITY_PROGRESS,
     LINE_MATCH,
     LOGBOOK,
+    LOGBOOK_CONCERNS,
+    LOGBOOK_EQUIPMENT,
+    LOGBOOK_MANPOWER,
     LOGBOOK_RECORD_TYPES,
+    LOGBOOK_WEATHER,
     PROJECT,
     PROJECT_PROGRESS,
     RECORD_TYPES,
 )
-from rag_backend.services.roles import CONTRACTOR, MANAGER, SITE_ENGINEER
+from rag_backend.services.roles import (
+    CONTRACTOR,
+    EQUIPMENT_REPORT,
+    INCIDENT_MEMO,
+    MANAGER,
+    MANPOWER_REPORT,
+    MATERIALS_MEMO,
+    QUALITY_MEMO,
+    SAFETY_MEMO,
+    SITE_ENGINEER,
+    WEATHER_REPORT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +76,7 @@ MEMORANDUM_DAYS_AHEAD = 7
 # The latest approved logbook lines of each behind activity in the Catch-up Plan.
 RECENT_WORK_PER_ACTIVITY = 5
 
-_TYPE_ORDER = {record_type: index for index, record_type in enumerate((PROJECT, PROJECT_PROGRESS, LOGBOOK, LINE_MATCH, ACTIVITY_PROGRESS, ACTIVITY))}
+_TYPE_ORDER = {record_type: index for index, record_type in enumerate((PROJECT, PROJECT_PROGRESS, LOGBOOK, LOGBOOK_MANPOWER, LOGBOOK_EQUIPMENT, LOGBOOK_WEATHER, LOGBOOK_CONCERNS, LINE_MATCH, ACTIVITY_PROGRESS, ACTIVITY))}
 
 
 @dataclass(frozen=True)
@@ -240,7 +255,7 @@ class ProjectRecordRetriever(BaseRetriever):
                 found.append(item)
         return found
 
-    # --- The two recommendations ------------------------------------------------------------
+    # --- The two memoranda (Stage 4) ------------------------------------------------------------
 
     async def for_daily_memorandum(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
         """Required: that date's verified logbook and approved matches, the project's progress,
@@ -266,11 +281,13 @@ class ProjectRecordRetriever(BaseRetriever):
         similar = await self._similar(behind, {d.metadata["point_id"] for d in required}, before_day=day)
         return [*required, *similar]
 
-    async def for_catch_up_plan(self, project_id: uuid.UUID | str) -> list[Document]:
+    async def for_catch_up_plan(self, project_id: uuid.UUID | str, *, with_similar: bool = True) -> list[Document]:
         """Required: the project's progress, the behind or late-critical activities (activity and
         progress records, with the remaining work days and amounts), the latest approved logbook
         work on each (RECENT_WORK_PER_ACTIVITY), and the activities that depend on them
-        (successors). Similar: past approved logbook work like each behind activity."""
+        (successors). Similar: past approved logbook work like each behind activity, unless
+        with_similar is False (the Catch-up Plan skips it: one embedding and one rerank request
+        per activity, before the AI call)."""
         project_id = str(project_id)
         if not self.scope.allows_project(project_id):
             return []
@@ -294,5 +311,59 @@ class ProjectRecordRetriever(BaseRetriever):
             for document in successors:
                 document.metadata["successor_of"] = sorted(set(document.metadata.get("predecessors") or []) & set(codes))
         required = _unique(_order([*progress, *behind, *activities, *recent, *successors]))
+        if not with_similar:
+            return required
         similar = await self._similar(behind, {d.metadata["point_id"] for d in required})
         return [*required, *similar]
+
+    # --- The other Daily Memo types (exact filters, nothing similar) -----------------------------
+
+    async def _for_logbook_memo(self, project_id: uuid.UUID | str, day: date, section: str | None) -> list[Document]:
+        """The header (that date's verified logbook record) and the section record of the same
+        date and project. Empty when the date has no verified logbook in the index."""
+        project_id = str(project_id)
+        if not self.scope.allows_project(project_id):
+            return []
+        that_day = FieldCondition(key="day", match=MatchValue(value=day.toordinal()))
+        header = await self._fetch_async(project_id, [LOGBOOK], that_day)
+        if not header:
+            return []
+        rows = await self._fetch_async(project_id, [section], that_day) if section else []
+        return [*header, *rows]
+
+    async def for_manpower_report(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        return await self._for_logbook_memo(project_id, day, LOGBOOK_MANPOWER)
+
+    async def for_equipment_report(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        return await self._for_logbook_memo(project_id, day, LOGBOOK_EQUIPMENT)
+
+    async def for_safety_memo(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        return await self._for_logbook_memo(project_id, day, LOGBOOK_CONCERNS)
+
+    async def for_weather_report(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        return await self._for_logbook_memo(project_id, day, LOGBOOK_WEATHER)
+
+    async def for_incident_memo(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        return await self._for_logbook_memo(project_id, day, LOGBOOK_CONCERNS)
+
+    async def for_materials_memo(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        """Only the header: the memo is written from the manager's notes."""
+        return await self._for_logbook_memo(project_id, day, None)
+
+    async def for_quality_memo(self, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        return await self._for_logbook_memo(project_id, day, None)
+
+    async def for_memo(self, memo_type: str, project_id: uuid.UUID | str, day: date) -> list[Document]:
+        """The records of a Daily Memo type other than the Site Report and Site Instruction Memo."""
+        return await getattr(self, MEMO_RETRIEVALS[memo_type])(project_id, day)
+
+
+MEMO_RETRIEVALS = {
+    MANPOWER_REPORT: "for_manpower_report",
+    EQUIPMENT_REPORT: "for_equipment_report",
+    MATERIALS_MEMO: "for_materials_memo",
+    SAFETY_MEMO: "for_safety_memo",
+    WEATHER_REPORT: "for_weather_report",
+    QUALITY_MEMO: "for_quality_memo",
+    INCIDENT_MEMO: "for_incident_memo",
+}

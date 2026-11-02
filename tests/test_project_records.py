@@ -23,7 +23,7 @@ from rag_backend.main import app
 from rag_backend.services import local_time
 from rag_backend.services import project_index
 from rag_backend.services.project_index import ProjectIndexer, ProjectRecordStore, ProjectSyncError
-from rag_backend.services.project_records import RECORD_TYPES, ProjectRecord, point_id, progress_records, remaining
+from rag_backend.services.project_records import LOGBOOK_RECORD_TYPES, RECORD_TYPES, ProjectRecord, point_id, progress_records, remaining
 from rag_backend.services.project_retriever import (
     MAX_SIMILAR,
     REQUIRED,
@@ -140,7 +140,10 @@ async def scope_of(session_factory, username: str) -> RecordScope:
 async def test_each_record_type_is_indexed_and_unapproved_data_never_is(client, people, project_id, model, embedder, store) -> None:  # noqa: F811
     first, second = await records_setup(client, people, project_id, model)
     counts = store.counts(project_id)
-    assert counts == {"project": 1, "activity": 2, "logbook": 2, "line_match": 1, "project_progress": 1, "activity_progress": 2}
+    assert counts == {
+        "project": 1, "activity": 2, "logbook": 2, "logbook_manpower": 2, "logbook_equipment": 2, "logbook_weather": 2, "logbook_concerns": 2,
+        "line_match": 1, "project_progress": 1, "activity_progress": 2,
+    }
 
     (project,) = payloads(store, project_id, "project")
     assert project["text"].startswith("Project PRJ-LOG: ")
@@ -157,6 +160,18 @@ async def test_each_record_type_is_indexed_and_unapproved_data_never_is(client, 
     assert "Weather: 7:00 A.M. Fair" in logbook["text"] and "Manpower: Laborer 18, Mason 4, Steel Man 5" in logbook["text"]
     assert "Dump Truck 2 units (operational)" in logbook["text"]
     assert not any("Unverified pouring" in p["text"] for p in payloads(store, project_id))
+
+    # The sections the other Daily Memo types read: rows in the metadata, the same metadata as the logbook.
+    (manpower,) = [p for p in payloads(store, project_id, "logbook_manpower") if p["date"] == "2026-01-10"]
+    assert manpower["rows"] == [["Laborer", 18], ["Mason", 4], ["Steel Man", 5]] and manpower["cl_no"] == "0045"
+    assert manpower["text"] == "Manpower on 2026-01-10 (verified Daily Logbook of 2026-01-10, CL No. 0045): Laborer 18; Mason 4; Steel Man 5."
+    assert manpower["source_id"] == manpower["logbook_id"] == first
+    (equipment,) = [p for p in payloads(store, project_id, "logbook_equipment") if p["date"] == "2026-01-10"]
+    assert equipment["rows"] == [["Dump Truck", 2, "operational"]]
+    (weather,) = [p for p in payloads(store, project_id, "logbook_weather") if p["date"] == "2026-01-10"]
+    assert weather["ranges"] == [[7, 8, "fair"], [13, 14, "rainy_shower"]] and weather["day"] == date(2026, 1, 10).toordinal()
+    (concerns,) = [p for p in payloads(store, project_id, "logbook_concerns") if p["date"] == "2026-01-10"]
+    assert concerns["rows"] == [["Issues/ Risk:", "Afternoon rain."]]
 
     # Only the approved link to an activity: not "not a PERT-CPM activity", pending or rejected.
     (match,) = payloads(store, project_id, "line_match")
@@ -286,7 +301,7 @@ def saved_points(store, project) -> int:
 
 
 async def test_each_batch_is_saved_as_soon_as_it_is_embedded_with_a_pause_between_batches(client, people, project_id, model, embedder, store, session_factory, monkeypatch) -> None:  # noqa: F811
-    await records_setup(client, people, project_id, model)  # 9 records
+    await records_setup(client, people, project_id, model)  # 17 records
     monkeypatch.setattr(project_index, "EMBED_BATCH_SIZE", 2)
     pauses: list[tuple[float, int]] = []
 
@@ -298,15 +313,15 @@ async def test_each_batch_is_saved_as_soon_as_it_is_embedded_with_a_pause_betwee
     mark = len(embedder.embedded)
     result = await indexer.sync_project(project_id)
 
-    assert (result.records, result.embedded) == (9, 9) and saved_points(store, project_id) == 9
-    assert [len(batch) for batch in embedder.embedded[mark:]] == [2, 2, 2, 2, 1]
+    assert (result.records, result.embedded) == (17, 17) and saved_points(store, project_id) == 17
+    assert [len(batch) for batch in embedder.embedded[mark:]] == [2, 2, 2, 2, 2, 2, 2, 2, 1]
     # A pause before each later batch (never before the first), each after the earlier batches were saved.
-    assert pauses == [(60, 2), (60, 4), (60, 6), (60, 8)]
+    assert pauses == [(60, n) for n in (2, 4, 6, 8, 10, 12, 14, 16)]
 
     # Changes that fit in one batch never pause.
     pauses.clear()
-    await indexer.sync_project(project_id, full=True)  # 9 records: still 5 batches
-    assert len(pauses) == 4
+    await indexer.sync_project(project_id, full=True)  # 17 records: still 9 batches
+    assert len(pauses) == 8
     pauses.clear()
     monkeypatch.setattr(project_index, "EMBED_BATCH_SIZE", 100)
     await indexer.sync_project(project_id, full=True)
@@ -332,17 +347,17 @@ async def test_a_failed_batch_is_not_retried_and_the_next_sync_continues_from_th
     with pytest.raises(ProjectSyncError) as raised:
         await indexer.sync_project(project_id)
 
-    assert (raised.value.saved, raised.value.pending) == (4, 5)
-    assert str(raised.value) == "4 records embedded and saved, 5 still to embed: 429 You exceeded your current quota"
+    assert (raised.value.saved, raised.value.pending) == (4, 13)
+    assert str(raised.value) == "4 records embedded and saved, 13 still to embed: 429 You exceeded your current quota"
     assert len(refusing.embedded) == 3  # the third batch failed once and was not sent again
     assert saved_points(store, project_id) == 4
 
-    # The next sync embeds only the 5 records still missing (the saved ones match their hashes).
+    # The next sync embeds only the 13 records still missing (the saved ones match their hashes).
     again = ProjectIndexer(store, embedder, session_factory, routes.load_project_progress, batch_pause_seconds=60, sleep=no_sleep)
     mark = len(embedder.embedded)
     result = await again.sync_project(project_id)
-    assert (result.records, result.embedded, result.deleted) == (9, 5, 0)
-    assert sum(len(batch) for batch in embedder.embedded[mark:]) == 5 and saved_points(store, project_id) == 9
+    assert (result.records, result.embedded, result.deleted) == (17, 13, 0)
+    assert sum(len(batch) for batch in embedder.embedded[mark:]) == 13 and saved_points(store, project_id) == 17
     assert (await again.sync_project(project_id)).embedded == 0
 
 
@@ -375,7 +390,7 @@ async def test_the_scope_follows_role_and_membership(client, people, project_id,
     assert store.counts(other)["activity"] == 2
 
     pedro = await scope_of(session_factory, "pedro")  # member contractor
-    assert pedro.project_ids == frozenset({project_id}) and not pedro.record_types & {"logbook", "line_match"}
+    assert pedro.project_ids == frozenset({project_id}) and not pedro.record_types & set(LOGBOOK_RECORD_TYPES)
     rosa = await scope_of(session_factory, "rosa")  # site engineer, not a member
     maria = await scope_of(session_factory, "maria")  # admin
     ana = await scope_of(session_factory, "ana")  # manager: every project
@@ -384,8 +399,10 @@ async def test_the_scope_follows_role_and_membership(client, people, project_id,
     day = date(2026, 1, 10)
     contractor = retriever_for(store, embedder, pedro)
     for documents in (await contractor.for_daily_memorandum(project_id, day), await contractor.for_catch_up_plan(project_id)):
-        assert documents and not {d.metadata["record_type"] for d in documents} & {"logbook", "line_match"}
+        assert documents and not {d.metadata["record_type"] for d in documents} & set(LOGBOOK_RECORD_TYPES)
     assert await contractor.for_daily_memorandum(other, day) == [] and await contractor.for_catch_up_plan(other) == []
+    for memo_type in ("manpower", "equipment", "weather", "safety", "incident", "materials", "quality"):
+        assert await contractor.for_memo(memo_type, project_id, day) == []  # a contractor sees no logbook records
     assert {d.metadata["project_code"] for d in contractor.invoke("Excavation for footings")} == {"PRJ-LOG"}
 
     queries = len(embedder.queries)
@@ -397,6 +414,27 @@ async def test_the_scope_follows_role_and_membership(client, people, project_id,
 
     manager = retriever_for(store, embedder, ana)
     assert {d.metadata["project_code"] for d in manager.invoke("Excavation for footings")} == {"PRJ-LOG", "PRJ-OTHER"}
+
+
+async def test_the_memo_types_get_their_records_by_exact_filters(client, people, project_id, model, embedder, store, session_factory) -> None:  # noqa: F811
+    await records_setup(client, people, project_id, model)
+    manager = retriever_for(store, embedder, await scope_of(session_factory, "ana"))
+    reranker = manager.rerank_service
+    queries, day = len(embedder.queries), date(2026, 1, 10)
+    expected = {
+        "manpower": "logbook_manpower", "equipment": "logbook_equipment", "weather": "logbook_weather",
+        "safety": "logbook_concerns", "incident": "logbook_concerns",
+    }
+    for memo_type, section in expected.items():
+        documents = await manager.for_memo(memo_type, project_id, day)
+        assert [d.metadata["record_type"] for d in documents] == ["logbook", section]  # the header, then the section
+        assert {d.metadata["date"] for d in documents} == {"2026-01-10"} and {d.metadata["retrieval"] for d in documents} == {REQUIRED}
+    for memo_type in ("materials", "quality"):  # the header only: the notes are the facts
+        assert [d.metadata["record_type"] for d in await manager.for_memo(memo_type, project_id, day)] == ["logbook"]
+    for memo_type in (*expected, "materials"):  # a date with no verified logbook has no records at all
+        assert await manager.for_memo(memo_type, project_id, date(2026, 1, 13)) == []
+        assert await manager.for_memo(memo_type, project_id, date(2026, 1, 11)) == []
+    assert len(embedder.queries) == queries and not reranker.calls  # exact filters: no embedding search, no rerank
 
 
 async def test_the_scope_filter_is_inside_every_qdrant_query(client, people, project_id, model, embedder, store, session_factory) -> None:  # noqa: F811
@@ -577,13 +615,13 @@ async def test_the_rebuild_command_syncs_every_project_and_removes_deleted_ones(
     out: list[str] = []
     assert await reindex_projects.run(argparse.Namespace(project=None, full=False), session_factory=session_factory, indexer=indexer, out=out.append) == 0
     assert out[0] == (
-        "PRJ-LOG: 9 records (project 1, activity 2, logbook 2, line_match 1, project_progress 1, activity_progress 2); 0 embedded, 0 removed"
+        "PRJ-LOG: 17 records (project 1, activity 2, logbook 2, logbook_manpower 2, logbook_equipment 2, logbook_weather 2, logbook_concerns 2, line_match 1, project_progress 1, activity_progress 2); 0 embedded, 0 removed"
     )
     assert out[-1] == "Removed the records of 1 projects that no longer exist." and store.counts(orphan) == {}
 
     out.clear()
     assert await reindex_projects.run(argparse.Namespace(project="PRJ-LOG", full=True), session_factory=session_factory, indexer=indexer, out=out.append) == 0
-    assert out == ["PRJ-LOG: 9 records (project 1, activity 2, logbook 2, line_match 1, project_progress 1, activity_progress 2); 9 embedded, 0 removed"]
+    assert out == ["PRJ-LOG: 17 records (project 1, activity 2, logbook 2, logbook_manpower 2, logbook_equipment 2, logbook_weather 2, logbook_concerns 2, line_match 1, project_progress 1, activity_progress 2); 17 embedded, 0 removed"]
     assert await reindex_projects.run(argparse.Namespace(project="NOPE", full=False), session_factory=session_factory, indexer=indexer, out=out.append) == 2
 
 
@@ -599,12 +637,12 @@ async def test_the_rebuild_command_reports_a_failed_batch_and_continues_when_run
     refusing = ProjectIndexer(store, QuotaEmbeddings(fail_on_call=2), session_factory, routes.load_project_progress, sleep=no_sleep)
     out: list[str] = []
     assert await reindex_projects.run(args, session_factory=session_factory, indexer=refusing, out=out.append) == 1
-    assert out == ["PRJ-LOG: stopped, 2 records embedded and saved, 7 still to embed: 429 You exceeded your current quota. Run the command again to continue."]
+    assert out == ["PRJ-LOG: stopped, 2 records embedded and saved, 15 still to embed: 429 You exceeded your current quota. Run the command again to continue."]
 
     out.clear()
     indexer = ProjectIndexer(store, embedder, session_factory, routes.load_project_progress, sleep=no_sleep)
     assert await reindex_projects.run(args, session_factory=session_factory, indexer=indexer, out=out.append) == 0
-    assert out == ["PRJ-LOG: 9 records (project 1, activity 2, logbook 2, line_match 1, project_progress 1, activity_progress 2); 7 embedded, 0 removed"]
+    assert out == ["PRJ-LOG: 17 records (project 1, activity 2, logbook 2, logbook_manpower 2, logbook_equipment 2, logbook_weather 2, logbook_concerns 2, line_match 1, project_progress 1, activity_progress 2); 15 embedded, 0 removed"]
 
 
 async def test_the_retrieval_report_prints_both_groups_for_both_functions(client, people, project_id, model, embedder, store, session_factory) -> None:  # noqa: F811

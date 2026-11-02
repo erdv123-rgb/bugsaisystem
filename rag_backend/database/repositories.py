@@ -11,6 +11,7 @@ from rag_backend.database.models import (
     ContractorNotification,
     DailyLogbook,
     DocumentMetadata,
+    DssDocument,
     LogbookLineLink,
     LogbookLineLinkHistory,
     LogbookLineMatch,
@@ -520,6 +521,108 @@ class ManagerAlertRepository:
         ]
 
 
+class DssDocumentRepository:
+    """The DSS documents of a project (Daily Memorandum, Catch-up Plan Memorandum). A generation
+    runs in the background: claim_generation() marks the document "generating" (one run at a
+    time; a run with no sign of life since stale_before counts as stopped), and
+    finish_generation() stores its result only if that run is still the current one."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def add(self, document: DssDocument) -> DssDocument:
+        try:
+            self.session.add(document)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(document)
+        return document
+
+    async def get(self, project_id: uuid.UUID, document_id: uuid.UUID) -> DssDocument | None:
+        document = await self.session.get(DssDocument, document_id)
+        return document if document is not None and document.project_id == project_id else None
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[DssDocument]:
+        result = await self.session.execute(
+            select(DssDocument).where(DssDocument.project_id == project_id).order_by(DssDocument.created_at.desc(), DssDocument.id)
+        )
+        return list(result.scalars().all())
+
+    async def claim_generation(self, document: DssDocument, *, username: str, now: datetime, stale_before: datetime) -> datetime | None:
+        """Mark a draft or failed document (or one whose run stopped) as generating; the run's
+        start time, or None while another run is active or the document was sent."""
+        result = await self.session.execute(
+            update(DssDocument)
+            .where(
+                DssDocument.id == document.id,
+                or_(
+                    DssDocument.status.in_(("draft", "failed")),
+                    and_(DssDocument.status == "generating", or_(DssDocument.started_at.is_(None), DssDocument.started_at < stale_before)),
+                ),
+            )
+            .values(status="generating", error=None, started_at=now, updated_by=username, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.commit()
+        if result.rowcount != 1:
+            return None
+        await self.session.refresh(document)
+        return now
+
+    async def finish_generation(self, document_id: uuid.UUID, *, started_at: datetime, **values) -> bool:
+        """Store the run's result (draft or failed) unless a newer run took over meanwhile."""
+        now = datetime.now(timezone.utc)
+        result = await self.session.execute(
+            update(DssDocument)
+            .where(DssDocument.id == document_id, DssDocument.status == "generating", DssDocument.started_at == started_at)
+            .values(**values, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.commit()
+        return result.rowcount == 1
+
+    async def save(self, document: DssDocument) -> DssDocument:
+        document.updated_at = datetime.now(timezone.utc)
+        try:
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(document)
+        return document
+
+    async def delete(self, document: DssDocument) -> None:
+        try:
+            await self.session.delete(document)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+    async def send(self, document: DssDocument, letter: ProjectLetter, *, username: str) -> tuple[ProjectLetter, ContractorNotification]:
+        """The letter, its notification and the document marked sent, in ONE commit."""
+        letter.id = letter.id or uuid.uuid4()
+        notification = ContractorNotification(recipient_id=letter.recipient_id, letter_id=letter.id)
+        now = datetime.now(timezone.utc)
+        try:
+            self.session.add(letter)
+            await self.session.flush()
+            self.session.add(notification)
+            document.status, document.letter_id, document.sent_by = "sent", letter.id, username
+            document.sent_at = document.sent_at or now
+            document.updated_by, document.updated_at = username, now
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(letter)
+        await self.session.refresh(notification)
+        await self.session.refresh(document)
+        return letter, notification
+
+
 class LetterRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
@@ -539,6 +642,16 @@ class LetterRepository:
         await self.session.refresh(letter)
         await self.session.refresh(notification)
         return letter, notification
+
+    async def get_with_notification(self, letter_id: uuid.UUID) -> tuple[ProjectLetter, ContractorNotification | None] | None:
+        """The letter and its notification (None once the recipient's account was deleted)."""
+        result = await self.session.execute(
+            select(ProjectLetter, ContractorNotification)
+            .outerjoin(ContractorNotification, ContractorNotification.letter_id == ProjectLetter.id)
+            .where(ProjectLetter.id == letter_id)
+        )
+        row = result.first()
+        return (row[0], row[1]) if row else None
 
     async def list_for_project(self, project_id: uuid.UUID) -> list[tuple]:
         """(letter, recipient, notification); the recipient and notification are None once the
@@ -833,6 +946,8 @@ class UserDeletionRepository:
                 ).rowcount,
                 "documents": len(files),
             }
+            # DSS documents addressed to the user keep the username (like their letters).
+            await session.execute(update(DssDocument).where(DssDocument.recipient_id == user.id).values(recipient_id=None))
             if files:
                 await session.execute(delete(DocumentMetadata).where(DocumentMetadata.file_id.in_([f.file_id for f in files])))
             await session.execute(delete(User).where(User.id == user.id))
@@ -879,6 +994,7 @@ class ProjectDeletionRepository:
             ("logbook links", LogbookLineLink, LogbookLineLink.project_id == project_id),
             ("logbook line matches", LogbookLineMatch, LogbookLineMatch.project_id == project_id),
             ("daily logbooks", DailyLogbook, DailyLogbook.project_id == project_id),
+            ("memoranda", DssDocument, DssDocument.project_id == project_id),
             (
                 "notifications", ContractorNotification,
                 or_(ContractorNotification.project_id == project_id, ContractorNotification.letter_id.in_(self._letters(project_id))),

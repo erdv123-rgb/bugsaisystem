@@ -50,6 +50,7 @@ const COUNT_LABELS: [string, string, string][] = [
   ["alerts", "manager alert", "manager alerts"],
   ["letters", "letter", "letters"],
   ["notifications", "contractor notification", "contractor notifications"],
+  ["memoranda", "memorandum (draft or sent)", "memoranda (drafts and sent)"],
 ];
 
 /** "2 members", "3 PERT-CPM and logbook files", ... (every kind, also those with 0). */

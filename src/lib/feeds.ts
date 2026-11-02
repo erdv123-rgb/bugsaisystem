@@ -1,9 +1,11 @@
-// Server-side only: loads the main dashboard feeds and the project page's revisions, letters
-// and members. Import this only from server components. The backend enforces every rule.
+// Server-side only: loads the main dashboard feeds and the project page's revisions, members
+// and memoranda. Import this only from server components. The backend enforces every rule.
 import { redirect } from "next/navigation";
 import { proxyToBackend } from "./backend";
 import { parseAlerts, parseNotifications } from "./dashboard-feeds";
-import type { ContractorNotifications, ManagerAlert, PertCpmRevision, ProjectLetter } from "./dashboard-feeds";
+import type { ContractorNotifications, ManagerAlert, PertCpmRevision } from "./dashboard-feeds";
+import { parseMemoranda } from "./memoranda";
+import type { Memorandum } from "./memoranda";
 import type { ProjectMember } from "./project-assignment";
 
 type Loaded<T> = { ok: true; data: T } | { ok: false; message: string };
@@ -36,11 +38,11 @@ export function loadProjectRevisions(projectId: string): Promise<Loaded<PertCpmR
   return load(`/api/v1/projects/${projectId}/pert-cpm/revisions`, list<PertCpmRevision>, "PERT-CPM revisions could not be loaded.");
 }
 
-/** Managers only (GET /api/v1/projects/{id}/letters). */
-export function loadProjectLetters(projectId: string): Promise<Loaded<ProjectLetter[]>> {
-  return load(`/api/v1/projects/${projectId}/letters`, list<ProjectLetter>, "Letters could not be loaded.");
-}
-
 export function loadProjectMembers(projectId: string): Promise<Loaded<ProjectMember[]>> {
   return load(`/api/v1/projects/${projectId}/members`, list<ProjectMember>, "Project members could not be loaded.");
+}
+
+/** Managers and member site engineers (GET /api/v1/projects/{id}/memoranda). */
+export function loadProjectMemoranda(projectId: string): Promise<Loaded<Memorandum[]>> {
+  return load(`/api/v1/projects/${projectId}/memoranda`, parseMemoranda, "The memoranda could not be loaded.");
 }

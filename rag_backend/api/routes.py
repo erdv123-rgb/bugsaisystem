@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 import hashlib
 import logging
 from functools import lru_cache
-from typing import cast
+from typing import Any, cast
 
 import uuid
 
@@ -28,8 +28,10 @@ from rag_backend.api.schemas import (
     AuthProvidersResponse,
     ContractorNotificationResponse,
     ContractorNotificationsResponse,
+    CreateDssDocumentRequest,
     CreateProjectRequest,
     CurrentUserResponse,
+    DssDocumentResponse,
     ActivityProgressResponse,
     CurvePointResponse,
     DailyLogbookResponse,
@@ -69,7 +71,6 @@ from rag_backend.api.schemas import (
     NotificationLetterResponse,
     NotificationPlanChangeResponse,
     NotificationProgressResponse,
-    MissingDataResponse,
     PertCpmBaseline,
     PertCpmRevisionResponse,
     ProjectActivitiesResponse,
@@ -78,20 +79,18 @@ from rag_backend.api.schemas import (
     ProjectDocumentResponse,
     ProjectLetterResponse,
     ProjectMemberResponse,
-    ProjectRecommendationsResponse,
     ProjectResponse,
     ProjectWeatherResponse,
     QueryRequest,
     QueryResponseModel,
-    RecommendationFactResponse,
-    RecommendationItemResponse,
     RemovedProjectMemberResponse,
     ImportedActivityResponse,
     ReviewRevisionRequest,
     ScheduleAutoImportResponse,
     ScheduleImportResponse,
     UnmatchedLogbookResponse,
-    SendLetterRequest,
+    SendDssDocumentRequest,
+    UpdateDssDocumentRequest,
     UpdateProjectLocationRequest,
 )
 from rag_backend.config.settings import get_settings
@@ -100,6 +99,7 @@ from rag_backend.database.postgres import get_db_session, get_session_factory
 from rag_backend.database.repositories import (
     DailyLogbookRepository,
     DocumentMetadataRepository,
+    DssDocumentRepository,
     LetterRepository,
     LogbookLineLinkRepository,
     LogbookLineMatchRepository,
@@ -118,6 +118,7 @@ from rag_backend.middleware import verify_api_key
 from rag_backend.database.models import (
     DailyLogbook,
     DocumentMetadata,
+    DssDocument,
     LogbookLineLink,
     LogbookLineMatch,
     ManagerAlert,
@@ -193,9 +194,38 @@ from rag_backend.services.roles import (
     PROJECT_DELETER_ROLES,
     PROJECT_MEMBER_MANAGER_ROLES,
     PROGRESS_EDITOR_ROLES,
-    RECOMMENDATION_ROLES,
+    DAILY_MEMORANDUM,
+    DSS_EDITOR_ROLES,
+    DSS_LETTER_CATEGORIES,
+    DSS_VIEWER_ROLES,
+    LETTER_BODY_MAX,
+    SITE_REPORT,
     WEATHER_ADVISORY_ROLES,
+    WEATHER_REPORT,
 )
+from rag_backend.services.daily_memos import NO_LOGBOOK, PROGRESS_TYPES, MemoInput, clean_notes, generate_memo, memo_problem
+from rag_backend.services.dss_documents import (
+    GENERATION_STALE_AFTER,
+    GENERATION_STOPPED,
+    MEMO_TITLES,
+    REQUEST_DEADLINE_SECONDS as DSS_REQUEST_DEADLINE_SECONDS,
+    TITLES as DSS_TITLES,
+    CatchUpInput,
+    DailyInput,
+    DssGenerationError,
+    DssWriter,
+    NothingToGenerateError,
+    behind_rows,
+    fact_json,
+    generate_catch_up,
+    generate_daily,
+    letter_closing,
+    letter_header,
+    letter_text,
+    subject_for,
+    without_citations,
+)
+from rag_backend.services.project_retriever import ProjectRecordRetriever, RecordScope, scope_for_account
 from rag_backend.services.document_storage import INLINE_MEDIA_TYPES, DocumentStorage, media_type_for
 from rag_backend.services.vector_store_service import QdrantVectorStoreService
 from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient
@@ -245,8 +275,6 @@ from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, blan
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
-from rag_backend.services.project_context import build_project_context
-from rag_backend.services.recommendation_service import RecommendationEngine, RecommendationUnavailableError
 from rag_backend.services.weather_advisory import MISSING_PROJECT_DATA, weather_advisories
 from rag_backend.services.weather_service import OpenMeteoClient, WeatherUnavailableError
 
@@ -297,12 +325,6 @@ def get_weather_client() -> OpenMeteoClient:
 @lru_cache(maxsize=1)
 def get_geocoding_client() -> NominatimClient:
     return NominatimClient(user_agent=get_settings().geocoding_user_agent)
-
-
-# Construction recommendations reuse the existing Gemini chat model (LangChain).
-@lru_cache(maxsize=1)
-def get_recommendation_engine() -> RecommendationEngine:
-    return RecommendationEngine(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
 
 
 # The Daily Logbook scan is read by the same Gemini chat model (vision, LangChain structured output).
@@ -1618,7 +1640,9 @@ def _notification_response(row: tuple) -> ContractorNotificationResponse:
     if letter is not None:
         letter_response = NotificationLetterResponse(
             id=str(letter.id), project_id=str(project.id), project_name=project.name, project_code=project.project_code,
-            sender=letter.sender_username, category=letter.category, subject=letter.subject, body=letter.body,
+            # A memorandum is sent by the office; the manager's username stays in the database only.
+            sender=get_settings().eco_office_name if letter.category in DSS_LETTER_CATEGORIES else letter.sender_username,
+            category=letter.category, subject=letter.subject, body=letter.body,
             revision_number=revision.revision_number if revision else None, sent_at=letter.sent_at,
         )
     elif notification.kind == "plan_change" and revision is not None:
@@ -1692,6 +1716,8 @@ async def list_project_letters(
     current_user: CurrentUser = Depends(require_letter_sender),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> list[ProjectLetterResponse]:
+    """The project's letters: the memoranda sent (Stage 4) and the manual letters sent before
+    them. New letters are sent only from the Memoranda (POST .../memoranda/{id}/send)."""
     project = await _accessible_project(project_id, current_user, db_session)
     numbers = await _revision_numbers(db_session, project.id)
     rows = await LetterRepository(db_session).list_for_project(project.id)
@@ -1701,16 +1727,120 @@ async def list_project_letters(
     ]
 
 
-@router.post("/projects/{project_id}/letters", response_model=ProjectLetterResponse, status_code=201)
-async def send_project_letter(
-    project_id: uuid.UUID,
-    payload: SendLetterRequest,
-    current_user: CurrentUser = Depends(require_letter_sender),
-    db_session: AsyncSession = Depends(get_db_session),
-) -> ProjectLetterResponse:
-    """A manager's letter to a contractor of the project; it notifies only that contractor."""
-    project = await _accessible_project(project_id, current_user, db_session)
-    recipient = await UserRepository(db_session).get_by_id(payload.recipient_id)
+# --- DSS documents: the Daily Memo (nine types) and the Catch-up Plan Memorandum (Stage 4) --
+# Generated only when a manager asks (services/dss_documents.py, services/daily_memos.py), in the
+# background like the logbook matching: the request answers at once with status "generating"
+# and the page follows the document until it is a "draft" (or "failed", with a plain-language
+# reason). The draft is the letter itself: the manager previews and edits it, then sends it to a
+# contractor member as a project letter (category daily_memorandum or catch_up_plan), which
+# notifies only that contractor, or discards it. No fact ID, fact or check result is ever shown
+# (they are kept for audit). ONLY the manager sees the memoranda; site engineers and admins are
+# refused; contractors read the letters sent to them in their notifications.
+
+require_dss_viewer = require_roles(*DSS_VIEWER_ROLES)
+require_dss_editor = require_roles(*DSS_EDITOR_ROLES)
+DOCUMENT_NOT_FOUND = "Document not found."
+DOCUMENT_NOT_GENERATED = "The document could not be generated. Try again."
+
+
+# One structured-output call per document through its own client: one attempt per call (no
+# hidden retries), like the logbook matching. The model is GEMINI_DSS_MODEL (else the chat model)
+# with GEMINI_DSS_THINKING_BUDGET (else the model's default thinking).
+@lru_cache(maxsize=1)
+def get_dss_writer() -> DssWriter:
+    settings = get_settings()
+    llm = single_attempt_chat_model(model=settings.dss_model, api_key=settings.google_api_key, timeout_seconds=DSS_REQUEST_DEADLINE_SECONDS)
+    return DssWriter(llm, model_name=settings.dss_model, thinking_budget=settings.gemini_dss_thinking_budget)
+
+
+@dataclass(frozen=True)
+class DssGeneration:
+    """What a background generation needs (it runs after the response, with its own session)."""
+
+    writer: DssWriter
+    store: ProjectRecordStore
+    embedding_service: ChunkEmbeddingService
+    rerank_service: CohereRerankService
+    indexer: ProjectIndexer
+    session_factory: async_sessionmaker[AsyncSession]
+    weather_client: OpenMeteoClient  # the Daily Weather Report's forecast, when its date is today
+
+
+def get_dss_generation(
+    writer: DssWriter = Depends(get_dss_writer),
+    store: ProjectRecordStore = Depends(get_project_record_store),
+    embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
+    rerank_service: CohereRerankService = Depends(get_rerank_service),
+    indexer: ProjectIndexer = Depends(get_project_indexer),
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+    weather_client: OpenMeteoClient = Depends(get_weather_client),
+) -> DssGeneration:
+    return DssGeneration(writer, store, embedding_service, rerank_service, indexer, session_factory, weather_client)
+
+
+async def _memorandum_header(document: DssDocument, project: Project, db_session: AsyncSession) -> str | None:
+    """The letter's head: the contractor's full name only (no username or e-mail); no sender,
+    since the letter is signed by the office (_memorandum_closing)."""
+    if document.subject is None:
+        return None
+    recipient = await UserRepository(db_session).get_by_id(document.recipient_id) if document.recipient_id else None
+    issued = _aware(document.sent_at or document.generated_at or document.created_at).astimezone(local_time.MANILA).date()
+    return letter_header(
+        project_name=project.name, project_code=project.project_code,
+        recipient_name=recipient.name if recipient is not None else None, has_recipient=document.recipient_username is not None,
+        issued=issued, subject=document.subject,
+    )
+
+
+def _memorandum_closing() -> str:
+    settings = get_settings()
+    return letter_closing(office_name=settings.eco_office_name, official_email=settings.eco_official_email)
+
+
+def _dss_state(document: DssDocument) -> tuple[str, str | None]:
+    """The status shown to the page: a generation with no result for too long is "failed"."""
+    if document.status == "generating" and (
+        document.started_at is None or datetime.now(timezone.utc) - _aware(document.started_at) > GENERATION_STALE_AFTER
+    ):
+        return "failed", GENERATION_STOPPED
+    return document.status, document.error
+
+
+def _aware(moment: datetime) -> datetime:
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+async def _dss_response(document: DssDocument, project: Project, current_user: CurrentUser, db_session: AsyncSession) -> DssDocumentResponse:
+    """The letter only: body is the clean text the manager edits; letter is header and text as
+    the contractor receives it (the letter as sent, or a draft's preview). The facts, the cited
+    text and the check are never returned (they stay in dss_documents for audit)."""
+    status, error = _dss_state(document)
+    recipient = await UserRepository(db_session).get_by_id(document.recipient_id) if document.recipient_id else None
+    header_text = await _memorandum_header(document, project, db_session) if status in ("draft", "sent") else None
+    body = without_citations(document.body) if document.body and status in ("draft", "sent") else None
+    sent = await LetterRepository(db_session).get_with_notification(document.letter_id) if document.letter_id else None
+    if sent is not None:
+        letter, read_at = sent[0].body, sent[1].read_at if sent[1] else None
+    else:
+        letter = letter_text(header_text, body, _memorandum_closing()) if header_text and body else None
+        read_at = None
+    title = MEMO_TITLES.get(document.memo_type or "", DSS_TITLES[document.kind]) if document.kind == DAILY_MEMORANDUM else DSS_TITLES[document.kind]
+    return DssDocumentResponse(
+        id=str(document.id), project_id=str(document.project_id), kind=cast(Any, document.kind), title=title,
+        memo_type=cast(Any, document.memo_type), notes=document.notes,
+        status=cast(Any, status), error=error, memo_date=document.memo_date, as_of=document.as_of,
+        recipient_id=str(document.recipient_id) if document.recipient_id else None, recipient_username=document.recipient_username,
+        recipient_name=recipient.name if recipient else None, subject=document.subject, header=header_text,
+        body=body, letter=letter, read_at=read_at, model=document.model,
+        created_by=document.created_by, created_at=document.created_at, updated_by=document.updated_by, updated_at=document.updated_at,
+        generated_at=document.generated_at, sent_by=document.sent_by, sent_at=document.sent_at,
+        letter_id=str(document.letter_id) if document.letter_id else None,
+        can_edit=current_user.role in DSS_EDITOR_ROLES and status in ("draft", "failed"),
+    )
+
+
+async def _contractor_member(project: Project, recipient_id: uuid.UUID, db_session: AsyncSession) -> User:
+    recipient = await UserRepository(db_session).get_by_id(recipient_id)
     if (
         recipient is None
         or recipient.role != CONTRACTOR
@@ -1718,16 +1848,289 @@ async def send_project_letter(
         or await ProjectRepository(db_session).get_member(project.id, recipient.id) is None
     ):
         raise HTTPException(status_code=422, detail="The recipient must be an active contractor who is a member of this project.")
-    numbers = await _revision_numbers(db_session, project.id)
-    if payload.revision_id is not None and payload.revision_id not in numbers:
-        raise HTTPException(status_code=422, detail="The PERT-CPM revision does not belong to this project.")
-    letter, notification = await LetterRepository(db_session).send(
-        ProjectLetter(
-            id=uuid.uuid4(), project_id=project.id, sender_username=current_user.username, recipient_id=recipient.id,
-            recipient_username=recipient.username, category=payload.category, subject=payload.subject, body=payload.body, revision_id=payload.revision_id,
+    return recipient
+
+
+async def _default_recipient(project: Project, db_session: AsyncSession) -> User | None:
+    """The project's contractor when it has exactly one active contractor member."""
+    members = [user for _, user in await ProjectRepository(db_session).list_members(project.id) if user.role == CONTRACTOR and user.is_active]
+    return members[0] if len(members) == 1 else None
+
+
+async def _dss_document(project: Project, document_id: uuid.UUID, db_session: AsyncSession) -> DssDocument:
+    document = await DssDocumentRepository(db_session).get(project.id, document_id)
+    if document is None:
+        raise HTTPException(status_code=404, detail=DOCUMENT_NOT_FOUND)
+    return document
+
+
+async def run_dss_generation(document_id: uuid.UUID, started_at: datetime, username: str, generation: DssGeneration) -> None:
+    """The background run: the facts (the verified logbook of the date, or the records from the
+    retriever with the progress computed as of the document's date), the one AI call and the
+    silent check; the letter is stored only if it passes. A failure is stored as "failed" with a
+    plain-language reason (the technical one is logged)."""
+    async with generation.session_factory() as db_session:
+        repository = DssDocumentRepository(db_session)
+        document = await db_session.get(DssDocument, document_id)
+        if document is None:
+            return
+        project = await db_session.get(Project, document.project_id)
+        user = await UserRepository(db_session).get_by_username(username)
+        if project is None:
+            return
+        memo_type = document.memo_type or SITE_REPORT
+        label = f"{document.kind}{'/' + memo_type if document.kind == DAILY_MEMORANDUM else ''} {document.id} of project {project.project_code}"
+        try:
+            scope = await scope_for_account(user, db_session) if user is not None else RecordScope.nothing()
+            retriever = ProjectRecordRetriever(
+                store=generation.store, embedding_service=generation.embedding_service, rerank_service=generation.rerank_service,
+                scope=scope, indexer=generation.indexer,
+            )
+            if document.kind == DAILY_MEMORANDUM and document.memo_date is not None and memo_type in PROGRESS_TYPES:
+                as_of = document.memo_date
+                records = await retriever.for_daily_memorandum(project.id, as_of)
+                progress, _, _ = await load_project_progress(project, db_session, as_of)
+                result = await generate_daily(
+                    generation.writer, DailyInput(project.project_code, as_of, records, progress), label=label, memo_type=memo_type
+                )
+            elif document.kind == DAILY_MEMORANDUM and document.memo_date is not None:
+                as_of = document.memo_date
+                records = await retriever.for_memo(memo_type, project.id, as_of)
+                forecast = await _memo_forecast(project, as_of, generation.weather_client) if memo_type == WEATHER_REPORT else []
+                data = MemoInput(project.project_code, memo_type, as_of, records, notes=document.notes, forecast=forecast)
+                result = await generate_memo(generation.writer, data, label=label)
+            else:
+                as_of = local_time.today()
+                records = await retriever.for_catch_up_plan(project.id, with_similar=False)  # no search delay before the AI call
+                progress, _, _ = await load_project_progress(project, db_session, as_of)
+                activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
+                data = CatchUpInput(
+                    project.project_code, as_of, records, progress,
+                    durations={a.code: a.duration_days for a in activities}, amounts={a.code: a.amount for a in activities},
+                )
+                result = await generate_catch_up(generation.writer, data, label=label)
+            if len(result.body) > LETTER_BODY_MAX - 2000:
+                raise NothingToGenerateError("The memorandum is too long to send as a letter.")
+        except DssGenerationError as error:
+            logger.warning("Generating %s failed: %s", label, error)
+            await repository.finish_generation(document_id, started_at=started_at, status="failed", error=error.message)
+            return
+        except NothingToGenerateError as error:
+            logger.info("Generating %s: %s", label, error)
+            await repository.finish_generation(document_id, started_at=started_at, status="failed", error=str(error))
+            return
+        except Exception:
+            logger.exception("Generating %s failed", label)
+            await db_session.rollback()
+            await repository.finish_generation(document_id, started_at=started_at, status="failed", error=DOCUMENT_NOT_GENERATED)
+            return
+        stored = await repository.finish_generation(
+            document_id, started_at=started_at, status="draft", error=None, as_of=as_of,
+            subject=subject_for(document.kind, memo_date=document.memo_date, as_of=as_of, memo_type=document.memo_type),
+            # The letter is the clean text; the cited text, the facts and the content are kept for audit.
+            body=without_citations(result.body), cited_body=result.body,
+            facts=[fact_json(fact) for fact in result.facts], content=result.content,
+            model=generation.writer.model_name, generated_at=datetime.now(timezone.utc),
+        )
+        if stored:
+            logger.info("Generated %s: %d facts", label, len(result.facts))
+
+
+async def _memo_forecast(project: Project, memo_date: date, weather_client: OpenMeteoClient) -> list:
+    """The project's forecast for the Daily Weather Report, only when its date is today (the
+    forecast covers today and the next days, never a past date); [] when it is not available."""
+    if memo_date != local_time.today() or project.latitude is None or project.longitude is None:
+        return []
+    try:
+        forecast = await weather_client.forecast(project.latitude, project.longitude)
+    except WeatherUnavailableError as error:
+        logger.warning("Forecast for the weather report of %s unavailable: %s", project.project_code, error)
+        return []
+    return [day for day in forecast.daily if day.date >= memo_date.isoformat()]
+
+
+@router.get("/projects/{project_id}/memoranda", response_model=list[DssDocumentResponse])
+async def list_dss_documents(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_dss_viewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[DssDocumentResponse]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    documents = await DssDocumentRepository(db_session).list_for_project(project.id)
+    return [await _dss_response(document, project, current_user, db_session) for document in documents]
+
+
+@router.get("/projects/{project_id}/memoranda/{document_id}", response_model=DssDocumentResponse)
+async def get_dss_document(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_dss_viewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DssDocumentResponse:
+    """One document (the page polls this while it is generating)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    return await _dss_response(await _dss_document(project, document_id, db_session), project, current_user, db_session)
+
+
+@router.post("/projects/{project_id}/memoranda", response_model=DssDocumentResponse, status_code=202)
+async def create_dss_document(
+    project_id: uuid.UUID,
+    payload: CreateDssDocumentRequest,
+    background_tasks: BackgroundTasks,
+    current_user: CurrentUser = Depends(require_dss_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    generation: DssGeneration = Depends(get_dss_generation),
+) -> DssDocumentResponse:
+    """Start generating a document in the background and answer at once ("generating"). A Daily
+    Memo needs its type and a verified logbook's date; the type's data (or the manager's notes)
+    is checked here, before any AI call."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    notes = None
+    if payload.kind == DAILY_MEMORANDUM:
+        if payload.memo_type is None:
+            raise HTTPException(status_code=422, detail="Choose the type of the Daily Memo.")
+        if payload.memo_date is None:
+            raise HTTPException(status_code=422, detail="Choose the date of a verified Daily Logbook.")
+        notes = clean_notes(payload.memo_type, payload.notes)
+        if payload.memo_type in PROGRESS_TYPES:
+            found = await DailyLogbookRepository(db_session).get_by_date(project.id, payload.memo_date)
+            if found is None or found[0].status != "verified":
+                raise HTTPException(status_code=422, detail=NO_LOGBOOK)
+        else:
+            # The facts of the other types come from the project records (the retriever), checked here too.
+            user = await UserRepository(db_session).get_by_username(current_user.username)
+            retriever = ProjectRecordRetriever(
+                store=generation.store, embedding_service=generation.embedding_service, rerank_service=generation.rerank_service,
+                scope=await scope_for_account(user, db_session) if user is not None else RecordScope.nothing(),
+            )
+            problem = memo_problem(payload.memo_type, await retriever.for_memo(payload.memo_type, project.id, payload.memo_date), notes)
+            if problem:
+                raise HTTPException(status_code=422, detail=problem)
+    else:
+        progress, _, _ = await load_project_progress(project, db_session, local_time.today())
+        if progress is None:
+            raise HTTPException(status_code=422, detail="The PERT-CPM schedule has not been imported, so there is no progress to catch up on.")
+        if not behind_rows(progress):
+            raise HTTPException(status_code=422, detail="No activity is behind schedule, so no Catch-up Plan is needed.")
+    recipient = await _contractor_member(project, payload.recipient_id, db_session) if payload.recipient_id else await _default_recipient(project, db_session)
+    now = datetime.now(timezone.utc)
+    document = await DssDocumentRepository(db_session).add(
+        DssDocument(
+            id=uuid.uuid4(), project_id=project.id, kind=payload.kind, status="generating",
+            memo_type=payload.memo_type if payload.kind == DAILY_MEMORANDUM else None, notes=notes,
+            memo_date=payload.memo_date if payload.kind == DAILY_MEMORANDUM else None,
+            recipient_id=recipient.id if recipient else None, recipient_username=recipient.username if recipient else None,
+            started_at=now, created_by=current_user.username, created_at=now, updated_by=current_user.username, updated_at=now,
         )
     )
-    return _letter_response(letter, recipient, notification.read_at, numbers.get(letter.revision_id))
+    background_tasks.add_task(run_dss_generation, document.id, now, current_user.username, generation)
+    return await _dss_response(document, project, current_user, db_session)
+
+
+@router.post("/projects/{project_id}/memoranda/{document_id}/regenerate", response_model=DssDocumentResponse, status_code=202)
+async def regenerate_dss_document(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    current_user: CurrentUser = Depends(require_dss_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    generation: DssGeneration = Depends(get_dss_generation),
+) -> DssDocumentResponse:
+    """"Try again" for a letter that could not be created: the same type, date, notes and
+    recipient. A draft is edited or discarded instead; a sent letter is history."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    document = await _dss_document(project, document_id, db_session)
+    if document.status == "sent":
+        raise HTTPException(status_code=409, detail="A sent document cannot be generated again.")
+    if _dss_state(document)[0] == "draft":
+        raise HTTPException(status_code=409, detail="A draft is edited or discarded, not generated again.")
+    now = datetime.now(timezone.utc)
+    started_at = await DssDocumentRepository(db_session).claim_generation(
+        document, username=current_user.username, now=now, stale_before=now - GENERATION_STALE_AFTER
+    )
+    if started_at is None:
+        raise HTTPException(status_code=409, detail="The document is being generated. Wait for it to finish.")
+    background_tasks.add_task(run_dss_generation, document.id, started_at, current_user.username, generation)
+    return await _dss_response(document, project, current_user, db_session)
+
+
+@router.patch("/projects/{project_id}/memoranda/{document_id}", response_model=DssDocumentResponse)
+async def update_dss_document(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    payload: UpdateDssDocumentRequest,
+    current_user: CurrentUser = Depends(require_dss_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DssDocumentResponse:
+    """The manager's edits of a draft: subject, text and recipient (a sent document is read-only)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    document = await _dss_document(project, document_id, db_session)
+    if _dss_state(document)[0] != "draft":
+        raise HTTPException(status_code=409, detail="Only a draft can be edited.")
+    if "recipient_id" in payload.model_fields_set:
+        recipient = await _contractor_member(project, payload.recipient_id, db_session) if payload.recipient_id else None
+        document.recipient_id = recipient.id if recipient else None
+        document.recipient_username = recipient.username if recipient else None
+    if payload.subject is not None:
+        document.subject = payload.subject
+    if payload.body is not None:
+        document.body = payload.body
+    document.updated_by = current_user.username
+    await DssDocumentRepository(db_session).save(document)
+    return await _dss_response(document, project, current_user, db_session)
+
+
+@router.delete("/projects/{project_id}/memoranda/{document_id}")
+async def discard_dss_document(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_dss_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, str]:
+    """Discard a draft or failed document (a sent one stays as project history)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    document = await _dss_document(project, document_id, db_session)
+    status, _ = _dss_state(document)
+    if status == "sent":
+        raise HTTPException(status_code=409, detail="A sent document cannot be discarded.")
+    if status == "generating":
+        raise HTTPException(status_code=409, detail="The document is being generated. Wait for it to finish.")
+    await DssDocumentRepository(db_session).delete(document)
+    return {"deleted": str(document_id)}
+
+
+@router.post("/projects/{project_id}/memoranda/{document_id}/send", response_model=DssDocumentResponse)
+async def send_dss_document(
+    project_id: uuid.UUID,
+    document_id: uuid.UUID,
+    payload: SendDssDocumentRequest,
+    current_user: CurrentUser = Depends(require_dss_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> DssDocumentResponse:
+    """Send the draft to a contractor member as a project letter (it notifies only them)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    document = await _dss_document(project, document_id, db_session)
+    if _dss_state(document)[0] != "draft" or not document.body or not document.subject:
+        raise HTTPException(status_code=409, detail="Only a draft can be sent.")
+    recipient_id = payload.recipient_id or document.recipient_id
+    if recipient_id is None:
+        raise HTTPException(status_code=422, detail="Choose the contractor to send it to.")
+    recipient = await _contractor_member(project, recipient_id, db_session)
+    document.recipient_id, document.recipient_username = recipient.id, recipient.username
+    document.sent_by, document.sent_at = current_user.username, datetime.now(timezone.utc)  # the header's date: the sending date
+    header_text = await _memorandum_header(document, project, db_session)
+    letter_body = letter_text(header_text, without_citations(document.body), _memorandum_closing())  # never a fact ID, also after edits
+    if len(letter_body) > LETTER_BODY_MAX:
+        raise HTTPException(status_code=422, detail=f"The memorandum is longer than {LETTER_BODY_MAX:,} characters. Shorten it before sending.")
+    await DssDocumentRepository(db_session).send(
+        document,
+        ProjectLetter(
+            id=uuid.uuid4(), project_id=project.id, sender_username=current_user.username, recipient_id=recipient.id,
+            recipient_username=recipient.username, category=document.kind, subject=document.subject, body=letter_body,
+        ),
+        username=current_user.username,
+    )
+    return await _dss_response(document, project, current_user, db_session)
 
 
 # --- General weather and location (main dashboard) ---------------------------------------
@@ -1958,79 +2361,6 @@ async def _read_schedule(project: Project, filename: str, content: bytes) -> tup
         raise HTTPException(status_code=422, detail=str(error)) from None
 
 
-# --- Construction recommendations --------------------------------------------------------
-# Gemini recommends from the project's own data only: the project record and dates, the
-# PERT-CPM baseline record and the forecast at the project's coordinates. Each answer must
-# cite that data and is checked before it is shown. The contractor's PERT-CPM activities and
-# the progress from verified Daily Log Books are added once they exist; data the system does
-# not store yet is reported as missing. Nothing is saved or changed: the recommendations are
-# decision support for the Site Engineer and Manager.
-
-require_recommendation_user = require_roles(*RECOMMENDATION_ROLES)
-
-
-@router.post("/projects/{project_id}/recommendations", response_model=ProjectRecommendationsResponse)
-async def generate_project_recommendations(
-    project_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_recommendation_user),
-    db_session: AsyncSession = Depends(get_db_session),
-    weather_client: OpenMeteoClient = Depends(get_weather_client),
-    engine: RecommendationEngine = Depends(get_recommendation_engine),
-) -> ProjectRecommendationsResponse:
-    project = await _accessible_project(project_id, current_user, db_session)
-    baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
-
-    forecast = None
-    if project.latitude is None or project.longitude is None:
-        weather_status = "no-coordinates"
-    else:
-        try:
-            forecast = await weather_client.forecast(project.latitude, project.longitude)
-            weather_status = "ok"
-        except WeatherUnavailableError as error:
-            logger.warning("Weather unavailable for recommendations on project %s: %s", project.id, error)
-            weather_status = "unavailable"
-    # The project's local date: the forecast's first day (Open-Meteo uses the site's time zone),
-    # otherwise today in Manila.
-    today = date.fromisoformat(forecast.daily[0].date) if forecast else local_time.today()
-
-    activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
-    progress, verified_logbooks, last_verified = await load_project_progress(project, db_session, today)
-    context = build_project_context(
-        project, baseline, forecast, weather_status=weather_status, today=today, activities=activities,
-        progress=progress, verified_logbooks=verified_logbooks, last_verified=last_verified,
-    )
-    response = {
-        "project_id": str(project.id),
-        "facts": [RecommendationFactResponse(**asdict(fact)) for fact in context.facts],
-        "missing_data": [MissingDataResponse(**asdict(item)) for item in context.missing],
-        "weather_status": weather_status,
-    }
-    if not context.has_actionable_data():
-        # Only the project record and its dates: too little to ground any recommendation.
-        return ProjectRecommendationsResponse(status="insufficient-data", **response)
-
-    try:
-        result = await engine.recommend(context)
-    except RecommendationUnavailableError as error:
-        logger.warning("Recommendations unavailable for project %s: %s", project.id, error)
-        raise HTTPException(
-            status_code=503, detail="AI recommendations could not be generated right now. Please try again later."
-        ) from None
-    if result.issues:
-        logger.info("Withheld %d ungrounded recommendation(s) for project %s: %s", result.withheld, project.id, result.issues)
-    return ProjectRecommendationsResponse(
-        status="ok",
-        generated_at=datetime.fromtimestamp(result.generated_at, tz=timezone.utc),
-        model=result.model,
-        reused=result.reused,
-        recommendations=[RecommendationItemResponse(**asdict(item)) for item in result.recommendations],
-        withheld=result.withheld,
-        limitations=result.limitations,
-        **response,
-    )
-
-
 # --- Project with its PERT-CPM ----------------------------------------------------------
 # A manager creates a project together with its PERT-CPM: the basic project details are
 # typed in the form (never read from the file) and the original file becomes the baseline,
@@ -2131,8 +2461,8 @@ async def create_project_from_pert_cpm(
 # the review threshold must be corrected or confirmed by the site engineer before the logbook
 # can be verified; a verified logbook is never replaced or edited. Admins, managers and site
 # engineers who can open the project may view its logbooks (LOGBOOK_VIEWER_ROLES); contractors
-# see only the progress computed from them. Logbooks are stored as monitoring data only: they are not
-# used by the recommendations yet.
+# see only the progress computed from them. Verified logbooks feed the progress, the project
+# records (Stage 3) and, through them, the Daily Memorandum and Catch-up Plan (Stage 4).
 
 require_logbook_viewer = require_roles(*LOGBOOK_VIEWER_ROLES)
 require_logbook_uploader = require_roles(*LOGBOOK_UPLOADER_ROLES)

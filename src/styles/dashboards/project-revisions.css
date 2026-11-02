@@ -1,10 +1,8 @@
-/* Project page: PERT-CPM revisions (upload and review) and the manager's letters. */
+/* Project page: PERT-CPM revisions (upload and review). */
 
-.pr-upload, .pr-letter { border-top: 1px solid var(--line); display: grid; gap: 10px 16px; margin-top: 14px; padding-top: 14px; }
-.pr-letter { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
-.pr-wide { grid-column: 1 / -1; }
-.pr-upload label, .pr-letter label, .pr-review label { display: grid; font-size: .82rem; gap: 4px; }
-.pr-upload textarea, .pr-letter textarea, .pr-review textarea { min-height: 64px; }
+.pr-upload { border-top: 1px solid var(--line); display: grid; gap: 10px 16px; margin-top: 14px; padding-top: 14px; }
+.pr-upload label, .pr-review label { display: grid; font-size: .82rem; gap: 4px; }
+.pr-upload textarea, .pr-review textarea { min-height: 64px; }
 .pr-list { display: grid; gap: 10px; list-style: none; margin: 14px 0 0; padding: 0; }
 .pr-item { border: 1px solid var(--line); border-left: 4px solid #6b8f7b; border-radius: 8px; padding: 10px 12px; }
 .pr-item p { font-size: .86rem; line-height: 1.45; margin: 0; overflow-wrap: anywhere; }

@@ -1,6 +1,6 @@
 """PERT-CPM activities, saved only from an imported PERT-CPM file: the saved schedule, typed
 activities refused, the previewed file required, permissions, atomic saves, the untouched
-original file, progress on imported dates, and use in the AI recommendation context.
+original file, and progress on imported dates.
 
 maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 """
@@ -19,12 +19,10 @@ from rag_backend.database.repositories import ProjectActivityRepository, UserRep
 from rag_backend.services.auth_service import hash_password
 from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_cpm, critical_path, planned_dates
 from rag_backend.services.progress import PlannedActivity, planned_percent
-from rag_backend.services.recommendation_service import LlmRecommendation, check_recommendation
 
 from schedule_files import activities_url, import_url, save_schedule, schedule_csv
 from test_pert_cpm_submission import DETAILS, PDF, storage, submit  # noqa: F401
 from test_project_members import create_project, people  # noqa: F401
-from test_project_recommendations import answer, model, url as recommendations_url, weather  # noqa: F401
 from test_schedule_build import bar_chart_workbook
 
 ACTIVITIES = [
@@ -358,71 +356,6 @@ async def test_only_managers_edit_and_project_users_view(client, people, storage
     assert [code for code, _ in await saved_rows(session_factory, project)] == ["A", "B", "C", "D"]
 
 
-# --- Use in the AI recommendations ------------------------------------------------------------------------
-
-AUTUMN = [  # project start 2026-01-05; "today" in the mocked forecast is 2026-10-10
-    {"code": "A", "description": "Structural frame", "duration_days": 270, "work_setting": "outdoor", "amount": 1250000},
-    {"code": "B", "description": "Roof sheeting", "duration_days": 30, "predecessors": ["A"], "work_setting": "outdoor"},
-    {"code": "C", "description": "Interior plastering", "duration_days": 20, "predecessors": ["A"]},
-]
-
-
-async def test_saved_activities_enter_the_recommendation_context(client, people, storage, weather, model) -> None:  # noqa: F811
-    project = await manager_project(client, people, latitude="17.6132", longitude="121.7270")
-    await assign(client, people, project, "juan")
-    before = (await client.post(recommendations_url(project), headers=people["headers"]["juan"])).json()
-    assert "pert_cpm_activities" in [item["key"] for item in before["missing_data"]]
-
-    assert (await save(client, people["headers"]["ana"], project, AUTUMN)).status_code == 200
-    body = (await client.post(recommendations_url(project), headers=people["headers"]["juan"])).json()
-    facts = {fact["id"]: fact for fact in body["facts"]}
-    assert ["A0", "A1", "A2"] == [fact_id for fact_id in facts if fact_id.startswith("A")]
-    summary = facts["A0"]["text"]
-    assert "3 PERT-CPM activities were imported from the item table of the contractor's PERT-CPM file (by ana" in summary
-    assert "with planned dates computed with CPM from its predecessors and durations" in summary
-    assert "critical path: A → B." in summary
-    assert "2 activities are planned within the 14 days from 2026-10-10 (2 listed as separate facts)" in summary
-    assert "1 activities were planned to finish before 2026-10-10 (A); their actual status is unknown because no progress records exist" in summary
-    assert "Planned cost entered for 1 of 3 activities, total 1,250,000.00." in summary
-    assert facts["A1"]["text"] == (
-        "Activity B (item B): Roof sheeting; duration 30 days; planned 2026-10-02 to 2026-10-31; predecessors: A; "
-        "on the critical path (no float); work setting: outdoor. Planned schedule imported from the PERT-CPM, not a record of actual progress."
-    )
-    assert facts["A1"]["label"] == "Activity B (imported)"
-    assert "work setting: not specified" in facts["A2"]["text"]
-    assert "The activity data was imported from the item table of the PERT-CPM Excel/CSV file; the stored file is unchanged." in facts["B1"]["text"]
-    missing = [item["key"] for item in body["missing_data"]]
-    assert missing == ["daily_logbook", "accomplishment", "actual_costs"]  # progress and the logbook stay missing
-    system = model.calls[-1][0].content
-    assert "never say that an activity is delayed, late, behind, on track or completed unless a fact states it" in system
-
-
-async def test_schedule_overrun_is_a_fact_for_the_ai(client, people, storage, weather, model) -> None:  # noqa: F811
-    project = await manager_project(client, people, latitude="17.6132", longitude="121.7270")
-    assert (await save(client, people["headers"]["ana"], project, [{"code": "A", "description": "Whole building", "duration_days": 400}])).status_code == 200
-    body = (await client.post(recommendations_url(project), headers=people["headers"]["ana"])).json()
-    summary = next(fact["text"] for fact in body["facts"] if fact["id"] == "A0")
-    # One activity with Start/Finish dates: no dependencies, so no CPM and no critical path.
-    assert "with planned dates from its Start and Finish columns" in summary
-    assert "critical path: not available (the schedule has no dependencies)" in summary
-    assert "The schedule finishes 50 days after the project end date 2026-12-20." in summary
-    activity = next(fact["text"] for fact in body["facts"] if fact["id"] == "A1")
-    assert "float not available (the schedule has no dependencies)" in activity
-    assert [item["key"] for item in body["missing_data"]] == ["daily_logbook", "accomplishment", "costs"]
-
-
-async def test_ai_cannot_invent_progress_for_an_activity(client, people, storage, weather, model) -> None:  # noqa: F811
-    model.answer = answer(
-        dict(title="Cover roof work before the 2026-10-10 rain", recommendation="Activity B (Roof sheeting, planned 2026-10-02 to 2026-10-31) is outdoor work; rain of 25.4 mm is forecast for 2026-10-10, so consider covers.", category="weather", priority="high", basis=["A1", "W1"]),
-        dict(title="Roof sheeting is behind", recommendation="Activity B is only 35% complete; review the crew.", category="schedule", priority="high", basis=["A1"]),
-    )
-    project = await manager_project(client, people, latitude="17.6132", longitude="121.7270")
-    assert (await save(client, people["headers"]["ana"], project, AUTUMN)).status_code == 200
-    body = (await client.post(recommendations_url(project), headers=people["headers"]["ana"])).json()
-    assert [item["title"] for item in body["recommendations"]] == ["Cover roof work before the 2026-10-10 rain"]
-    assert body["withheld"] == 1  # "35% complete" is not in any fact
-
-
 # --- CPM ------------------------------------------------------------------------------------------------------
 
 
@@ -468,16 +401,3 @@ def test_milestone_dates() -> None:
 def test_cpm_rejects_unschedulable_networks(activities) -> None:
     with pytest.raises(ScheduleError):
         compute_cpm(activities)
-
-
-def test_grounding_check_accepts_activity_values() -> None:
-    from test_project_recommendations import grounded_context
-
-    context = grounded_context()
-    from rag_backend.services.project_context import Fact
-
-    context.facts.append(Fact("A1", "activities", "Activity B (typed in)", "Activity B: Roof sheeting; duration 30 days; planned 2026-10-02 to 2026-10-31."))
-    ok = LlmRecommendation(title="Roof sheeting runs to 2026-10-31", recommendation="Activity B lasts 30 days.", category="schedule", priority="low", basis=["A1"])
-    assert check_recommendation(ok, context) is None
-    invented = LlmRecommendation(title="Roof sheeting is 60% done", recommendation="Review it.", category="schedule", priority="low", basis=["A1"])
-    assert "uses the value 60" in check_recommendation(invented, context)

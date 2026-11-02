@@ -6,9 +6,8 @@ import PertCpmBaselineUpload from "@/components/PertCpmBaselineUpload";
 import PertCpmProgress from "@/components/PertCpmProgress";
 import PertCpmRevisions from "@/components/PertCpmRevisions";
 import PertCpmViewer from "@/components/PertCpmViewer";
-import ProjectLetters from "@/components/ProjectLetters";
 import ProjectLocation from "@/components/ProjectLocation";
-import ProjectRecommendations from "@/components/ProjectRecommendations";
+import ProjectMemoranda from "@/components/ProjectMemoranda";
 import DeleteProjectButton from "@/components/DeleteProjectButton";
 import ProjectProgress from "@/components/ProjectProgress";
 import ProjectWeather from "@/components/ProjectWeather";
@@ -16,8 +15,8 @@ import WeatherNotes from "@/components/WeatherNotes";
 import { getSignedInUser } from "@/lib/dashboard";
 import { canOpenProjects } from "@/lib/roles";
 import { canEditLogbooks, canViewLogbooks, logbooksPagePath } from "@/lib/daily-logbooks";
-import { canReviewRevision, canSendLetters, canUploadRevision } from "@/lib/dashboard-feeds";
-import { loadProjectLetters, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
+import { canReviewRevision, canUploadRevision } from "@/lib/dashboard-feeds";
+import { loadProjectMemoranda, loadProjectMembers, loadProjectRevisions } from "@/lib/feeds";
 import { isUuid } from "@/lib/ids";
 import { manilaToday } from "@/lib/local-date";
 import { canUploadPertCpm } from "@/lib/pert-cpm-upload";
@@ -27,7 +26,7 @@ import { projectCoordinates } from "@/lib/project-detail";
 import { canEditProjectLocation } from "@/lib/project-location";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
 import { loadProgressSheet, loadProjectDetail, loadProjectLogbooks, loadProjectProgress, loadProjectWeather } from "@/lib/projects";
-import { canRequestRecommendations } from "@/lib/recommendations";
+import { canEditMemoranda, canViewMemoranda, catchUpNeeded, memorandumDates } from "@/lib/memoranda";
 import "@/styles/dashboards/project-detail.css";
 
 export const dynamic = "force-dynamic";
@@ -54,15 +53,16 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
 
   const coordinates = projectCoordinates(project);
   const [weather, sheet] = await Promise.all([loadProjectWeather(project.id, coordinates !== null), loadProgressSheet(project.id)]);
-  const managing = canSendLetters(user.role);
   const showLogbooks = canViewLogbooks(user.role);
   const today = manilaToday(); // the projects' local date, as the backend uses
-  const [revisions, letters, members, logbooks, progress] = await Promise.all([
+  const showMemoranda = canViewMemoranda(user.role);
+  const editMemoranda = canEditMemoranda(user.role); // the manager: needs the contractor members to send to
+  const [revisions, members, logbooks, progress, memoranda] = await Promise.all([
     loadProjectRevisions(project.id),
-    managing ? loadProjectLetters(project.id) : null,
-    managing ? loadProjectMembers(project.id) : null,
+    editMemoranda ? loadProjectMembers(project.id) : null,
     showLogbooks ? loadProjectLogbooks(project.id) : null,
     loadProjectProgress(project.id, today),
+    showMemoranda ? loadProjectMemoranda(project.id) : null,
   ]);
   const revisionList = revisions.ok ? revisions.data : [];
   const verifiedLogbooks = logbooks?.ok ? logbooks.logbooks.filter((logbook) => logbook.status === "verified").length : 0;
@@ -108,21 +108,21 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
           error={revisions.ok ? undefined : revisions.message}
         />
 
-        {managing && letters && members && (
-          <ProjectLetters
-            projectId={project.id}
-            letters={letters.ok ? letters.data : []}
-            contractors={members.ok ? members.data.filter((member) => member.role === "contractor") : []}
-            revisions={revisionList}
-            error={letters.ok ? undefined : letters.message}
-          />
-        )}
-
         {weather.status === "ok" && weather.advisories !== null && (
           <WeatherNotes advisories={weather.advisories} missing={weather.missing_project_data} />
         )}
 
-        {canRequestRecommendations(user.role) && <ProjectRecommendations projectId={project.id} />}
+        {showMemoranda && memoranda && (
+          <ProjectMemoranda
+            projectId={project.id}
+            initial={memoranda.ok ? memoranda.data : null}
+            initialError={memoranda.ok ? undefined : memoranda.message}
+            canEdit={editMemoranda}
+            contractors={members?.ok ? members.data.filter((member) => member.role === "contractor") : []}
+            dates={logbooks?.ok ? memorandumDates(logbooks.logbooks) : []}
+            catchUpPossible={catchUpNeeded(progress)}
+          />
+        )}
 
         {/* One Progress section (figures, the activities in the PERT-CPM layout, the curve). Planned vs. actual from the
             backend (verified logbooks vs. the PERT-CPM); nothing is computed here. */}

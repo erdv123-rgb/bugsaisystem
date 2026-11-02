@@ -4,13 +4,13 @@ An internal web system for monitoring construction projects in the Philippines. 
 has its PERT-CPM schedule (the contractor's file, verified by the manager), Daily Construction
 Logbooks read from scanned sheets, actual progress against the plan (planned vs. actual %,
 slippage, S-curve, status), weather at the site, letters and notifications, and AI
-recommendations grounded only in the project's own data. Every rule is enforced by the backend.
+memoranda (the Daily Memo of nine types, the Catch-up Plan) grounded only in the project's own data. Every rule is enforced by the backend.
 
 ## Roles
 
 | Role | What they do |
 |------|--------------|
-| **Manager** | Opens every project. Creates projects with the PERT-CPM file (its schedule is read from an Excel/CSV file at upload, otherwise imported on Schedule setup), uploads and reviews PERT-CPM revisions, sets the site location, is the **only role that manages project members**, deletes projects, sends letters to contractors, gets the Alerts. |
+| **Manager** | Opens every project. Creates projects with the PERT-CPM file (its schedule is read from an Excel/CSV file at upload, otherwise imported on Schedule setup), uploads and reviews PERT-CPM revisions, sets the site location, is the **only role that manages project members**, deletes projects, sends the memoranda to contractors (the only letters), gets the Alerts. |
 | **Site engineer** | Works on the projects they are a member of: uploads, reviews and verifies Daily Logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members. |
 | **Contractor** | **View only**, on the projects they are a member of: project information, PERT-CPM baseline and revisions, schedule, progress, weather and map, members; receives Notifications (letters, progress status changes, confirmed plan changes). No logbooks. |
 | **Admin** | **Accounts and security only**: approves accounts, assigns roles, activates, deactivates and deletes accounts, manages the users' personal documents, sees the system overview. Sees **no project data** and has no project pages. |
@@ -25,7 +25,7 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
                                                               ├── PostgreSQL  (users, projects, schedules, logbooks, progress, letters, ...)
                                                               ├── Files       (original PERT-CPM files, logbook scans; DOCUMENT_STORAGE_DIR)
                                                               ├── Qdrant      (vectors of the personal workspace documents)
-                                                              └── External APIs: Gemini (logbook reading, recommendations, Q&A),
+                                                              └── External APIs: Gemini (logbook reading, line matching, memoranda, Q&A),
                                                                   LlamaParse + Cohere (personal documents), Open-Meteo, Nominatim
 ```
 
@@ -57,7 +57,7 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 | `/dashboard/admin` | admin | System overview, user and role management (incl. deleting accounts), personal documents, own workspace |
 | `/dashboard/pending` | pending | "Account pending approval" |
 | `/dashboard/projects/assign` | manager, site engineer | Projects and their members (managers create projects and manage members; site engineers view) |
-| `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, the Progress section (figures, activities planned vs. actual in the PERT-CPM layout, S-curve), weather and map, letters, AI recommendations |
+| `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, the Progress section (figures, activities planned vs. actual in the PERT-CPM layout, S-curve), weather and map, memoranda (manager only: Daily Memo, Catch-up Plan, the sent letters) |
 | `/dashboard/projects/[id]/schedule` | manager | Schedule setup: import the schedule from a PERT-CPM Excel/CSV file, offered while none could be read from the baseline |
 | `/dashboard/projects/[id]/logbooks[/id]` | manager, member site engineers | Daily Logbooks: upload, review, verify, approve the AI's matches to the PERT-CPM |
 | `/dashboard/forms[/…]` | signed in | The official forms (PERT-CPM, SWA, weekly and monthly reports, Daily Logbook) |
@@ -87,7 +87,7 @@ FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 │   ├── main.py               App setup, startup security checks, error handlers, /health
 │   ├── manage_users.py       Command-line tool to manage accounts and roles
 │   ├── reindex_projects.py   Rebuilds the project knowledge index from the database
-│   ├── retrieval_report.py   Prints what the project retriever returns for the recommendations
+│   ├── retrieval_report.py   Prints what the project retriever returns for the memoranda
 │   ├── api/
 │   │   ├── routes.py         /api/v1 endpoints
 │   │   └── schemas.py        Request and response models
@@ -109,7 +109,9 @@ FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 │       ├── progress.py, local_time.py               Planned vs. actual progress (work days), Manila dates
 │       ├── progress_sheet.py         The progress in the official PERT-CPM layout
 │       ├── weather_service.py, weather_advisory.py, geocoding_service.py
-│       ├── project_context.py, recommendation_service.py   Grounded AI recommendations
+│       ├── dss_documents.py      Daily Memo and Catch-up Plan: facts, the AI call, the silent check, the letter
+│       ├── daily_memos.py        The Daily Memo types read from the verified logbook (and notes)
+│       ├── project_context.py    Missing project data listed by the weather notes
 │       ├── project_records.py, project_index.py, project_retriever.py   Project knowledge index
 │       │                             and its LangChain retriever (Stage 3)
 │       └── parser_service.py, embedding_service.py, ingestion_service.py, vector_store_service.py,
@@ -156,8 +158,8 @@ backend **refuses to start** unless both are real secrets of at least 16 charact
 
 | Role | Dashboard | Projects | Document workspace |
 |------|-----------|----------|--------------------|
-| `admin` | `/dashboard/admin` | **None: accounts and security only.** No project is created, opened or listed, no project data (files, schedules, logbooks, progress, weather, recommendations), no member management, and an admin cannot be a project member. Admin API: users, roles, activate/deactivate, the users' personal documents (metadata, delete), system overview. The Projects navigation is hidden. | Own: upload, list, delete, query |
-| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), gets the schedule (PERT-CPM activities) read from the baseline's Excel/CSV item table at upload (or imports it on Schedule setup when it could not be read), is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends letters to contractors, gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
+| `admin` | `/dashboard/admin` | **None: accounts and security only.** No project is created, opened or listed, no project data (files, schedules, logbooks, progress, weather, memoranda), no member management, and an admin cannot be a project member. Admin API: users, roles, activate/deactivate, the users' personal documents (metadata, delete), system overview. The Projects navigation is hidden. | Own: upload, list, delete, query |
+| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), gets the schedule (PERT-CPM activities) read from the baseline's Excel/CSV item table at upload (or imports it on Schedule setup when it could not be read), is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends the memoranda to contractors (the only letters), gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
 | `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members (never changes them). | Own: upload, list, delete, query |
 | `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline and revisions, progress (planned/actual %, slippage, S-curve, the PERT-CPM progress sheet without the logbook lines), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
 | `pending` | `/dashboard/pending` | None | None |
@@ -170,9 +172,9 @@ Every rule is enforced on the backend with the constants in `rag_backend/service
 (hiding a button is never relied on): `WORKSPACE_ROLES = (SITE_ENGINEER, CONTRACTOR, MANAGER)`
 (every project, schedule, progress and weather endpoint); `PROJECT_ADMIN_ROLES`,
 `PROJECT_MEMBER_MANAGER_ROLES`, `PROJECT_DOCUMENT_UPLOADERS[PERT_CPM]`, `REVISION_UPLOADER_ROLES`,
-`PROJECT_ACTIVITY_EDITOR_ROLES`, `PROJECT_LOCATION_EDITOR_ROLES` and `PROJECT_DELETER_ROLES` are
-`(MANAGER,)`; `PLAN_REVIEWER_ROLES`, `LOGBOOK_VIEWER_ROLES` and `RECOMMENDATION_ROLES` are
-`(MANAGER, SITE_ENGINEER)`; `DOCUMENT_WORKSPACE_ROLES = (ADMIN, SITE_ENGINEER, MANAGER)`.
+`PROJECT_ACTIVITY_EDITOR_ROLES`, `PROJECT_LOCATION_EDITOR_ROLES`, `PROJECT_DELETER_ROLES` and
+`DSS_EDITOR_ROLES` are `(MANAGER,)`; `PLAN_REVIEWER_ROLES`, `LOGBOOK_VIEWER_ROLES`,
+`WEATHER_ADVISORY_ROLES` and `DSS_VIEWER_ROLES` are `(MANAGER, SITE_ENGINEER)`; `DOCUMENT_WORKSPACE_ROLES = (ADMIN, SITE_ENGINEER, MANAGER)`.
 A role that is not allowed gets **403** (the admin on every project endpoint, contractors on
 every write endpoint, site engineers on adding or removing members); a project the user may not
 open gets **404**, the same answer as a project that does not exist. Managers open every
@@ -369,6 +371,8 @@ See `.env.example` for every setting with a description. The main ones are liste
 | `QDRANT_PROJECT_COLLECTION` | The project knowledge index (default `project_records`; never mixed with personal documents) |
 | `PROJECT_INDEX_BATCH_PAUSE_SECONDS` | Pause between batches of 100 embedded project records (default 60, for the Gemini free tier's 100 per minute; 0 without such a limit) |
 | `GEMINI_MATCHING_THINKING_BUDGET` | Thinking tokens for the logbook line matching only (default 0) |
+| `GEMINI_DSS_MODEL` | The model writing the memoranda (Daily Memorandum, Catch-up Plan); empty: `GEMINI_CHAT_MODEL`. The free tier's daily limit counts per model, so another model has its own requests |
+| `GEMINI_DSS_THINKING_BUDGET` | Thinking tokens for the memoranda call only; empty: the model's default (0: no thinking, faster; -1: the model decides) |
 | `GEMINI_EMBEDDING_MODEL`, `GEMINI_CHAT_MODEL` | Gemini models |
 | `CHUNK_SIZE`, `CHUNK_OVERLAP`, `TOP_K_RETRIEVAL`, `TOP_K_RERANK` | Retrieval tuning |
 | `APP_ENV` | `development`, or anything else to enforce secrets |
@@ -422,6 +426,12 @@ deleted immediately afterwards.
 | `POST /projects/{id}/activities/import` | manager | Preview of the schedule read from the baseline (or an optional multipart `file`), .xlsx or .csv only, exactly as Save would store it: codes (repeats get `-1`, `-2`…), predecessors, planned dates (CPM from a Predecessor column, else Start/Finish columns, else the Excel bar chart), how they were found (`basis`), renamed codes, ambiguous predecessors, skipped rows, warnings and the `import_hash` (SHA-256 of the file). Refused with what to fix (missing or partial No. of Days, unknown predecessors, no dates). Saves nothing; the stored file is not changed |
 | `PUT /projects/{id}/activities` | manager | Multipart `import_hash` (+ the chosen `file` again, or nothing for the baseline): reads the same file again and replaces the whole activity list with its schedule (409 when the file is not the previewed one). Typed activity lists are refused (422): activities come only from an imported file |
 | `PATCH /projects/{id}/location`, `GET /projects/{id}/geocode` | manager | Set the map location / search an address for it |
+| `GET /projects/{id}/memoranda`, `GET /projects/{id}/memoranda/{document_id}` | manager | The project's Daily Memos and Catch-up Plans (drafts and sent) as letters only: `memo_type`, `notes`, the header, the clean text (`body`), header and text as sent or previewed (`letter`) and, once sent, `read_at` (no facts or fact IDs); polled while `status` is `generating` |
+| `POST /projects/{id}/memoranda` | manager | `{ "kind": "daily_memorandum" \| "catch_up_plan", "memo_type", "memo_date", "notes", "recipient_id" }`: 202 at once with `status` "generating"; generated in the background (one Gemini call), then `draft` or `failed` with a plain-language `error`. 422 for a missing type, a date without a verified logbook, missing notes (materials, quality), no concerns and no notes (safety, incident), an empty logbook section (manpower, equipment, weather), or a Catch-up Plan when nothing is behind |
+| `PATCH /projects/{id}/memoranda/{document_id}` | manager | Edit a draft's `subject`, `body` (the text without the header) or `recipient_id` |
+| `POST /projects/{id}/memoranda/{document_id}/regenerate` | manager | Try again for a letter that could not be created: the same type, date, notes and recipient (409 for a draft, while one is running, or once sent) |
+| `DELETE /projects/{id}/memoranda/{document_id}` | manager | Discard a draft or failed document (a sent one stays: 409) |
+| `POST /projects/{id}/memoranda/{document_id}/send` | manager | `{ "recipient_id" }` (optional when chosen before): sends header and text, **without the fact IDs**, to an active contractor member as a project letter (the only way letters are sent) (category `daily_memorandum` or `catch_up_plan`), which notifies only that contractor; the document becomes read-only (`sent`, `sent_by`, `sent_at`) |
 | `GET /admin/users` | admin | All accounts with role and status |
 | `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` (deactivating suspends an account without deleting it) |
 | `DELETE /admin/users/{username}` | admin | `{ "confirm_username": "<the username>" }`: deletes the account in one transaction with its project memberships, contractor notifications and personal workspace documents (their vectors and files after the commit); its sessions end at once. **All project history stays** (it records usernames; a letter keeps its recipient's username, `recipient_id` becomes NULL). 409 for one's own account or the last active administrator; the deletion is logged |
@@ -434,7 +444,7 @@ deleted immediately afterwards.
 The project's Site Engineer uploads a photo or scan of the handwritten Daily Construction
 Logbook Sheet (SD-ECO-ECO-008, Rev. 00) for one date. The system reads it into the form's
 fields, the Site Engineer reviews and corrects them, and the verified logbook becomes the
-project's monitoring data for that date. Logbooks are **not used by the recommendations yet**.
+project's monitoring data for that date. Verified logbooks feed the progress, the project records (Stage 3) and the memoranda (Stage 4).
 
 ### Flow
 
@@ -684,8 +694,8 @@ the same 404 as the other project routes. The editor role is `PROGRESS_EDITOR_RO
 "Today" for progress and the contractors' notices is the **Manila date** (Asia/Manila,
 UTC+8, no daylight saving time; `rag_backend/services/local_time.py` and
 `src/lib/local-date.ts`), never the UTC date or the server's own time zone. At 23:30 UTC it
-is already the next day in Manila. The recommendations use the forecast's first day (the
-site's local date) and fall back to the Manila date.
+is already the next day in Manila. A Daily Memorandum's progress is as of its date; a Catch-up
+Plan's is as of the Manila date it is generated.
 
 ### Contractor notifications on status changes
 
@@ -708,14 +718,6 @@ is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
   survives restarts. Notices are `contractor_notifications` rows of kind `progress_status`
   (letters are kind `letter`).
 
-### AI recommendations
-
-Once a work day has been approved, the recommendations receive progress facts: `G0` (planned
-%, actual %, slippage, status, weighting, work days, verified logbooks, late critical
-activities) and `G1…G20` (the activities behind schedule, late critical ones first). "Actual
-accomplishment" is then no longer listed as missing data. The citation check is unchanged:
-every number in a recommendation must appear in a cited fact.
-
 ### Testing progress
 
 - **Automated:** `python -m pytest tests/test_progress.py` (work days, same-day lines, the
@@ -724,7 +726,7 @@ every number in a recommendation must appear in a cited fact.
   confidence, no match, completion hint, invented codes and hints dropped),
   `tests/test_progress_api.py` (matching on verify and on demand, approve / change / reject /
   undo with history, no quantity accepted, old links still counted, logbooks never matched,
-  permissions, AI facts), `tests/test_logbook_links_batch.py` (Approve all: all or none, one
+  permissions), `tests/test_logbook_links_batch.py` (Approve all: all or none, one
   notice), `tests/test_progress_sheet.py` (planned and actual rows, blank future periods, the
   blank form, totals, manpower and equipment, the endpoint), `tests/test_project_activities.py`
   (the schedule read at upload, unreadable files still uploaded) and
@@ -749,11 +751,10 @@ alerts of earlier contractor uploads are still shown). Migration `0012` adds
 
 ## Project knowledge index and retriever (Stage 3)
 
-The Decision Support System generates two recommendations from project facts: the **Daily
-Memorandum** and the **Catch-up Plan** (generated in Stage 4). Stage 3 gives them a LangChain
-retriever over the project's own records, so every fact they use can be cited. There is no
-endpoint or page in Stage 3; the personal document Q&A (`/query`) and the current
-recommendations are unchanged.
+The Decision Support System generates two documents from project facts: the **Daily
+Memorandum** and the **Catch-up Plan Memorandum** (Stage 4, below). Stage 3 gives them a
+LangChain retriever over the project's own records, so every fact they use can be cited. The
+personal document Q&A (`/query`) is unchanged.
 
 **Records** (`services/project_records.py`), in their own Qdrant collection
 `QDRANT_PROJECT_COLLECTION` (default `project_records`), never mixed with personal documents.
@@ -765,6 +766,7 @@ Each record is a short text with metadata `project_id`, `project_code`, `record_
 | `project` | project | name, code, location and site coordinates, dates, status, number of activities and total planned cost (sum of the PERT-CPM amounts; no contract amount is stored) |
 | `activity` | PERT-CPM activity | code, work group, description, planned dates, No. of Days, amount, predecessors, critical path / float |
 | `logbook` | **verified** logbook | activity lines, weather per hour, manpower, equipment |
+| `logbook_manpower`, `logbook_equipment`, `logbook_weather`, `logbook_concerns` | **verified** logbook that has that section | the section's rows (the rows are also in the metadata, with `cl_no`, so a memo computes totals and rain hours from the retrieved record); same date metadata and sync triggers as `logbook` |
 | `line_match` | **approved or changed** link of a line to an activity | date, the line, the activity, completion when approved |
 | `project_progress` | project | as of a date: planned %, actual %, slippage, status, work days, late critical and behind activities |
 | `activity_progress` | activity | as of a date: planned %, actual %, slippage, status, work days, dates, days late; remaining work days `ceil(No. of Days × (100 − actual %) / 100)` and amount `amount × (100 − actual %) / 100` (estimates) |
@@ -805,7 +807,7 @@ made and is inside every Qdrant call (never applied afterwards):
 | Role | Records |
 |---|---|
 | Site engineer | projects they are a member of, all types |
-| Contractor | projects they are a member of, no `logbook` / `line_match` (they see no logbooks) |
+| Contractor | projects they are a member of, no `logbook*` / `line_match` (they see no logbooks) |
 | Manager | every project (as everywhere in the app), all types |
 | Admin, pending | nothing; an empty scope never searches |
 
@@ -825,7 +827,7 @@ fixed retrievals return LangChain Documents with `metadata["retrieval"]`:
   activities queried (for the memorandum: dated up to its date). Required records are never
   repeated. If Gemini or Cohere fails, the similar part stops; the required records are kept.
 
-"Behind" is the rule of the recommendation facts: late critical-path, days late, or slippage
+"Behind" is the memoranda's rule (the same in both stages): late critical-path, days late, or slippage
 at or below −5 percentage points.
 
 **Report:** `python -m rag_backend.retrieval_report --project CODE [--date YYYY-MM-DD] [--as USERNAME]`
@@ -870,6 +872,170 @@ Run from the project folder; `25PlU02` is stored with a lowercase L.
    synced: …, 1 embedded …` (plus the changed progress records), and
    `reindex_projects --project 25PlU02` shows `line_match` one higher (or lower) and
    `0 embedded, 0 removed`. Verifying a new logbook raises `logbook` by one the same way.
+
+## Daily Memo and Catch-up Plan Memorandum (Stage 4)
+
+The outputs of the DSS, generated only when a **manager** clicks **Generate** in the project
+page's **Memoranda** section (`services/dss_documents.py`, `services/daily_memos.py`, table
+`dss_documents`, migrations `0018` and `0019`). They replace the former AI recommendations; their
+safeguards are kept: numbered facts, the `basis` citations, the number check and decision-support
+wording ("consider", "review"). The flow (facts, one AI call, the silent check, the letter, draft,
+send) is the same for every kind, so Stage 5 adds its alerts as kinds.
+
+**Two choices for the manager.**
+
+- **Daily Memo:** one of nine types, for the date of a **verified** Daily Logbook.
+- **Catch-up Plan Memorandum:** offered when an activity is behind schedule.
+
+| # | Daily Memo type | Facts (verified data only) | Sections (code / AI) | Notes |
+|---|---|---|---|---|
+| 1 | Daily Site Report / Daily Accomplishment Report | the retriever's records of the date + progress as of the date | work accomplished, progress status, late or critical activities / instructions and recommendations | none |
+| 2 | Daily Manpower Report | the logbook's manpower (roles, numbers, Others); total computed | manpower table with total / remarks | none |
+| 3 | Daily Equipment Report | the logbook's equipment (units, status, Others) | equipment table and status count / remarks | none |
+| 4 | Daily Materials Report / Delivery Memo | the manager's notes only (no data in the system) | / details, only from the notes | **required** |
+| 5 | Daily Safety Report / Toolbox Meeting Memo | the logbook's Project Concerns + notes | concerns recorded / safety instructions | optional |
+| 6 | Daily Weather Report | the logbook's weather clock (hour ranges, rain hours computed); the project forecast only when the date is today | weather on site (and forecast) / remarks | none |
+| 7 | Site Instruction Memo | the retriever's records + progress as of the date | progress status, late or critical activities, activities planned for the next 7 days / site instructions | none |
+| 8 | Daily Quality / Inspection Memo | the manager's notes only | / details, only from the notes | **required** |
+| 9 | Incident / Non-Conformance Memo | the logbook's Project Concerns + notes | incident / non-conformance recorded / required actions | optional |
+
+Every type gets its facts through the Stage 3 retriever (`ProjectRecordRetriever`), never from
+the database. Types 1, 7 and the Catch-up Plan use `for_daily_memorandum` / `for_catch_up_plan`;
+types 2, 3, 5, 6 and 9 use `for_manpower_report`, `for_equipment_report`, `for_safety_memo`,
+`for_weather_report` and `for_incident_memo` (exact filters: the date's `logbook` header record and
+the type's section record; no embedding search, no rerank); types 4 and 8 use `for_materials_memo`
+and `for_quality_memo` (the header record only) plus the manager's notes. Totals and rain hours
+are computed in code from the records' rows. Before any AI call, a Daily Memo is refused (422)
+in these cases:
+- no type, or no verified logbook for the date (no `logbook` record in the index);
+- type 4 or 8 without notes ("Write the notes for this memo first.");
+- type 5 or 9 with no concerns and no notes;
+- type 2, 3 or 6 with an empty section ("This logbook has no manpower / equipment / weather recorded.").
+
+Notes are kept with the document (`notes`, up to 2,000 characters); the other types take none. For
+types 4 and 8, every AI item must cite the notes (`N1`), and every number must be in them.
+
+**Progress.** The retrieved progress records are left out (they are always as of today). The
+progress is computed with the Stage 2 progress code (`load_project_progress`) and given as `P`
+facts:
+- **Types 1 and 7:** as of the **memo date**.
+- **Catch-up Plan:** as of today, with `C1…` for each behind or late-critical activity. Every
+  value is computed in code:
+  - planned %, actual % and slippage;
+  - remaining work days and amount, from the unrounded actual %;
+  - calendar days to the planned finish;
+  - the required rate and the current rate;
+  - the forecast finish.
+
+**The AI** (one structured-output call, the single-attempt client: no hidden retries) writes only
+the one section of its type (at most 6 items) or the catch-up measures for the **10 most urgent**
+behind activities, plus limitations, citing fact IDs. The model is `GEMINI_DSS_MODEL` (empty:
+`GEMINI_CHAT_MODEL`) with `GEMINI_DSS_THINKING_BUDGET` (empty: the model's default thinking); each
+document stores the model that wrote it. The answer schema is bound as the one function the model
+**must** call (`tool_choice` = its name), because langchain-google-genai 2.1.2 forces it only for
+"gemini-1.5" and "gemini-2" names. After changing these settings in `.env`, apply them with
+`docker compose up -d` (a restart does not re-read `.env`).
+
+**The silent check.** The check runs on every answer; the reason for a refusal is logged:
+- what it refuses: an item that cites no fact or an unknown one, uses a number that is not in the
+  facts it cites (whole numbers 0–10 aside), is a notes-only item that does not cite the notes, or
+  is a catch-up measure off target; and a limitation that contains a value;
+- what the manager sees: only **"The letter could not be created. Try again."**; an answer that
+  is not in the schema shows the same;
+- what the log shows for an answer that is not in the schema: the finish reason, the tool calls,
+  and the reply's length and first 300 characters.
+
+Nothing of the check is ever shown: no fact IDs, no facts, no "Based on". The text with its fact IDs
+(`cited_body`), the facts and the structured result are kept in `dss_documents` **for audit only**.
+The API returns the letter only: `body` (the clean text) and `letter` (header and text). A fact ID
+typed into an edit is removed before sending.
+
+**The letter.** It starts with the standard memorandum header:
+- MEMORANDUM;
+- Project and code, and Location;
+- To: the contractor;
+- From: the manager;
+- Date: the issue date, or the sending date once sent;
+- Subject: the type and the date, for example "Daily Manpower Report for 31 March 2026".
+
+Then come the type's short sections, numbered, and a **Notes** section only when something could not
+be considered. The Catch-up Plan keeps its five sections: current status, the table of behind
+activities, proposed measures, target recovery, limitations.
+
+**Flow.**
+1. **Generate** answers at once ("Generating…"); the page asks again every 3 s.
+2. The letter itself appears as the **preview**, with **Edit** (subject, contractor, text),
+   **Send** and **Discard**.
+3. A letter that could not be created shows its reason, with **Try again** (the same type, date,
+   notes and recipient) and Discard. A draft is not regenerated: it is edited or discarded.
+4. **Send** delivers the letter to an active contractor **member** as a project letter (category
+   `daily_memorandum` or `catch_up_plan`, at most 20,000 characters).
+5. In their **Notifications**, the contractor clicks it and the full letter opens in a **reading
+   view**: the header fields, then the text with its tables aligned.
+6. Below the drafts, **Sent letters** keeps the history: date, type, recipient, read or unread.
+   A row opens the letter as sent.
+
+Error messages:
+- **504 or our 120 s timeout:** "The AI service was too slow. Try again."
+- **429:** "Gemini daily limit reached, try again tomorrow."
+- **503 and other errors:** "The AI service is unavailable right now. Try again later."
+- **No result for 5 minutes:** the run counts as stopped and can be tried again.
+
+**Roles.**
+- **Manager:** the only one who sees the memoranda; generates, edits, sends and sees the history.
+- **Contractor:** reads only the letters sent to them.
+- **Site engineer:** no Memoranda section; every memoranda endpoint answers 403 (members too).
+- **Admin:** no access.
+
+Deleting a project deletes its memoranda.
+
+**Letters are sent only as memoranda.** The manual "Letters to the contractor" form and
+`POST /projects/{id}/letters` were removed in Stage 4. The letters already sent (categories
+`plan_change`, `project_concern`, `other`) stay valid in the database and still appear in the
+contractor's Notifications; managers can list a project's letters with `GET /projects/{id}/letters`.
+The automatic notices (progress status changes, confirmed PERT-CPM plan changes) are unchanged.
+
+**Requests per generation** (Try again costs the same again):
+
+| | Gemini (`GEMINI_DSS_MODEL`) | Gemini embeddings | Cohere rerank |
+|---|---|---|---|
+| Site Report (1), Site Instruction (7), Catch-up Plan | 1 | up to 10 query embeddings, plus the daily progress refresh of the project records once a day (86 for 25PlU02) | up to 10 |
+| Types 2–6, 8, 9 | 1 | 0 | 0 |
+
+**Tests:**
+- `python -m pytest tests/test_dss_documents.py`:
+  - the facts and sections of each type, and the notes rules;
+  - the empty-section refusals, and the forecast only for today;
+  - progress as of the memo date, and the computed catch-up values;
+  - the silent check, and that nothing hidden is returned while the audit copy is kept;
+  - the errors;
+  - preview, edit, send, discard, and Try again;
+  - the roles (only the manager).
+- `tests/test_dashboard_feeds.py`: no manual letters; the old ones still load.
+- `npm test` (`tests/frontend/memoranda.test.mjs`): the nine types and notes, the manager's screen
+  without fact IDs, the sent history, and the contractor's reading view.
+
+**Real-data test plan (25PlU02, stored with a lowercase L).** The four verified logbooks (Mar 28,
+30, 31, Apr 1) have manpower and the weather clock; Mar 30 has no equipment; none has Project
+Concerns.
+
+1. Rebuild (`docker compose up --build -d`) and check that migration `0019` ran.
+2. As `erica.delcarmen` (manager), on **Memoranda**:
+   - **Daily Manpower Report**, 31 March 2026, to `olofernesdaniel`. The table matches the
+     logbook (Mason 7 and the others, with the total).
+   - **Daily Weather Report** for the same date. The hour ranges match the clock.
+3. Daily Equipment Report for 30 March 2026: refused, "This logbook has no equipment recorded."
+4. Safety memo without notes: refused (no concerns). With notes: the notes appear in section 1.
+5. Materials memo: Generate stays disabled until notes are typed; the letter uses only the notes.
+6. **Daily Site Report** for 31 March 2026: the progress is as of that date.
+7. **Edit** one sentence, **Send**. Then **Catch-up Plan**: spot-check 1046-B (31 of 32 work days)
+   in the table, then send it.
+8. As `olofernesdaniel`: click each letter in **Notifications**. The reading view shows the header
+   and the text, with no `[M1]`-style IDs. The manager's **Sent letters** then shows "Read".
+9. As `erdv123` (site engineer): no Memoranda section, and the endpoints answer 403. As `erica`
+   (admin): no project page.
+10. Watch the backend log. The Gemini requests are 1 per generation, on `GEMINI_DSS_MODEL`. Only
+    the Site Report, Site Instruction and Catch-up Plan use embeddings and Cohere.
 
 ## Deleting a project (managers only)
 

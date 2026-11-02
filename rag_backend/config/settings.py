@@ -43,6 +43,14 @@ class Settings(BaseSettings):
     # Thinking tokens for the logbook line matching only (0: no thinking, which keeps the call
     # fast; -1: the model decides). Raise it if the model refuses 0.
     gemini_matching_thinking_budget: int = Field(default=0, ge=-1, alias="GEMINI_MATCHING_THINKING_BUDGET")
+    # The model writing the memoranda (Daily Memorandum, Catch-up Plan); empty: GEMINI_CHAT_MODEL.
+    # Its thinking tokens; empty: the model's default (0: no thinking, faster; -1: the model decides).
+    gemini_dss_model: str | None = Field(default=None, alias="GEMINI_DSS_MODEL")
+    gemini_dss_thinking_budget: int | None = Field(default=None, ge=-1, alias="GEMINI_DSS_THINKING_BUDGET")
+    # The sender of every memorandum letter (its signature block): the office, not the manager
+    # who sent it (the manager's username is kept in the database only).
+    eco_office_name: str = Field(default="Engineering and Construction Office", alias="ECO_OFFICE_NAME")
+    eco_official_email: str = Field(default="", alias="ECO_OFFICIAL_EMAIL")
 
     chunk_size: int = Field(default=1200, alias="CHUNK_SIZE")
     chunk_overlap: int = Field(default=120, alias="CHUNK_OVERLAP")
@@ -84,6 +92,16 @@ class Settings(BaseSettings):
     @classmethod
     def _normalize_app_env(cls, value: str) -> str:
         return value.strip().lower()
+
+    @field_validator("gemini_dss_model", "gemini_dss_thinking_budget", mode="before")
+    @classmethod
+    def _empty_is_unset(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def dss_model(self) -> str:
+        """The model writing the memoranda: GEMINI_DSS_MODEL, else GEMINI_CHAT_MODEL."""
+        return (self.gemini_dss_model or "").strip() or self.gemini_chat_model
 
     @property
     def is_development(self) -> bool:

@@ -9,13 +9,26 @@ from rag_backend.database.models import (
     LINE_LINK_FIELDS_CHECK_SQL,
     NOTIFICATION_FIELDS_CHECK_SQL,
     DailyLogbook,
+    DssDocument,
     LogbookLineLink,
     LogbookLineMatch,
     ProjectActivity,
     ProjectLetter,
     ProjectSchedulePeriod,
 )
-from rag_backend.services.roles import LINE_MATCH_DECISIONS, LINE_MATCH_HINTS, LINE_MATCHING_STATUSES, NOTIFICATION_KINDS
+from rag_backend.services.roles import (
+    DSS_DOCUMENT_KINDS,
+    DSS_DOCUMENT_STATUSES,
+    LETTER_BODY_MAX,
+    LETTER_CATEGORIES,
+    LINE_MATCH_DECISIONS,
+    LINE_MATCH_HINTS,
+    LINE_MATCHING_STATUSES,
+    MANUAL_LETTER_CATEGORIES,
+    MEMO_NOTES_MAX,
+    MEMO_TYPES,
+    NOTIFICATION_KINDS,
+)
 
 VERSIONS = Path(__file__).resolve().parent.parent / "migrations" / "versions"
 
@@ -92,10 +105,39 @@ def test_0017_follows_0016_and_matches_the_logbook_model() -> None:
     assert columns.matching_failed_lines.nullable is True and columns.matching_heartbeat_at.nullable is True
 
 
-def test_0017_is_the_only_head() -> None:
+def test_0018_follows_0017_and_matches_the_dss_document_and_letter_models() -> None:
+    migration = load("0018_dss_documents.py")
+    assert migration.down_revision == load("0017_logbook_matching_batches.py").revision
+    assert len(migration.revision) <= 32
+    in_list = lambda column, values: f"{column} IN (" + ", ".join(f"'{value}'" for value in values) + ")"  # noqa: E731
+    assert migration.NEW_CATEGORIES == in_list("category", LETTER_CATEGORIES)
+    assert migration.OLD_CATEGORIES == in_list("category", MANUAL_LETTER_CATEGORIES)
+    assert migration.KIND_CHECK == in_list("kind", DSS_DOCUMENT_KINDS)
+    assert migration.STATUS_CHECK == in_list("status", DSS_DOCUMENT_STATUSES)
+    assert ProjectLetter.__table__.c.body.type.length == LETTER_BODY_MAX == 20000
+    assert {c.name for c in DssDocument.__table__.c} - {"memo_type", "notes", "cited_body"} == {  # those three: 0019
+        "id", "project_id", "kind", "status", "memo_date", "as_of", "recipient_id", "recipient_username", "subject", "body", "facts",
+        "content", "model", "error", "started_at", "generated_at", "created_by", "created_at", "updated_by", "updated_at", "sent_by",
+        "sent_at", "letter_id",
+    }
+    assert DssDocument.__table__.c.body.type.length == LETTER_BODY_MAX
+
+
+def test_0019_follows_0018_and_matches_the_dss_document_model() -> None:
+    migration = load("0019_daily_memo_types.py")
+    assert migration.down_revision == load("0018_dss_documents.py").revision
+    assert len(migration.revision) <= 32
+    assert migration.MEMO_TYPE_CHECK == "memo_type IN (" + ", ".join(f"'{memo_type}'" for memo_type in MEMO_TYPES) + ")"
+    columns = DssDocument.__table__.c
+    assert (columns.memo_type.type.length, columns.memo_type.nullable) == (32, True)
+    assert (columns.notes.type.length, columns.notes.nullable) == (MEMO_NOTES_MAX, True) and MEMO_NOTES_MAX == 2000
+    assert (columns.cited_body.type.length, columns.cited_body.nullable) == (LETTER_BODY_MAX, True)
+
+
+def test_0019_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0017_logbook_matching_batches"}
+    assert heads == {"0019_daily_memo_types"}

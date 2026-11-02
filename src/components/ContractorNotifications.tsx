@@ -1,11 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
-import { LETTER_CATEGORY_LABELS, notificationReadUrl, PROGRESS_NOTICE_TITLES } from "@/lib/dashboard-feeds";
-import type { ContractorNotification } from "@/lib/dashboard-feeds";
+import { isMemorandum, LETTER_CATEGORY_LABELS, letterParts, notificationReadUrl, PROGRESS_NOTICE_TITLES } from "@/lib/dashboard-feeds";
+import type { ContractorNotification, NotificationLetter } from "@/lib/dashboard-feeds";
 import { formatProjectDate } from "@/lib/project-home";
 import "@/styles/dashboards/project-detail.css";
 import "@/styles/dashboards/main-dashboard.css";
@@ -14,7 +14,8 @@ import { manilaDate } from "@/lib/local-date";
 // The contractor's Notifications (contractor dashboard only; the backend returns only the
 // signed-in contractor's own): letters a manager sent them, notices when one of their
 // projects' progress status changes (far ahead, ahead, behind, critical), and confirmed plan
-// changes (a PERT-CPM revision confirmed as significant). Opening one marks it as read.
+// changes (a PERT-CPM revision confirmed as significant). Opening one marks it as read. A
+// memorandum (Daily Memo, Catch-up Plan) opens in a reading view: the header, then the letter.
 export default function ContractorNotifications({ initial, error }: { initial: ContractorNotification[]; error?: string }) {
   const router = useRouter();
   const [items, setItems] = useState(initial);
@@ -45,7 +46,11 @@ export default function ContractorNotifications({ initial, error }: { initial: C
         <p className="pd-card-empty">No notifications yet.</p>
       ) : (
         <ul className="md-feed-list">
-          {items.map((item) => (
+          {items.map((item) => item.letter && isMemorandum(item.letter.category) ? (
+            <li key={item.id} className={`md-feed-item${item.read ? "" : " md-unread"}`}>
+              <MemorandumLetter item={item} letter={item.letter} onOpen={() => void markRead(item)} />
+            </li>
+          ) : (
             <li key={item.id} className={`md-feed-item${item.read ? "" : " md-unread"}`}>
               <details onToggle={(event) => (event.currentTarget.open ? void markRead(item) : undefined)}>
                 {item.letter ? (
@@ -101,5 +106,45 @@ export default function ContractorNotifications({ initial, error }: { initial: C
       )}
       {problem && <p className="pd-location-error" role="alert">{problem}</p>}
     </section>
+  );
+}
+
+// A memorandum in the list, and its reading view: a dialog with the header's fields, then the
+// letter's text (its tables keep their columns). Opening it marks it as read.
+function MemorandumLetter({ item, letter, onOpen }: { item: ContractorNotification; letter: NotificationLetter; onOpen: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const parts = letterParts(letter.body);
+  return (
+    <>
+      <button
+        type="button"
+        className="md-feed-open"
+        onClick={() => {
+          dialog.current?.showModal();
+          onOpen();
+        }}
+      >
+        <span className="md-feed-meta">
+          {item.read ? "Read" : "Unread"} · {LETTER_CATEGORY_LABELS[letter.category]} · {formatProjectDate(manilaDate(letter.sent_at))}
+        </span>
+        <span className="md-feed-title"><strong>{letter.subject}</strong></span>
+        <span className="md-feed-project">{letter.project_name} ({letter.project_code}) · from {letter.sender} · Read the letter</span>
+      </button>
+      <dialog ref={dialog} className="md-reader" aria-label={letter.subject}>
+        <div className="md-reader-head">
+          <p className="md-reader-title">{parts.title || LETTER_CATEGORY_LABELS[letter.category]}</p>
+          <button type="button" className="pd-small-button" onClick={() => dialog.current?.close()}>Close</button>
+        </div>
+        {parts.fields.length > 0 && (
+          <dl className="md-reader-fields">
+            {parts.fields.map((field) => (
+              <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>
+            ))}
+          </dl>
+        )}
+        <pre className="md-reader-text">{parts.text}</pre>
+        <p className="pd-card-note"><Link href={`/dashboard/projects/${letter.project_id}`}>Open the project</Link></p>
+      </dialog>
+    </>
   );
 }

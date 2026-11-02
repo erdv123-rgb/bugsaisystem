@@ -16,6 +16,7 @@ from rag_backend.database.repositories import ProgressStatusRepository
 from rag_backend.services import local_time
 
 from test_daily_logbooks import model, project_id, storage  # noqa: F401
+from test_dashboard_feeds import existing_letter
 from test_progress_api import ACTIVITIES, CIVIL, link, logbook_with_lines, save_activities
 from test_project_members import people  # noqa: F401
 
@@ -226,15 +227,11 @@ async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(cl
     assert len(await contractor_notices(client, people)) == 2
 
 
-async def test_letters_still_appear_beside_progress_notices(client, people, project_id, model) -> None:  # noqa: F811
+async def test_letters_still_appear_beside_progress_notices(client, people, project_id, model, session_factory) -> None:  # noqa: F811
     await save_activities(client, people, project_id)
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]
     await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")
-    sent = await client.post(
-        f"/api/v1/projects/{project_id}/letters", headers=people["headers"]["ana"],
-        json={"recipient_id": people["ids"]["pedro"], "category": "project_concern", "subject": "Slippage", "body": "Please submit a catch-up plan."},
-    )
-    assert sent.status_code == 201, sent.text
+    await existing_letter(session_factory, project_id, people["ids"]["pedro"], category="project_concern", subject="Slippage", body="Please submit a catch-up plan.")
     body = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()
     assert [item["kind"] for item in body["notifications"]] == ["letter", "progress_status"]  # newest first
     assert body["unread_count"] == 2

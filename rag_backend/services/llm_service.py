@@ -17,6 +17,33 @@ class GeminiCallError(RuntimeError):
         self.error = error
 
 
+def _error_detail(error: GoogleAPIError) -> str:
+    """What Google says beyond the generic message (field violations, the response body)."""
+    parts = []
+    for name in ("errors", "details"):
+        value = getattr(error, name, None)
+        if value:
+            parts.append(f"{name}={value!r}")
+    response = getattr(error, "response", None)
+    text = getattr(response, "text", None)
+    if text:
+        parts.append(f"response={text[:2000]}")
+    return "; ".join(parts) or "none"
+
+
+def _option_names(kwargs: dict) -> str:
+    """The request's settings (never its prompt): the model, the generation config (thinking), the
+    tool config and the names of the tools."""
+    request = kwargs.get("request")
+    if request is None:
+        return ", ".join(kwargs)
+    tools = [declaration.name for tool in getattr(request, "tools", []) for declaration in getattr(tool, "function_declarations", [])]
+    return (
+        f"model={getattr(request, 'model', None)!r}, generation_config={str(getattr(request, 'generation_config', '')).strip()!r}, "
+        f"tool_config={str(getattr(request, 'tool_config', '')).strip()!r}, tools={tools}"
+    )
+
+
 class _SingleAttemptClient:
     """Forwards to the Gemini client, but each call is made once: Google's own retry is off, the
     request's deadline is timeout_seconds (so the call really ends then), and a Google error leaves
@@ -33,6 +60,7 @@ class _SingleAttemptClient:
         try:
             return self._client.generate_content(*args, **kwargs)
         except GoogleAPIError as error:
+            logger.warning("Gemini call refused: %s; detail: %s; request options: %s", error, _error_detail(error), _option_names(kwargs))
             raise GeminiCallError(error) from error
 
     def __getattr__(self, name: str):

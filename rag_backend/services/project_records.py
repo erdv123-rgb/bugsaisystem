@@ -2,17 +2,20 @@
 their own Qdrant collection (services/project_index.py) and retrieved for the Daily Memorandum and
 the Catch-up Plan (services/project_retriever.py).
 
-Six record types:
+Ten record types:
 - project: name, code, location, dates, status, size and planned cost of the PERT-CPM
 - activity: one per PERT-CPM activity (code, description, work group, planned dates, No. of Days,
   amount, predecessors, critical path)
 - logbook: one per VERIFIED Daily Logbook (activity lines, weather, manpower, equipment)
+- logbook_manpower, logbook_equipment, logbook_weather, logbook_concerns: one per verified logbook
+  that has that section, with the section's rows in the metadata (the Daily Memo types read them
+  through the retriever and compute their totals in code)
 - line_match: one per approved (or changed) link of a verified logbook line to an activity
 - project_progress, activity_progress: planned %, actual %, slippage and status as of a date
 
 Unverified logbooks and unapproved matches (pending, rejected, "not a PERT-CPM activity") are
 never records. Every number in a record's text comes from the database or is computed by the
-backend (progress, remaining days and amounts), so a recommendation citing the record can be
+backend (progress, remaining days and amounts), so a memorandum citing the record can be
 checked against it.
 
 Each record has a fixed point ID (the same record keeps its ID, so re-indexing replaces it) and a
@@ -28,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from rag_backend.database.models import DailyLogbook, LogbookLineLink, Project, ProjectActivity
-from rag_backend.services.logbook_extraction import ACTIVITY_CATEGORIES, WEATHER_LEGENDS, WEATHER_SLOTS
+from rag_backend.services.logbook_extraction import ACTIVITY_CATEGORIES, CONCERN_LABELS, WEATHER_LEGENDS, WEATHER_SLOTS
 from rag_backend.services.progress import (
     SLIPPAGE_BEHIND,
     STATUS_PHRASES,
@@ -44,9 +47,16 @@ LOGBOOK = "logbook"
 LINE_MATCH = "line_match"
 PROJECT_PROGRESS = "project_progress"
 ACTIVITY_PROGRESS = "activity_progress"
-RECORD_TYPES: tuple[str, ...] = (PROJECT, ACTIVITY, LOGBOOK, LINE_MATCH, PROJECT_PROGRESS, ACTIVITY_PROGRESS)
+LOGBOOK_MANPOWER = "logbook_manpower"
+LOGBOOK_EQUIPMENT = "logbook_equipment"
+LOGBOOK_WEATHER = "logbook_weather"
+LOGBOOK_CONCERNS = "logbook_concerns"
+RECORD_TYPES: tuple[str, ...] = (
+    PROJECT, ACTIVITY, LOGBOOK, LOGBOOK_MANPOWER, LOGBOOK_EQUIPMENT, LOGBOOK_WEATHER, LOGBOOK_CONCERNS, LINE_MATCH, PROJECT_PROGRESS, ACTIVITY_PROGRESS,
+)
 # Records about the site's daily work, which contractors never see (they see no logbooks).
-LOGBOOK_RECORD_TYPES: tuple[str, ...] = (LOGBOOK, LINE_MATCH)
+LOGBOOK_RECORD_TYPES: tuple[str, ...] = (LOGBOOK, LOGBOOK_MANPOWER, LOGBOOK_EQUIPMENT, LOGBOOK_WEATHER, LOGBOOK_CONCERNS, LINE_MATCH)
+EQUIPMENT_STATUS_LABELS = {"operational": "Operational", "idle": "Idle", "breakdown": "Breakdown", "not_applicable": "N/A"}
 
 _NAMESPACE = uuid.UUID("6f1c2b6e-3d0a-4c51-9a63-0c7d6e0e5a10")
 
@@ -182,6 +192,94 @@ def logbook_record(project: Project, logbook: DailyLogbook) -> ProjectRecord | N
     return _record(project, LOGBOOK, str(logbook.id), " ".join(parts), source_id=str(logbook.id), day=logbook.log_date)
 
 
+# --- The verified logbook's sections (rows read from its values) ----------------------------------
+
+
+def _count(field_value) -> int | None:
+    text = _value(field_value)
+    return int(text) if text.isdigit() else None
+
+
+def manpower_rows(data: dict) -> list[tuple[str, int]]:
+    """(role, number) in the form's order, then the "Others (Specify)" rows."""
+    rows = [(role, number) for role, value in (data.get("manpower") or {}).items() if (number := _count(value)) is not None]
+    rows += [
+        (_value(row.get("name")) or "Others", number)
+        for row in data.get("manpowerOthers") or [] if (number := _count(row.get("count"))) is not None
+    ]
+    return rows
+
+
+def equipment_rows(data: dict) -> list[tuple[str, int | None, str]]:
+    """(equipment, units, status) in the form's order, then the "Others (Specify)" rows."""
+    rows = [(name, _count(row.get("units")), _value(row.get("status"))) for name, row in (data.get("equipment") or {}).items()]
+    rows += [
+        (_value(row.get("name")) or "Others", _count(row.get("units")), _value(row.get("status")))
+        for row in data.get("equipmentOthers") or []
+    ]
+    return [row for row in rows if row[1] is not None or row[2]]
+
+
+def _hour_of(slot: str) -> int:
+    period, hour = slot.split("-")
+    return int(hour) + (12 if period == "pm" else 0)
+
+
+def clock(hour: int) -> str:
+    """7 -> "7:00 A.M.", 12 -> "12:00 P.M.", 24 -> "12:00 A.M."."""
+    return f"{hour % 12 or 12}:00 {'A.M.' if hour % 24 < 12 else 'P.M.'}"
+
+
+def weather_ranges(data: dict) -> list[tuple[int, int, str]]:
+    """The clock's coloured hours merged into (start hour, end hour, condition) ranges."""
+    weather = data.get("weather") or {}
+    ranges: list[list] = []
+    for slot in sorted((slot for slot in WEATHER_SLOTS if slot in weather), key=_hour_of):
+        hour, condition = _hour_of(slot), weather[slot]
+        if ranges and ranges[-1][1] == hour and ranges[-1][2] == condition:
+            ranges[-1][1] = hour + 1
+        else:
+            ranges.append([hour, hour + 1, condition])
+    return [(start, end, condition) for start, end, condition in ranges]
+
+
+def concern_rows(data: dict) -> list[tuple[str, str]]:
+    """The Project Concerns (Issues/ Risk, Constraints, Mitigation, Comments) that are written."""
+    written = data.get("concerns") or {}
+    return [(label, text) for label in CONCERN_LABELS if (text := _value(written.get(label)))]
+
+
+def section_records(project: Project, logbook: DailyLogbook) -> list[ProjectRecord]:
+    """The manpower, equipment, weather and concerns records of a verified logbook (only the
+    sections that have rows). The rows are in the metadata, so a memo computes its totals and
+    rain hours in code from the retrieved record; the text is what is embedded and cited."""
+    if logbook.status != "verified":
+        return []
+    data = (logbook.reviewed_data if logbook.reviewed_data is not None else logbook.extracted_data) or {}
+    day = logbook.log_date.isoformat()
+    source = f"verified Daily Logbook of {day}" + (f", CL No. {logbook.cl_no}" if logbook.cl_no else "")
+    common = {"source_id": str(logbook.id), "day": logbook.log_date, "logbook_id": str(logbook.id), "cl_no": logbook.cl_no}
+    records: list[ProjectRecord] = []
+    if manpower := manpower_rows(data):
+        text = f"Manpower on {day} ({source}): " + "; ".join(f"{role} {number}" for role, number in manpower) + "."
+        records.append(_record(project, LOGBOOK_MANPOWER, str(logbook.id), text, rows=[list(row) for row in manpower], **common))
+    if equipment := equipment_rows(data):
+        text = f"Equipment on {day} ({source}): " + "; ".join(
+            f"{name} " + (f"{units} units" if units is not None else "units not recorded")
+            + f" ({EQUIPMENT_STATUS_LABELS.get(status, 'status not recorded').lower()})" for name, units, status in equipment
+        ) + "."
+        records.append(_record(project, LOGBOOK_EQUIPMENT, str(logbook.id), text, rows=[list(row) for row in equipment], **common))
+    if ranges := weather_ranges(data):
+        text = f"Weather on {day} ({source}, weather clock): " + "; ".join(
+            f"{clock(start)} to {clock(end)} {WEATHER_LEGENDS.get(condition, condition).lower()}" for start, end, condition in ranges
+        ) + "."
+        records.append(_record(project, LOGBOOK_WEATHER, str(logbook.id), text, ranges=[list(row) for row in ranges], **common))
+    if written := concern_rows(data):
+        text = f"Project concerns of the {source}: " + " | ".join(f"{label} {note}" for label, note in written)
+        records.append(_record(project, LOGBOOK_CONCERNS, str(logbook.id), text, rows=[list(row) for row in written], **common))
+    return records
+
+
 def line_match_record(project: Project, link: LogbookLineLink, descriptions: dict[str, str]) -> ProjectRecord | None:
     """An approved (or changed) link of a verified logbook line to an activity; None otherwise."""
     if link.link_type != "activity" or not link.activity_code:
@@ -201,7 +299,7 @@ def line_match_record(project: Project, link: LogbookLineLink, descriptions: dic
 
 
 def is_behind(row: ActivityProgress) -> bool:
-    """Behind schedule (the same rule as the recommendation facts): late critical-path, days late,
+    """Behind schedule (the same rule as the memoranda): late critical-path, days late,
     or slippage at or below the "behind" threshold."""
     return row.late_critical or row.delay_days > 0 or row.slippage <= SLIPPAGE_BEHIND
 
@@ -302,6 +400,7 @@ def build_records(
     records = [project_record(project, activities)]
     records += [activity_record(project, activity) for activity in activities]
     records += [record for logbook in logbooks if (record := logbook_record(project, logbook)) is not None]
+    records += [record for logbook in logbooks for record in section_records(project, logbook)]
     descriptions = {activity.code: activity.description for activity in activities}
     records += [
         record for link in links if link.logbook_id in verified and (record := line_match_record(project, link, descriptions)) is not None

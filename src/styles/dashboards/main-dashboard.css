@@ -23,6 +23,19 @@
 .md-letter-body { font-size: .88rem; line-height: 1.5; margin: 0; white-space: pre-wrap; }
 .md-badge { background: #c58a2b; border-radius: 999px; color: white; font-size: .75rem; padding: 3px 9px; }
 
+/* A memorandum in the contractor's notifications, and its reading view (a dialog). */
+.md-feed-open { background: none; border: 0; color: inherit; cursor: pointer; display: block; font: inherit; padding: 0; text-align: left; width: 100%; }
+.md-feed-open:focus-visible { outline: 2px solid #6b8f7b; outline-offset: 4px; }
+.md-reader { background: #fff; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); max-height: calc(100vh - 32px); max-width: min(820px, calc(100vw - 32px)); padding: 20px 24px; width: 100%; }
+.md-reader::backdrop { background: rgba(0, 0, 0, .45); }
+.md-reader-head { align-items: center; display: flex; gap: 12px; justify-content: space-between; }
+.md-reader-title { font-size: 1.05rem; font-weight: 700; letter-spacing: .12em; margin: 0; }
+.md-reader-fields { border-bottom: 1px solid var(--line); display: grid; font-size: .9rem; gap: 4px; margin: 14px 0 0; padding-bottom: 12px; }
+.md-reader-fields div { display: grid; gap: 12px; grid-template-columns: 90px minmax(0, 1fr); }
+.md-reader-fields dt { color: var(--muted); }
+.md-reader-fields dd { margin: 0; overflow-wrap: anywhere; }
+.md-reader-text { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .84rem; line-height: 1.55; margin: 14px 0 0; overflow-x: auto; white-space: pre; }
+
 /* General weather and location. */
 .md-weather-search { margin-top: 12px; max-width: 520px; }
 .md-weather-body { align-items: start; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-top: 14px; }
@@ -33,4 +46,7 @@
   .md-stack { margin-top: 32px; }
   .md-weather-body { grid-template-columns: 1fr; }
   .md-feed-facts div { grid-template-columns: 1fr; gap: 0; }
+  .md-reader { padding: 16px; }
+  .md-reader-fields div { grid-template-columns: 1fr; gap: 0; }
+  .md-reader-text { font-size: .78rem; }
 }

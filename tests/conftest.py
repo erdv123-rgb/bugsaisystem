@@ -26,6 +26,9 @@ os.environ.update(
         "GOOGLE_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
         "GOOGLE_CLIENT_SECRET": "test-google-client-secret",
         "GOOGLE_REDIRECT_URI": "http://localhost:3000/api/auth/google/callback",
+        # The sender of the memorandum letters.
+        "ECO_OFFICE_NAME": "Engineering and Construction Office",
+        "ECO_OFFICIAL_EMAIL": "eco@example.edu.ph",
     }
 )
 

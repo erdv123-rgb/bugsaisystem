@@ -33,7 +33,7 @@ from rag_backend.services.logbook_matching import LlmLineMatch, LlmLineMatches
 from rag_backend.services.roles import MANAGER, PROJECT_DELETER_ROLES
 
 from test_daily_logbooks import model, project_id, stored_files, storage  # noqa: F401
-from test_dashboard_feeds import review, upload_revision
+from test_dashboard_feeds import existing_letter, review, upload_revision
 from test_project_documents import assign
 from test_project_members import create_project, people  # noqa: F401
 from test_progress_api import link, logbook_with_lines, save_activities
@@ -90,11 +90,7 @@ async def full_project(client, people, project, model, session_factory) -> None:
     await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")
     await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")
     await link(client, juan, project, logbook, 1, link_type="not_activity")
-    sent = await client.post(
-        f"/api/v1/projects/{project}/letters", headers=people["headers"]["ana"],
-        json={"recipient_id": people["ids"]["pedro"], "category": "project_concern", "subject": "Slippage", "body": "Catch-up plan, please."},
-    )
-    assert sent.status_code == 201, sent.text
+    await existing_letter(session_factory, project, people["ids"]["pedro"], category="project_concern", subject="Slippage", body="Catch-up plan, please.")
 
 
 @pytest.fixture

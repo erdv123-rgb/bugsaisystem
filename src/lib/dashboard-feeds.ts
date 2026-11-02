@@ -40,13 +40,37 @@ export function alertSourceLabel(source: ManagerAlert["source"]): string {
 
 // --- Letters and contractor notifications -------------------------------------------------
 
-export type LetterCategory = "plan_change" | "project_concern" | "other";
-export const LETTER_CATEGORIES: LetterCategory[] = ["plan_change", "project_concern", "other"];
+// Letters are sent only as memoranda, from the Memoranda section; the first three categories
+// are the manual letters sent before Stage 4, still shown to their contractor.
+export type LetterCategory = "plan_change" | "project_concern" | "other" | "daily_memorandum" | "catch_up_plan";
 export const LETTER_CATEGORY_LABELS: Record<LetterCategory, string> = {
   plan_change: "Construction plan change",
   project_concern: "Project concern",
   other: "Other",
+  daily_memorandum: "Daily Memorandum",
+  catch_up_plan: "Catch-up Plan Memorandum",
 };
+
+/** A memorandum's text keeps its layout (columns of the tables). */
+export function isMemorandum(category: LetterCategory): boolean {
+  return category === "daily_memorandum" || category === "catch_up_plan";
+}
+
+export type LetterParts = { title: string; fields: { label: string; value: string }[]; text: string };
+
+/** A memorandum letter split for the contractor's reading view: the header's fields (Project,
+ *  Location, To, From, Date, Subject) and the text. A letter without that early memorandum
+ *  header, such as a formal letter (letterhead, address, salutation, signature), is all text. */
+export function letterParts(body: string): LetterParts {
+  const match = body.match(/^MEMORANDUM\n\n([\s\S]*?)\n-{10,}\n\n?([\s\S]*)$/);
+  if (!match) return { title: "", fields: [], text: body };
+  const fields = match[1]
+    .split("\n")
+    .map((line) => line.match(/^([A-Za-z]+):\s+(.*)$/))
+    .filter((found): found is RegExpMatchArray => found !== null)
+    .map((found) => ({ label: found[1], value: found[2] }));
+  return { title: "MEMORANDUM", fields, text: match[2] };
+}
 
 export type NotificationLetter = {
   id: string;
@@ -127,43 +151,6 @@ export function notificationReadUrl(notificationId: string): string {
   return `/api/notifications/${encodeURIComponent(notificationId)}/read`;
 }
 
-export type ProjectLetter = {
-  id: string;
-  project_id: string;
-  sender: string;
-  /** null once the recipient's account was deleted (the letter keeps their username). */
-  recipient_id: string | null;
-  recipient_username: string;
-  recipient_name: string | null;
-  recipient_deleted?: boolean;
-  category: LetterCategory;
-  subject: string;
-  body: string;
-  revision_number: number | null;
-  sent_at: string;
-  read_at: string | null;
-};
-
-export type LetterForm = { recipient_id: string; category: string; subject: string; body: string; revision_id: string };
-export const EMPTY_LETTER: LetterForm = { recipient_id: "", category: "plan_change", subject: "", body: "", revision_id: "" };
-export type LetterPayload = { recipient_id: string; category: LetterCategory; subject: string; body: string; revision_id: string | null };
-
-export function validateLetter(form: LetterForm): { ok: true; payload: LetterPayload } | { ok: false; message: string } {
-  if (!form.recipient_id) return { ok: false, message: "Choose the contractor who receives the letter." };
-  if (!LETTER_CATEGORIES.includes(form.category as LetterCategory)) return { ok: false, message: "Choose what the letter is about." };
-  const subject = form.subject.trim();
-  const body = form.body.trim();
-  if (!subject) return { ok: false, message: "Enter the letter's subject." };
-  if (subject.length > 200) return { ok: false, message: "The subject can be at most 200 characters." };
-  if (!body) return { ok: false, message: "Write the letter." };
-  if (body.length > 5000) return { ok: false, message: "The letter can be at most 5000 characters." };
-  return { ok: true, payload: { recipient_id: form.recipient_id, category: form.category as LetterCategory, subject, body, revision_id: form.revision_id || null } };
-}
-
-export function projectLettersUrl(projectId: string): string {
-  return `/api/projects/${encodeURIComponent(projectId)}/letters`;
-}
-
 // --- PERT-CPM revisions ---------------------------------------------------------------------
 
 export type RevisionStatus = "pending_review" | "confirmed_significant" | "not_significant";
@@ -206,7 +193,6 @@ export function revisionReviewUrl(projectId: string, revisionId: string): string
  *  A manager uploads revisions and may also confirm their own upload. */
 export const canUploadRevision = (role: string) => role === "manager";
 export const canReviewRevision = (role: string) => role === "manager" || role === "site_engineer";
-export const canSendLetters = (role: string) => role === "manager";
 
 export type ReviewForm = { decision: string; note: string };
 

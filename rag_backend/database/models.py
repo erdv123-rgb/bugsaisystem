@@ -28,6 +28,11 @@ from rag_backend.services.roles import (
     ACTIVITY_SOURCES,
     ALERT_KINDS,
     ALL_ROLES,
+    DSS_DOCUMENT_KINDS,
+    DSS_DOCUMENT_STATUSES,
+    LETTER_BODY_MAX,
+    MEMO_NOTES_MAX,
+    MEMO_TYPES,
     LETTER_CATEGORIES,
     LINE_LINK_ACTIONS,
     LINE_LINK_TYPES,
@@ -368,12 +373,66 @@ class ProjectLetter(Base):
     recipient_username: Mapped[str] = mapped_column(String(255), nullable=False)
     category: Mapped[str] = mapped_column(String(32), nullable=False)
     subject: Mapped[str] = mapped_column(String(200), nullable=False)
-    body: Mapped[str] = mapped_column(String(5000), nullable=False)
+    body: Mapped[str] = mapped_column(String(LETTER_BODY_MAX), nullable=False)
     # The PERT-CPM revision the letter is about, if any.
     revision_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("pert_cpm_revisions.id", ondelete="SET NULL"), nullable=True
     )
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
+class DssDocument(Base):
+    """A document the DSS generated from the project's records (Stage 4: Daily Memorandum and
+    Catch-up Plan Memorandum). It is generated in the background ("generating", then "draft" or
+    "failed"), edited by the manager and sent to a contractor member as a project letter
+    ("sent", read-only from then on). facts is the numbered facts the AI was given (with the
+    records they came from); content is the structured result with each AI item's citations;
+    cited_body is the generated text WITH the fact IDs. These three are kept for audit only and
+    never shown: body is the clean letter text the manager previews, edits and sends."""
+
+    __tablename__ = "dss_documents"
+    __table_args__ = (
+        CheckConstraint(_in_list("kind", DSS_DOCUMENT_KINDS), name="ck_dss_documents_kind"),
+        CheckConstraint(_in_list("status", DSS_DOCUMENT_STATUSES), name="ck_dss_documents_status"),
+        CheckConstraint(_in_list("memo_type", MEMO_TYPES), name="ck_dss_documents_memo_type"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    # The Daily Memo's type (MEMO_TYPES); None for a Catch-up Plan.
+    memo_type: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # The manager's notes (required for materials and quality, optional for safety and incident).
+    notes: Mapped[str | None] = mapped_column(String(MEMO_NOTES_MAX), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="generating", server_default="generating")
+    # The Daily Memorandum's date (a verified logbook's date); None for a Catch-up Plan.
+    memo_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # The date the progress in the document is computed as of.
+    as_of: Mapped[date | None] = mapped_column(Date, nullable=True)
+    recipient_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL", name="fk_dss_documents_recipient_id"), nullable=True
+    )
+    recipient_username: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    subject: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    body: Mapped[str | None] = mapped_column(String(LETTER_BODY_MAX), nullable=True)
+    cited_body: Mapped[str | None] = mapped_column(String(LETTER_BODY_MAX), nullable=True)
+    facts: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    content: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+    sent_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    letter_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("project_letters.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 NOTIFICATION_FIELDS_CHECK_SQL = (

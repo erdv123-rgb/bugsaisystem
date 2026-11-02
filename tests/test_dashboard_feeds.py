@@ -13,8 +13,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from conftest import login
-from rag_backend.database.models import ContractorNotification, DocumentMetadata, ManagerAlert, Project
-from rag_backend.database.repositories import UserRepository
+from rag_backend.database.models import ContractorNotification, DocumentMetadata, ManagerAlert, Project, ProjectLetter, User
+from rag_backend.database.repositories import LetterRepository, UserRepository
 from rag_backend.services.auth_service import hash_password
 
 from test_pert_cpm_submission import DETAILS, PDF, storage, submit  # noqa: F401
@@ -229,21 +229,34 @@ async def test_only_managers_receive_alerts(client, people, storage) -> None:  #
 # --- Letters and contractor notifications --------------------------------------------------------------
 
 
-async def send_letter(client, headers, project: str, recipient: str, **extra):
-    body = {"recipient_id": recipient, "category": "plan_change", "subject": "Revised schedule for roofing", "body": "Please confirm the new roofing dates.", **extra}
-    return await client.post(f"/api/v1/projects/{project}/letters", json=body, headers=headers)
+async def existing_letter(
+    session_factory, project: str, recipient_id: str, *, category: str = "plan_change", subject: str = "Revised schedule for roofing",
+    body: str = "Please confirm the new roofing dates.", revision_id: str | None = None,
+) -> ProjectLetter:
+    """A manual letter ana sent before Stage 4. The form and POST .../letters are gone (letters are
+    now sent only as memoranda), but these letters stay in the database and still load."""
+    async with session_factory() as session:
+        recipient = await session.get(User, uuid.UUID(recipient_id))
+        assert recipient is not None
+        letter, _ = await LetterRepository(session).send(
+            ProjectLetter(
+                id=uuid.uuid4(), project_id=uuid.UUID(project), sender_username="ana", recipient_id=recipient.id,
+                recipient_username=recipient.username, category=category, subject=subject, body=body,
+                revision_id=uuid.UUID(revision_id) if revision_id else None,
+            )
+        )
+        return letter
 
 
-async def test_a_manager_letter_notifies_only_its_contractor(client, people, storage, session_factory) -> None:  # noqa: F811
+async def test_a_letter_sent_before_stage_4_still_reaches_only_its_contractor(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await manager_project(client, people)
     lea, lea_id = await second_contractor(client, session_factory)
     await assign(client, people, project, "juan")
     revision = (await upload_revision(client, people["headers"]["ana"], project)).json()
+    await existing_letter(session_factory, project, people["ids"]["pedro"], revision_id=revision["id"])
 
-    response = await send_letter(client, people["headers"]["ana"], project, people["ids"]["pedro"], revision_id=revision["id"])
-    assert response.status_code == 201, response.text
-    letter = response.json()
-    assert (letter["sender"], letter["recipient_username"], letter["revision_number"], letter["read_at"]) == ("ana", "pedro", 1, None)
+    (letter,) = (await client.get(f"/api/v1/projects/{project}/letters", headers=people["headers"]["ana"])).json()
+    assert (letter["sender"], letter["recipient_username"], letter["category"], letter["revision_number"], letter["read_at"]) == ("ana", "pedro", "plan_change", 1, None)
 
     inbox = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()
     assert inbox["unread_count"] == 1
@@ -261,33 +274,44 @@ async def test_a_manager_letter_notifies_only_its_contractor(client, people, sto
     assert sent[0]["read_at"] is not None
 
 
-async def test_only_contractors_receive_notifications(client, people, storage) -> None:  # noqa: F811
+async def test_only_contractors_receive_notifications(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await manager_project(client, people)
-    item = (await send_letter(client, people["headers"]["ana"], project, people["ids"]["pedro"])).json()
+    await existing_letter(session_factory, project, people["ids"]["pedro"])
+    (item,) = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()["notifications"]
     for username in ("maria", "ana", "juan", "nobody"):
         assert (await client.get("/api/v1/notifications", headers=people["headers"][username])).status_code == 403, username
         assert (await client.post(f"/api/v1/notifications/{item['id']}/read", headers=people["headers"][username])).status_code == 403, username
     assert (await client.get("/api/v1/notifications")).status_code == 401
 
 
-async def test_letters_go_only_to_contractor_members(client, people, storage, session_factory) -> None:  # noqa: F811
+async def test_letters_can_no_longer_be_written_by_hand(client, people, storage, session_factory) -> None:  # noqa: F811
+    """The manual letter form is gone: POST .../letters does not exist for anyone (letters are sent
+    only as memoranda), and only managers list the project's letters."""
     project = await manager_project(client, people)
-    other = await manager_project(client, people, "PRJ-FEED-OTHER")
-    other_revision = (await upload_revision(client, people["headers"]["ana"], other)).json()
     await assign(client, people, project, "juan")
-    _, lea_id = await second_contractor(client, session_factory)
-    assert (await send_letter(client, people["headers"]["ana"], project, people["ids"]["juan"])).status_code == 422  # not a contractor
-    assert (await send_letter(client, people["headers"]["ana"], project, lea_id)).status_code == 422  # not a member
-    assert (await send_letter(client, people["headers"]["ana"], project, people["ids"]["pedro"], revision_id=other_revision["id"])).status_code == 422
+    manual = {"recipient_id": people["ids"]["pedro"], "category": "plan_change", "subject": "Roofing", "body": "Please confirm."}
+    for username in ("ana", "maria", "juan", "pedro", "nobody"):
+        response = await client.post(f"/api/v1/projects/{project}/letters", json=manual, headers=people["headers"][username])
+        assert response.status_code == 405, (username, response.text)
     for username in ("maria", "juan", "pedro", "nobody"):
-        assert (await send_letter(client, people["headers"][username], project, people["ids"]["pedro"])).status_code == 403, username
         assert (await client.get(f"/api/v1/projects/{project}/letters", headers=people["headers"][username])).status_code == 403, username
+    assert (await client.get(f"/api/v1/projects/{project}/letters", headers=people["headers"]["ana"])).json() == []
     assert (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()["notifications"] == []
 
 
-async def test_notifications_follow_project_membership(client, people, storage) -> None:  # noqa: F811
+async def test_the_old_manual_categories_still_load(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await manager_project(client, people)
-    await send_letter(client, people["headers"]["ana"], project, people["ids"]["pedro"])
+    for category in ("plan_change", "project_concern", "other"):
+        await existing_letter(session_factory, project, people["ids"]["pedro"], category=category, subject=f"About {category}")
+    letters = (await client.get(f"/api/v1/projects/{project}/letters", headers=people["headers"]["ana"])).json()
+    assert sorted(letter["category"] for letter in letters) == ["other", "plan_change", "project_concern"]
+    inbox = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()["notifications"]
+    assert sorted(item["letter"]["category"] for item in inbox) == ["other", "plan_change", "project_concern"]
+
+
+async def test_notifications_follow_project_membership(client, people, storage, session_factory) -> None:  # noqa: F811
+    project = await manager_project(client, people)
+    await existing_letter(session_factory, project, people["ids"]["pedro"])
     assert len((await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()["notifications"]) == 1
     removed = await client.delete(f"/api/v1/projects/{project}/members/{people['ids']['pedro']}", headers=people["headers"]["ana"])
     assert removed.status_code == 200, removed.text

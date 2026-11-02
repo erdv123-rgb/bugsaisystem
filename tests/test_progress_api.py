@@ -1,6 +1,5 @@
 """Actual progress: the AI's matches of verified logbook lines to PERT-CPM activities, the site
-engineer's approvals (work days), the progress endpoint, and the progress facts for the AI
-recommendations.
+engineer's approvals (work days) and the progress endpoint.
 
 Gemini is a fake (from test_daily_logbooks; model.matching answers the line matching). Accounts:
 maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending. juan and
@@ -19,15 +18,11 @@ from rag_backend.api import routes
 from rag_backend.database.models import DailyLogbook, LogbookLineLink, LogbookLineLinkHistory
 from rag_backend.services.logbook_extraction import LlmActivity
 from rag_backend.services.logbook_matching import MATCHING_STOPPED, LlmLineMatch, LlmLineMatches
-from rag_backend.services.progress import ApprovedMatch, PlannedActivity, project_progress
-from rag_backend.services.project_context import build_project_context
-from rag_backend.services.recommendation_service import LlmRecommendation, check_recommendation
 
 from test_daily_logbooks import confirmed, model, project_id, sample_answer, storage, t, upload, v  # noqa: F401
 from test_daily_logbooks import url as logbook_url
 from test_project_documents import upload_pert
 from test_project_members import people  # noqa: F401
-from test_project_recommendations import make_project
 from schedule_files import save_schedule
 from test_schedule_build import bar_chart_workbook
 
@@ -552,53 +547,3 @@ async def test_progress_follows_dates_imported_from_the_bar_chart(client, people
     row = next(item for item in body["activities"] if item["code"] == "1.1")
     assert (row["planned_start"], row["planned_finish"], row["is_critical"]) == ("2026-01-01", "2026-01-31", False)
     assert body["status"] is not None  # the status (and its contractor notice) works on imported dates
-
-
-# --- AI recommendation facts --------------------------------------------------------------------------
-
-
-def _progress(matches):
-    activities = [
-        PlannedActivity("A1", "Excavation", 10, date(2026, 1, 5), date(2026, 1, 14), True, 50, "cu.m."),
-        PlannedActivity("B2", "Footing concrete", 5, date(2026, 1, 15), date(2026, 1, 19), True),
-    ]
-    return project_progress(activities, matches, date(2026, 1, 16), actual_through=date(2026, 1, 12))
-
-
-def test_progress_facts_are_added_once_work_days_exist() -> None:
-    # Five work days on A1 (01-08..01-12): 50% of its 10 days.
-    progress = _progress([ApprovedMatch("A1", date(2026, 1, day)) for day in range(8, 13)])
-    context = build_project_context(make_project(), None, None, weather_status="ok", today=date(2026, 1, 16),
-                                    progress=progress, verified_logbooks=3, last_verified=date(2026, 1, 12))
-    g0 = next(fact for fact in context.facts if fact.id == "G0")
-    assert g0.source == "progress"
-    # Planned: A1 100% x 2/3 + B2 40% (day 2 of 5) x 1/3 = 80. Actual: A1 50% (5 of 10 days) x 2/3 = 33.33.
-    assert g0.text.startswith("As of 2026-01-16: planned accomplishment 80%, actual 33.33%, slippage -46.67 percentage points (critically behind schedule).")
-    assert "estimated from 5 work days" in g0.text
-    assert "3 verified Daily Log Books; the latest verified logbook is of 2026-01-12" in g0.text
-    assert "Late critical-path activities: A1, B2." in g0.text
-    # Late critical activities first, worst slippage first.
-    g1, g2 = (next(fact for fact in context.facts if fact.id == fact_id) for fact_id in ("G1", "G2"))
-    # 50% in 5 days = 10% a day: the other 50% takes 5 more days after 01-12 -> 01-17.
-    assert g1.text == (
-        "Activity A1 (Excavation) on the critical path: planned 100%, actual 50% (slippage -50 percentage points); "
-        "planned finish 2026-01-14; forecast finish 2026-01-17; 3 days late. Late critical-path activity: its delay moves the project finish."
-    )
-    assert g2.text.startswith("Activity B2 (Footing concrete) on the critical path: planned 40%, actual 0%")
-    assert "no work day recorded yet" in g2.text
-    keys = [item.key for item in context.missing]
-    assert "accomplishment" not in keys
-    assert "only the work days" in next(item for item in context.missing if item.key == "daily_logbook").reason.lower()
-    assert context.has_actionable_data()
-
-    # The citation check accepts the progress numbers and refuses invented ones.
-    ok = LlmRecommendation(title="Catch up on A1", recommendation="Actual is 33.33% against 80% planned.", category="schedule", priority="high", basis=["G0"])
-    assert check_recommendation(ok, context) is None
-    invented = LlmRecommendation(title="A1 is 90% done", recommendation="Fine.", category="schedule", priority="low", basis=["G0"])
-    assert "uses the value 90" in check_recommendation(invented, context)
-
-
-def test_without_recorded_accomplishment_nothing_changes() -> None:
-    context = build_project_context(make_project(), None, None, weather_status="ok", today=date(2026, 1, 16), progress=_progress([]))
-    assert not any(fact.id.startswith("G") for fact in context.facts)
-    assert "accomplishment" in [item.key for item in context.missing]
