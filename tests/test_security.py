@@ -371,3 +371,24 @@ async def test_the_security_panel_is_admin_only(client, users, username) -> None
 async def test_the_admin_still_sees_no_project_data(client, admin) -> None:
     headers = await admin_headers(client)
     assert (await client.get("/api/v1/projects", headers=headers)).status_code == 403
+
+
+async def test_audit_log_pages_of_25_with_previous_and_next(client, admin, session_factory) -> None:
+    # The panel asks for page_size=25 (AUDIT_PAGE_SIZE); 30 entries make two pages.
+    async with session_factory() as session:
+        for _ in range(29):
+            session.add(audit.entry(audit.LOGOUT, actor="alice"))
+        await session.commit()
+    headers = await admin_headers(client)  # the 30th entry (newest)
+
+    async def page(number: int) -> dict:
+        response = await client.get("/api/v1/admin/audit", headers=headers, params={"page": number, "page_size": 25})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first, second, beyond = await page(1), await page(2), await page(3)
+    assert (first["total"], len(first["entries"]), len(second["entries"]), beyond["entries"]) == (30, 25, 5, [])
+    assert first["entries"][0]["action"] == "login_success"  # newest first
+    assert not {e["id"] for e in first["entries"]} & {e["id"] for e in second["entries"]}  # no entry on both pages
+    times = [e["created_at"] for e in first["entries"] + second["entries"]]
+    assert times == sorted(times, reverse=True)  # page 2 continues where page 1 stopped

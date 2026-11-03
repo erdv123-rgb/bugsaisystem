@@ -56,6 +56,15 @@ describe("the security panel", () => {
     assert.equal(pageSummary(1, 25, 0), "Page 1 of 1 (0 entries)");
     assert.equal(hasNextPage(2, 25, 60), true);
     assert.equal(hasNextPage(3, 25, 60), false);
+    // 30 entries at the panel's 25 per page: Next on page 1 only, Previous on page 2 only.
+    assert.equal(pageSummary(1, 25, 30), "Page 1 of 2 (30 entries)");
+    assert.equal(hasNextPage(1, 25, 30), true);
+    assert.equal(hasNextPage(2, 25, 30), false);
+    assert.equal(hasNextPage(1, 25, 16), false); // 16 entries: one page, both buttons disabled
+    const panel = source("src/components/AdminSecurity.tsx");
+    assert.match(panel, /disabled=\{filters\.page <= 1\} onClick=\{\(\) => setFilters\(\{ \.\.\.filters, page: filters\.page - 1 \}\)\}>Previous/);
+    assert.match(panel, /disabled=\{!hasNextPage\(audit\.page, audit\.page_size, audit\.total\)\} onClick=\{\(\) => setFilters\(\{ \.\.\.filters, page: filters\.page \+ 1 \}\)\}>Next/);
+    assert.equal(auditQuery({ user: "", action: "", date_from: "", date_to: "", page: 2 }), "?page=2&page_size=25");
   });
 
   it("shows times in Manila and readable actions and targets", () => {
