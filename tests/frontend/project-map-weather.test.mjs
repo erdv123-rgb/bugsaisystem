@@ -53,6 +53,16 @@ describe("weather forecast from the backend (Open-Meteo at the project's coordin
     assert.equal(weather.advisories, null);
   });
 
+  it("keeps the activities planned on risky days and whether a schedule exists", () => {
+    const activity = { date: "2026-10-10", code: "800", description: "Clearing and Grubbing", setting: "likely-outdoor", is_critical: true, risks: ["heavy-rain"], reason: "Likely outdoor work (from its description)…" };
+    const weather = parseProjectWeather({ ...BACKEND_FORECAST, activities_at_risk: [activity, { code: 5 }], has_schedule: true });
+    assert.deepEqual(weather.activities_at_risk, [activity]);
+    assert.equal(weather.has_schedule, true);
+    const older = parseProjectWeather(BACKEND_FORECAST);
+    assert.deepEqual(older.activities_at_risk, []);
+    assert.equal(older.has_schedule, null);
+  });
+
   it("labels days, units and conditions", () => {
     assert.equal(forecastDayLabel("2026-10-10"), "Sat 10 Oct");
     assert.equal(withUnit(31.2, "°C"), "31°C");
@@ -93,6 +103,24 @@ describe("weather forecast from the backend (Open-Meteo at the project's coordin
     assert.match(notes, /A forecast is not a guarantee, and no activity is stopped or rescheduled automatically\./);
     assert.match(notes, /These notes use the weather forecast only\. They do not consider:/);
     assert.match(source("src/app/dashboard/projects/[projectId]/page.tsx"), /weather\.status === "ok" && weather\.advisories !== null && \(/);
+  });
+});
+
+describe("weather risk linked to activities (Stage 5)", () => {
+  const notes = source("src/components/WeatherNotes.tsx");
+
+  it("lists the outdoor or critical activities planned on each day with a note", () => {
+    assert.match(notes, /const planned = activities\.filter\(\(activity\) => activity\.date === day\)/);
+    assert.match(notes, /Activities planned this day to review:/);
+    assert.match(notes, /No outdoor or critical PERT-CPM activity is planned for this day\./);
+    assert.match(notes, /pd-tag-critical">Critical</);
+    assert.match(source("src/app/dashboard/projects/[projectId]/page.tsx"), /activities=\{weather\.activities_at_risk\} hasSchedule=\{weather\.has_schedule === true\}/);
+  });
+
+  it("says where an activity's setting comes from and when there is no schedule, never guessing silently", () => {
+    assert.match(notes, /were recognised from their description because the PERT-CPM file gives no work setting for them\./);
+    assert.match(notes, /The PERT-CPM schedule has not been set up for this project yet, so no activities are linked to these days\./);
+    assert.match(notes, /These notes use the weather forecast and the PERT-CPM activities\. They do not consider:/);
   });
 });
 

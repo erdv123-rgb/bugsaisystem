@@ -26,6 +26,20 @@ export type DailyForecast = {
 
 export type WeatherAdvisory = { date: string; kind: string; title: string; detail: string };
 
+/** How an activity's exposure to the weather is known: the PERT-CPM file's work setting, or its description. */
+export type ActivitySetting = "outdoor" | "mixed" | "likely-outdoor" | "indoor" | "not-set";
+
+/** An imported PERT-CPM activity planned on a day with a weather note (outdoor or critical). */
+export type ActivityAtRisk = { date: string; code: string; description: string; setting: ActivitySetting; is_critical: boolean; risks: string[]; reason: string };
+
+export const ACTIVITY_SETTING_LABELS: Record<ActivitySetting, string> = {
+  outdoor: "Outdoor",
+  mixed: "Partly outdoor",
+  "likely-outdoor": "Likely outdoor",
+  indoor: "Indoor",
+  "not-set": "Setting not given",
+};
+
 export type ProjectForecast = {
   status: "ok";
   timezone: string | null;
@@ -34,6 +48,10 @@ export type ProjectForecast = {
   daily: DailyForecast[];
   /** null when this role is not shown weather notes. */
   advisories: WeatherAdvisory[] | null;
+  /** With the notes: the activities planned on their days (empty without a schedule). */
+  activities_at_risk: ActivityAtRisk[];
+  /** Whether the project has an imported PERT-CPM schedule (null when this role is not shown notes). */
+  has_schedule: boolean | null;
   missing_project_data: string[];
 };
 
@@ -84,6 +102,8 @@ export function parseProjectWeather(data: unknown): ProjectWeather {
     current: body.current && isNumber(body.current.temperature) ? body.current : null,
     daily,
     advisories: Array.isArray(body.advisories) ? body.advisories : null,
+    activities_at_risk: Array.isArray(body.activities_at_risk) ? body.activities_at_risk.filter((item) => typeof item?.date === "string" && typeof item.code === "string") : [],
+    has_schedule: typeof body.has_schedule === "boolean" ? body.has_schedule : null,
     missing_project_data: Array.isArray(body.missing_project_data) ? body.missing_project_data : [],
   };
 }

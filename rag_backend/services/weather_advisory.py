@@ -1,13 +1,18 @@
-"""Weather notes for the Site Engineer and Manager, derived only from the forecast.
+"""Weather notes for the Site Engineer and Manager, and the activities they concern.
 
 These are decision support, not instructions: a forecast is not a guarantee, and nothing
-here stops, reschedules or changes any construction activity. The rules use the forecast
-values alone. Project activities, schedules, progress and Daily Log Book data are not
-available as structured data yet (the PERT-CPM is stored as the original file only), so
-no note mentions a specific activity; MISSING_PROJECT_DATA says what is not considered.
+here stops, reschedules or changes any construction activity. The notes themselves use the
+forecast values alone. activities_at_risk then lists, for each day with a note, the project's
+imported PERT-CPM activities planned for that day that are outdoor (or mixed) or critical.
+An activity's work setting comes from its PERT-CPM file when the file has one; otherwise
+outdoor work is recognised from words in its description and marked as such, never stated
+as fact. Activities already complete are left out. missing_project_data says what the notes
+do not consider. The daily memorandum (Stage 4) uses activities_at_risk for its weather risks.
 """
 
+import re
 from dataclasses import dataclass
+from datetime import date
 
 from rag_backend.services.project_context import MISSING_DATA
 from rag_backend.services.weather_service import DailyForecast
@@ -19,10 +24,15 @@ STRONG_WIND_KMH = 40.0  # check crane, lifting and work-at-height limits
 HOT_DAY_C = 35.0  # heat stress and fresh concrete
 THUNDERSTORM_CODES = frozenset({95, 96, 99})
 
-# These notes use the forecast only, so they never consider the project's construction data
-# (the memoranda use the project records instead).
+# The notes use the forecast, and activities_at_risk the imported PERT-CPM activities; the rest of
+# the project's construction data is not considered (the memoranda use the project records instead).
 MISSING_PROJECT_DATA: tuple[str, ...] = tuple(item.label for item in MISSING_DATA)
+ACTIVITIES_LABEL = next(item.label for item in MISSING_DATA if item.key == "pert_cpm_activities")
 
+
+def missing_project_data(has_activities: bool) -> list[str]:
+    """What the weather notes do not consider: the PERT-CPM activities only until a schedule is imported."""
+    return [label for label in MISSING_PROJECT_DATA if not (has_activities and label == ACTIVITIES_LABEL)]
 
 @dataclass(frozen=True)
 class WeatherAdvisory:
@@ -70,3 +80,86 @@ def weather_advisories(days: list[DailyForecast]) -> list[WeatherAdvisory]:
                 "Consider rest and water breaks for workers and curing measures for fresh concrete.",
             ))
     return notes
+
+
+# Words of PERT-CPM item descriptions for work done in the open (Philippine DPWH-style item
+# names). Used only when the activity's file gives no work setting, and shown as "likely outdoor".
+OUTDOOR_WORDS = re.compile(
+    r"\b(clearing|grubbing|excavat\w*|earthworks?|embankment|backfill\w*|gravel|aggregate|grading|compaction|"
+    r"concret\w*|formworks?|reinforc\w*|rebars?|footings?|foundations?|columns?|beams?|slabs?|"
+    r"roof\w*|gutters?|fasciae?|flashing|fenc\w*|gates?|paving|pavements?|road\w*|sidewalks?|curbs?|"
+    r"drainage|canals?|culverts?|catch basins?|septic|cisterns?|water tanks?|landscap\w*|trees|softscape|hardscape|"
+    r"demoli\w*|removal of structures|scaffold\w*|exterior|facade|cladding|site development|steel structures?|"
+    r"metal structures?|structural steel|waterproof\w*|perimeter|billboard|transformers?|power ?house|pump ?house)\b",
+    re.IGNORECASE,
+)
+# Items that are not site work even when they name outdoor things (e.g. "Rental of Steel Formworks
+# and Steel Scaffoldings", permits): never "likely outdoor".
+NOT_SITE_WORK = re.compile(r"\b(rental|permits?|licen[cs]es?|insurance|mobili[sz]ation)\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ScheduledActivity:
+    """What activities_at_risk needs of one imported PERT-CPM activity."""
+
+    code: str
+    description: str
+    planned_start: date
+    planned_finish: date
+    work_setting: str | None  # "outdoor" | "indoor" | "mixed" from the file, or None
+    is_critical: bool
+    complete: bool  # 100% actual progress (verified logbooks)
+
+
+@dataclass(frozen=True)
+class ActivityAtRisk:
+    date: str
+    code: str
+    description: str
+    setting: str  # "outdoor" | "mixed" | "likely-outdoor" | "indoor" | "not-set"
+    is_critical: bool
+    risks: tuple[str, ...]  # the kinds of that day's notes
+    reason: str
+
+
+def work_setting(activity: ScheduledActivity) -> str:
+    """The file's work setting, else "likely-outdoor" from the description, else "not-set"."""
+    if activity.work_setting:
+        return activity.work_setting
+    outdoor = OUTDOOR_WORDS.search(activity.description) and not NOT_SITE_WORK.search(activity.description)
+    return "likely-outdoor" if outdoor else "not-set"
+
+
+SETTING_PHRASES = {"outdoor": "Outdoor work", "mixed": "Partly outdoor work", "likely-outdoor": "Likely outdoor work (from its description)"}
+
+
+def activities_at_risk(notes: list[WeatherAdvisory], activities: list[ScheduledActivity]) -> list[ActivityAtRisk]:
+    """For each day with a weather note, the activities planned that day (between their planned start
+    and finish) that are outdoor, mixed or likely outdoor, or critical. Complete activities are left out.
+    Ordered by day, then critical first, then the schedule's order."""
+    kinds_by_day: dict[str, list[str]] = {}
+    titles_by_day: dict[str, list[str]] = {}
+    for note in notes:
+        kinds_by_day.setdefault(note.date, []).append(note.kind)
+        titles_by_day.setdefault(note.date, []).append(note.title[0].lower() + note.title[1:])
+    flagged: list[ActivityAtRisk] = []
+    for day, kinds in kinds_by_day.items():
+        try:
+            when = date.fromisoformat(day)
+        except ValueError:
+            continue
+        found: list[ActivityAtRisk] = []
+        for activity in activities:
+            if activity.complete or not (activity.planned_start <= when <= activity.planned_finish):
+                continue
+            setting = work_setting(activity)
+            exposed = setting in SETTING_PHRASES
+            if not exposed and not activity.is_critical:
+                continue
+            parts = [SETTING_PHRASES[setting]] if exposed else []
+            if activity.is_critical:
+                parts.append("on the critical path, so a lost day can delay the project's finish")
+            reason = f"{'; '.join(parts)}. Planned for this day; {' and '.join(titles_by_day[day])}."
+            found.append(ActivityAtRisk(day, activity.code, activity.description, setting, activity.is_critical, tuple(kinds), reason[0].upper() + reason[1:]))
+        flagged.extend(sorted(found, key=lambda item: not item.is_critical))
+    return flagged

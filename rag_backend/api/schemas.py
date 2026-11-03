@@ -315,6 +315,19 @@ class WeatherAdvisoryResponse(BaseModel):
     detail: str
 
 
+class ActivityAtRiskResponse(BaseModel):
+    """An imported PERT-CPM activity planned on a day with a weather note (outdoor, mixed, likely
+    outdoor from its description, or critical). Decision support only."""
+
+    date: str
+    code: str
+    description: str
+    setting: Literal["outdoor", "mixed", "likely-outdoor", "indoor", "not-set"]
+    is_critical: bool
+    risks: list[str]
+    reason: str
+
+
 class WeatherUnitsResponse(BaseModel):
     temperature: str
     precipitation: str
@@ -337,6 +350,9 @@ class ProjectWeatherResponse(BaseModel):
     current: CurrentWeatherResponse | None = None
     daily: list[DailyForecastResponse] = []
     advisories: list[WeatherAdvisoryResponse] | None = None
+    # With the notes only: activities planned on their days, and whether a schedule is imported at all.
+    activities_at_risk: list[ActivityAtRiskResponse] | None = None
+    has_schedule: bool | None = None
     missing_project_data: list[str] = []
     source: str = "Open-Meteo.com (CC BY 4.0)"
 

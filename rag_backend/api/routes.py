@@ -309,7 +309,7 @@ from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, blan
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
-from rag_backend.services.weather_advisory import MISSING_PROJECT_DATA, weather_advisories
+from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk, missing_project_data, weather_advisories
 from rag_backend.services.weather_service import OpenMeteoClient, WeatherUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -1198,6 +1198,8 @@ async def get_project_weather(
             status_code=503, detail="The weather forecast could not be loaded right now. Please try again later."
         ) from None
     show_notes = current_user.role in WEATHER_ADVISORY_ROLES
+    notes = weather_advisories(forecast.daily) if show_notes else []
+    activities = await _scheduled_activities(project, db_session) if show_notes else []
     return ProjectWeatherResponse(
         status="ok",
         latitude=project.latitude,
@@ -1206,9 +1208,30 @@ async def get_project_weather(
         units=forecast.units,
         current=asdict(forecast.current) if forecast.current else None,
         daily=[asdict(day) for day in forecast.daily],
-        advisories=[asdict(note) for note in weather_advisories(forecast.daily)] if show_notes else None,
-        missing_project_data=list(MISSING_PROJECT_DATA) if show_notes else [],
+        advisories=[asdict(note) for note in notes] if show_notes else None,
+        activities_at_risk=[asdict(item) for item in activities_at_risk(notes, activities)] if show_notes else None,
+        has_schedule=bool(activities) if show_notes else None,
+        missing_project_data=missing_project_data(bool(activities)) if show_notes else [],
     )
+
+
+async def _scheduled_activities(project: Project, db_session: AsyncSession) -> list[ScheduledActivity]:
+    """The project's imported PERT-CPM activities for the weather notes, marked complete at 100%
+    actual progress as of today (Manila). Without progress the activities are all kept."""
+    rows = await ProjectActivityRepository(db_session).list_for_project(project.id)
+    if not rows:
+        return []
+    complete: set[str] = set()
+    try:
+        progress, _, _ = await load_project_progress(project, db_session, local_time.today())
+        if progress is not None:
+            complete = {item.code for item in progress.activities if item.completed_on is not None or item.actual_percent >= 100}
+    except Exception as error:
+        logger.warning("Progress of project %s could not be computed for the weather notes: %s", project.id, error)
+    return [
+        ScheduledActivity(row.code, row.description, row.planned_start, row.planned_finish, row.work_setting, row.is_critical, row.code in complete)
+        for row in rows
+    ]
 
 
 @router.get("/projects/{project_id}/geocode", response_model=GeocodeResponse)
