@@ -18,10 +18,8 @@ os.environ.update(
         "DATABASE_URL": "postgresql+asyncpg://test:test@localhost:5432/test",
         "QDRANT_URL": "http://localhost:6333",
         "QDRANT_API_KEY": "",
-        "QDRANT_COLLECTION": "test_documents",
         "GOOGLE_API_KEY": "test",
         "COHERE_API_KEY": "test",
-        "LLAMA_CLOUD_API_KEY": "test",
         # Fake Google OAuth client: the Google token endpoint is replaced in tests.
         "GOOGLE_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
         "GOOGLE_CLIENT_SECRET": "test-google-client-secret",
@@ -43,35 +41,16 @@ from rag_backend.database.postgres import Base, get_db_session, get_session_fact
 from rag_backend.database.repositories import UserRepository  # noqa: E402
 from rag_backend.main import app  # noqa: E402
 from rag_backend.services.auth_service import hash_password  # noqa: E402
-from rag_backend.services.embedding_service import ChunkRecord  # noqa: E402
-from rag_backend.services.errors import EmptyDocumentError  # noqa: E402
 from rag_backend.services.vector_store_service import QdrantVectorStoreService  # noqa: E402
 
 PASSWORDS = {"alice": "alice-password-123", "bob": "bob-password-456"}
-# Two roles with a document workspace (contractors have none).
 ROLES = {"alice": "site_engineer", "bob": "manager"}
-
-
-class FakeParser:
-    """Stands in for LlamaParse: returns the uploaded text as markdown."""
-
-    def parse_bytes(self, content: bytes, filename: str) -> str:
-        text = content.decode("utf-8", errors="ignore").strip()
-        if not text:
-            raise EmptyDocumentError("no text")
-        return text
-
-    def parse_file(self, file_path: str) -> str:  # pragma: no cover - unused
-        raise NotImplementedError
 
 
 class FakeEmbeddingService:
     """Stands in for Gemini embeddings: deterministic bag-of-words vectors."""
 
     dimensions = 64
-
-    def split_markdown(self, markdown_text: str) -> list[ChunkRecord]:
-        return [ChunkRecord(text=markdown_text.strip(), metadata={})] if markdown_text.strip() else []
 
     def _vector(self, text: str) -> list[float]:
         vector = [0.0] * self.dimensions
@@ -92,13 +71,6 @@ class FakeReranker:
 
     def rerank(self, query: str, documents: list[str], top_n: int = 5) -> list[dict]:
         return [{"index": i, "score": 1.0} for i in range(min(top_n, len(documents)))]
-
-
-class FakeLLM:
-    """Stands in for Gemini chat: echoes the contexts it was given."""
-
-    def answer_question(self, query: str, contexts: list[str]) -> str:
-        return "ANSWER FROM: " + " | ".join(contexts)
 
 
 def real_model_replying(response, model: str = "gemini-3.5-flash") -> tuple:
@@ -181,11 +153,9 @@ async def client(session_factory, vector_store):
     app.dependency_overrides = {
         get_db_session: test_db_session,
         get_session_factory: lambda: session_factory,
-        routes.get_parser_service: FakeParser,
         routes.get_embedding_service: FakeEmbeddingService,
         routes.get_vector_store_service: lambda: vector_store,
         routes.get_rerank_service: FakeReranker,
-        routes.get_llm_service: FakeLLM,
     }
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http_client:
@@ -201,17 +171,3 @@ async def login(client: httpx.AsyncClient, username: str, password: str | None =
     assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
-
-async def upload(
-    client: httpx.AsyncClient,
-    headers: dict,
-    filename: str,
-    content: bytes,
-    data: dict | None = None,
-) -> httpx.Response:
-    return await client.post(
-        "/api/v1/documents/ingest",
-        headers=headers,
-        data=data or {},
-        files={"file": (filename, content)},
-    )

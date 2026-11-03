@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from rag_backend.api.schemas import (
     ActivityScheduleSummaryResponse,
     AddProjectMemberRequest,
-    AdminDocumentSummary,
     AdminOverview,
     AdminUserSummary,
     AdminUserDeleteRequest,
@@ -51,11 +50,9 @@ from rag_backend.api.schemas import (
     SaveLineLinkRequest,
     SaveLineLinksRequest,
     DashboardResponse,
-    DeletedDocumentResponse,
     DeletedLogbookResponse,
     LogbookFileResponse,
     SaveLogbookReviewRequest,
-    DocumentSummary,
     GeocodePlace,
     GeocodeResponse,
     GoogleCallbackRequest,
@@ -64,7 +61,6 @@ from rag_backend.api.schemas import (
     PasswordSetupInfoResponse,
     PasswordSetupRequest,
     PasswordSetupRequiredResponse,
-    IngestResponse,
     LoginRequest,
     LoginResponse,
     ManagerAlertResponse,
@@ -81,8 +77,6 @@ from rag_backend.api.schemas import (
     ProjectMemberResponse,
     ProjectResponse,
     ProjectWeatherResponse,
-    QueryRequest,
-    QueryResponseModel,
     RemovedProjectMemberResponse,
     ImportedActivityResponse,
     ReviewRevisionRequest,
@@ -164,7 +158,6 @@ from rag_backend.services.auth_service import (
     verify_password,
 )
 from rag_backend.services.embedding_service import ChunkEmbeddingService
-from rag_backend.services.errors import EmptyDocumentError
 from rag_backend.services.file_validation import (
     UploadValidationError,
     file_extension,
@@ -180,11 +173,8 @@ from rag_backend.services.google_oauth_service import (
     start_google_sign_in,
     validate_id_token,
 )
-from rag_backend.services.ingestion_service import DocumentIngestionService
 from rag_backend.services import local_time
 from rag_backend.services.llm_service import GeminiChatService, single_attempt_chat_model
-from rag_backend.services.parser_service import LlamaParseService
-from rag_backend.services.rag_service import NO_DOCUMENTS_MESSAGE, DocumentRAGService
 from rag_backend.services.rerank_service import CohereRerankService
 from rag_backend.services.roles import (
     ADMIN,
@@ -192,7 +182,6 @@ from rag_backend.services.roles import (
     CONTRACTOR,
     DAILY_LOGBOOK,
     DASHBOARD_ROLES,
-    DOCUMENT_WORKSPACE_ROLES,
     LETTER_SENDER_ROLES,
     LOGBOOK_EDITOR_ROLES,
     LOGBOOK_UPLOADER_ROLES,
@@ -327,12 +316,6 @@ logger = logging.getLogger(__name__)
 
 # Every endpoint requires the shared API key sent by the Next.js server.
 router = APIRouter(prefix="/api/v1", tags=["rag"], dependencies=[Depends(verify_api_key)])
-
-
-def get_parser_service() -> LlamaParseService:
-    # Created per request: it is cheap (no network call) and LlamaParse runs its own
-    # event loop inside each parse, so sharing one instance across threads is avoided.
-    return LlamaParseService()
 
 
 # The clients below are thread-safe HTTP/gRPC clients without per-request state,
@@ -654,14 +637,11 @@ async def admin_delete_user(
     payload: AdminUserDeleteRequest,
     current_user: CurrentUser = Depends(require_admin),
     db_session: AsyncSession = Depends(get_db_session),
-    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
-    document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> DeletedUserResponse:
     """Delete a user account (admins only), confirmed by typing its username. The account, its
-    project memberships, its contractor notifications and its personal workspace documents are
-    removed in one transaction (the documents' vectors and files after the commit); all project
-    history stays. Its sessions end at once: a session needs the account. Deactivating stays the
-    way to suspend an account without deleting it."""
+    project memberships and its contractor notifications are removed in one transaction; all
+    project history stays. Its sessions end at once: a session needs the account. Deactivating
+    stays the way to suspend an account without deleting it."""
     users = UserRepository(db_session)
     try:
         target = await users.get_by_username(normalize_username(username))
@@ -679,21 +659,11 @@ async def admin_delete_user(
 
     deleted, role = target.username, target.role
     try:
-        counts, files = await deletion.delete(target)
+        counts = await deletion.delete(target)
     except Exception:
         logger.exception("Deleting user %s failed; nothing was removed", deleted)
         raise HTTPException(status_code=500, detail="The account could not be deleted. Nothing was removed; please try again.") from None
 
-    for file in files:
-        try:
-            await asyncio.to_thread(vector_store_service.delete_file, str(file.file_id))
-        except Exception as error:
-            logger.warning("Vectors of document %s of deleted user %s could not be removed: %s", file.file_id, deleted, error)
-        if file.storage_key:
-            try:
-                await asyncio.to_thread(document_storage.delete, file.storage_key)
-            except Exception as error:
-                logger.warning("Stored file %s of deleted user %s could not be removed: %s", file.storage_key, deleted, error)
     # Stage 7 turns this into a proper audit log.
     logger.info(
         "User %s (%s) deleted by %s at %s: %s", deleted, role, current_user.username,
@@ -702,23 +672,8 @@ async def admin_delete_user(
     return DeletedUserResponse(username=deleted, counts=counts)
 
 
-# --- Document workspace -----------------------------------------------------------------
-# Each user's own uploaded documents and the questions about them. Contractors only view
-# their projects, so they have no document workspace (refused before any query runs).
-
-require_document_workspace_user = require_roles(*DOCUMENT_WORKSPACE_ROLES)
-
-
-@router.get("/documents", response_model=list[DocumentSummary])
-async def list_documents(
-    current_user: CurrentUser = Depends(require_document_workspace_user),
-    db_session: AsyncSession = Depends(get_db_session),
-) -> list[DocumentSummary]:
-    documents = await DocumentMetadataRepository(db_session).list_documents(current_user.username)
-    return [
-        DocumentSummary(file_id=str(d.file_id), filename=d.filename, upload_date=d.upload_date)
-        for d in documents
-    ]
+# --- Uploads ---------------------------------------------------------------------------
+# Every project upload (PERT-CPM, revisions, logbook scans) is checked here first.
 
 
 async def _read_valid_upload(file: UploadFile) -> tuple[str, str, bytes]:
@@ -755,85 +710,10 @@ async def _read_valid_upload(file: UploadFile) -> tuple[str, str, bytes]:
     return filename, file_ext, content
 
 
-@router.post("/documents/ingest", response_model=IngestResponse)
-async def ingest_document(
-    file: UploadFile = File(...),
-    current_user: CurrentUser = Depends(require_document_workspace_user),
-    db_session: AsyncSession = Depends(get_db_session),
-    parser_service: LlamaParseService = Depends(get_parser_service),
-    embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
-    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
-) -> IngestResponse:
-    filename, _, content = await _read_valid_upload(file)
-
-    ingestion_service = DocumentIngestionService(
-        db_session=db_session,
-        parser_service=parser_service,
-        chunk_embedding_service=embedding_service,
-        vector_store_service=vector_store_service,
-    )
-
-    try:
-        result = await ingestion_service.ingest_file_bytes(
-            content=content,
-            filename=filename,
-            user_id=current_user.username,
-        )
-    except EmptyDocumentError:
-        raise HTTPException(
-            status_code=422, detail="No readable text could be extracted from this document."
-        ) from None
-
-    return IngestResponse(**DocumentIngestionService.as_dict(result))
-
-
-@router.post("/query", response_model=QueryResponseModel)
-async def query_documents(
-    payload: QueryRequest,
-    current_user: CurrentUser = Depends(require_document_workspace_user),
-    db_session: AsyncSession = Depends(get_db_session),
-    embedding_service: ChunkEmbeddingService = Depends(get_embedding_service),
-    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
-    rerank_service: CohereRerankService = Depends(get_rerank_service),
-    llm_service: GeminiChatService = Depends(get_llm_service),
-) -> QueryResponseModel:
-    documents = DocumentMetadataRepository(db_session)
-
-    if payload.file_id is not None:
-        # The same response for "does not exist" and "belongs to someone else",
-        # so other users' document IDs cannot be discovered.
-        if await documents.get_document_by_id(payload.file_id, current_user.username) is None:
-            raise HTTPException(status_code=404, detail="Document not found.")
-    elif not await documents.has_documents(current_user.username):
-        return QueryResponseModel(answer=NO_DOCUMENTS_MESSAGE, contexts=[])
-
-    rag_service = DocumentRAGService(
-        embedding_service=embedding_service,
-        vector_store_service=vector_store_service,
-        rerank_service=rerank_service,
-        llm_service=llm_service,
-    )
-
-    result = await rag_service.query(
-        query=payload.query,
-        user_id=current_user.username,
-        file_id=str(payload.file_id) if payload.file_id else None,
-    )
-
-    return QueryResponseModel(answer=result.answer, contexts=result.contexts)
-
-
 # --- Role dashboards ------------------------------------------------------------------
 # One endpoint per dashboard, each allowed only for its own role (from the database).
 # The Next.js dashboard pages load their data from these endpoints, so opening another
 # role's dashboard URL is refused here and the page redirects to the user's own one.
-
-
-def _document_summaries(documents) -> list[DocumentSummary]:
-    return [
-        DocumentSummary(file_id=str(d.file_id), filename=d.filename, upload_date=d.upload_date)
-        for d in documents
-    ]
 
 
 async def _admin_overview(
@@ -852,7 +732,6 @@ async def _admin_overview(
         users_by_role=by_role,
         pending_users=by_role.get(PENDING, 0),
         inactive_users=await users.count_inactive(),
-        documents_total=await DocumentMetadataRepository(db_session).count_all_documents(),
         vector_store=vector_store,
     )
 
@@ -863,18 +742,12 @@ def _dashboard_endpoint(slug: str, role: str):
         db_session: AsyncSession = Depends(get_db_session),
         vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
     ) -> DashboardResponse:
-        documents = None
-        if role in DOCUMENT_WORKSPACE_ROLES:
-            documents = _document_summaries(
-                await DocumentMetadataRepository(db_session).list_documents(current_user.username)
-            )
         admin = await _admin_overview(db_session, vector_store_service) if role == ADMIN else None
         return DashboardResponse(
             dashboard=slug,
             username=current_user.username,
             role=current_user.role,
             name=current_user.name,
-            documents=documents,
             admin=admin,
         )
 
@@ -889,80 +762,6 @@ for _slug, _role in DASHBOARD_ROLES.items():
         methods=["GET"],
         response_model=DashboardResponse,
     )
-
-
-# --- Document management --------------------------------------------------------------
-
-
-# Project files (a document with a document_type) are never deleted here: they are managed
-# on the project pages and removed only by deleting the project (an unverified logbook's scan
-# with that logbook). The same answer for the owner and for an administrator.
-PROJECT_FILE_CONFLICT = "This file belongs to a project and can only be managed from the project page."
-
-
-async def _delete_document(
-    file_id: uuid.UUID,
-    documents: DocumentMetadataRepository,
-    vector_store_service: QdrantVectorStoreService,
-    document_storage: DocumentStorage,
-) -> DeletedDocumentResponse:
-    document = await documents.get_document(file_id)
-    storage_key = document.storage_key if document is not None else None
-    # Remove the vectors first: if that fails, the metadata row stays and the
-    # deletion can simply be retried.
-    await asyncio.to_thread(vector_store_service.delete_file, str(file_id))
-    await documents.delete_document(file_id)
-    # Then the stored original file, if the document has one (project documents).
-    if storage_key:
-        await asyncio.to_thread(document_storage.delete, storage_key)
-    return DeletedDocumentResponse(deleted=str(file_id))
-
-
-@router.delete("/documents/{file_id}", response_model=DeletedDocumentResponse)
-async def delete_own_document(
-    file_id: uuid.UUID,
-    current_user: CurrentUser = Depends(require_document_workspace_user),
-    db_session: AsyncSession = Depends(get_db_session),
-    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
-    document_storage: DocumentStorage = Depends(get_document_storage),
-) -> DeletedDocumentResponse:
-    documents = DocumentMetadataRepository(db_session)
-    document = await documents.get_document(file_id)
-    # Same answer for "missing" and "someone else's", so IDs cannot be probed.
-    if document is None or document.user_id != current_user.username:
-        raise HTTPException(status_code=404, detail="Document not found.")
-    if document.document_type is not None:
-        raise HTTPException(status_code=409, detail=PROJECT_FILE_CONFLICT)
-    return await _delete_document(file_id, documents, vector_store_service, document_storage)
-
-
-@router.get("/admin/documents", response_model=list[AdminDocumentSummary])
-async def admin_list_documents(
-    _: CurrentUser = Depends(require_admin),
-    db_session: AsyncSession = Depends(get_db_session),
-) -> list[AdminDocumentSummary]:
-    return [
-        AdminDocumentSummary(
-            file_id=str(d.file_id), filename=d.filename, owner=d.user_id, upload_date=d.upload_date
-        )
-        for d in await DocumentMetadataRepository(db_session).list_all_documents()
-    ]
-
-
-@router.delete("/admin/documents/{file_id}", response_model=DeletedDocumentResponse)
-async def admin_delete_document(
-    file_id: uuid.UUID,
-    _: CurrentUser = Depends(require_admin),
-    db_session: AsyncSession = Depends(get_db_session),
-    vector_store_service: QdrantVectorStoreService = Depends(get_vector_store_service),
-    document_storage: DocumentStorage = Depends(get_document_storage),
-) -> DeletedDocumentResponse:
-    documents = DocumentMetadataRepository(db_session)
-    document = await documents.get_document(file_id)
-    # Project files are project data, which admins do not see: the same answer as a missing file.
-    if document is None or document.document_type is not None:
-        raise HTTPException(status_code=404, detail="Document not found.")
-    return await _delete_document(file_id, documents, vector_store_service, document_storage)
 
 
 # --- Projects ---------------------------------------------------------------------------
@@ -1010,12 +809,10 @@ async def delete_project(
     current_user: CurrentUser = Depends(require_project_deleter),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
-    vector_store: QdrantVectorStoreService = Depends(get_vector_store_service),
     index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> DeletedProjectResponse:
-    """Delete the project and ALL its data in one transaction (managers only). The stored files,
-    the documents' vectors and the project records are removed only after the commit; a failure
-    there is logged."""
+    """Delete the project and ALL its data in one transaction (managers only). The stored files
+    and the project records are removed only after the commit; a failure there is logged."""
     project = await _project_to_delete(project_id, db_session)
     code, deleted_id = project.project_code, str(project.id)
     try:
@@ -1032,10 +829,6 @@ async def delete_project(
                 await asyncio.to_thread(document_storage.delete, document.storage_key)
             except Exception as error:
                 logger.warning("Stored file %s of deleted project %s could not be removed: %s", document.storage_key, code, error)
-        try:
-            await asyncio.to_thread(vector_store.delete_file, str(document.file_id))
-        except Exception as error:
-            logger.warning("Vectors of document %s of deleted project %s could not be removed: %s", document.file_id, code, error)
     index.changed(deleted_id)  # the project no longer exists: its records are removed
     # Stage 7 turns this into a proper audit log.
     logger.info(

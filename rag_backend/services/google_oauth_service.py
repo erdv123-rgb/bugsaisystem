@@ -277,8 +277,8 @@ def _username_base(email: str) -> str:
 async def _available_username(
     users: UserRepository, documents: DocumentMetadataRepository, base: str
 ) -> str:
-    """Pick an unused username. Names that already own documents (for example data from
-    before accounts existed) are skipped, so a new user never inherits someone's files."""
+    """Pick an unused username. Names that uploaded files (kept with project data after the
+    account was deleted) are skipped, so a new user never appears as someone else's uploader."""
     candidates = [base] + [f"{base}-{n}" for n in range(2, 51)]
     for candidate in candidates:
         if (

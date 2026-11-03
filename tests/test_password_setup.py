@@ -5,7 +5,6 @@ their Google password). Afterwards they sign in with email (or username) + that 
 """
 
 import pytest
-from conftest import upload
 from sqlalchemy import func, select
 from test_google_oauth import (  # noqa: F401  (google is a fixture)
     SYSTEM_PASSWORD,
@@ -239,10 +238,10 @@ async def test_pending_user_after_registration(client, google) -> None:
     session = await register(client, google)
     headers = bearer(session)
     assert (await client.get("/api/v1/auth/me", headers=headers)).json()["role"] == "pending"
-    assert (await client.get("/api/v1/documents", headers=headers)).status_code == 403
+    assert (await client.get("/api/v1/projects/me", headers=headers)).status_code == 403
     assert (await client.get("/api/v1/admin/users", headers=headers)).status_code == 403
     login = await password_login(client, "juan@gmail.com")
-    assert (await client.get("/api/v1/documents", headers=bearer(login))).status_code == 403
+    assert (await client.get("/api/v1/projects/me", headers=bearer(login))).status_code == 403
 
 
 async def test_role_is_preserved_through_setup_and_later_logins(client, google, session_factory) -> None:
@@ -253,30 +252,3 @@ async def test_role_is_preserved_through_setup_and_later_logins(client, google, 
     assert (await complete_setup(client, setup)).json()["role"] == "site_engineer"
     assert (await password_login(client, "juan@gmail.com")).json()["role"] == "site_engineer"
     assert (await google_sign_in(client, google)).json()["role"] == "site_engineer"
-
-
-# 10. Document / user isolation -----------------------------------------------------------
-
-
-async def test_isolation_between_google_registered_users(client, google, session_factory) -> None:
-    await register(client, google)
-    await register(client, google, sub="sub-pedro", email="pedro@gmail.com", name="Pedro")
-    async with session_factory() as session:
-        users = UserRepository(session)
-        for name in ("juan", "pedro"):  # a role with a document workspace (contractors have none)
-            await users.update_user(await users.get_by_username(name), role="site_engineer")
-
-    juan = bearer(await password_login(client, "juan@gmail.com"))
-    pedro = bearer(await password_login(client, "pedro@gmail.com"))
-    doc = await upload(client, juan, "juan-boq.txt", b"juan bill of quantities cement 40 bags")
-    assert doc.status_code == 200 and doc.json()["user_id"] == "juan"
-
-    assert (await client.get("/api/v1/documents", headers=pedro)).json() == []
-    blocked = await client.post(
-        "/api/v1/query", headers=pedro, json={"query": "cement", "file_id": doc.json()["file_id"]}
-    )
-    assert blocked.status_code == 404
-    search = await client.post("/api/v1/query", headers=pedro, json={"query": "bill of quantities cement"})
-    assert "juan bill of quantities cement 40 bags" not in search.json()["contexts"]
-    own = await client.post("/api/v1/query", headers=juan, json={"query": "bill of quantities cement"})
-    assert own.json()["contexts"] == ["juan bill of quantities cement 40 bags"]

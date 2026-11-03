@@ -13,7 +13,7 @@ memoranda (the Daily Memo of nine types, the Catch-up Plan) grounded only in the
 | **Manager** | Opens every project. Creates projects with the PERT-CPM file (its schedule is read from an Excel/CSV file at upload, otherwise imported on Schedule setup), uploads and reviews PERT-CPM revisions, sets the site location, is the **only role that manages project members**, deletes projects, sends the memoranda to contractors (the only letters), gets the Alerts. |
 | **Site engineer** | Works on the projects they are a member of: uploads, reviews and verifies Daily Logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members. |
 | **Contractor** | **View only**, on the projects they are a member of: project information, PERT-CPM baseline and revisions, schedule, progress, weather and map, members; receives Notifications (letters, progress status changes, confirmed plan changes). No logbooks. |
-| **Admin** | **Accounts and security only**: approves accounts, assigns roles, activates, deactivates and deletes accounts, manages the users' personal documents, sees the system overview. Sees **no project data** and has no project pages. |
+| **Admin** | **Accounts and security only**: approves accounts, assigns roles, activates, deactivates and deletes accounts, sees the system overview. Sees **no project data** and has no project pages. |
 | Pending | Signed in with Google, waiting for an administrator to assign a role. No access. |
 
 Details: "Roles" below and `rag_backend/services/roles.py`.
@@ -24,9 +24,9 @@ Details: "Roles" below and `rag_backend/services/roles.py`.
 Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI backend
                                                               ├── PostgreSQL  (users, projects, schedules, logbooks, progress, letters, ...)
                                                               ├── Files       (original PERT-CPM files, logbook scans; DOCUMENT_STORAGE_DIR)
-                                                              ├── Qdrant      (vectors of the personal workspace documents)
-                                                              └── External APIs: Gemini (logbook reading, line matching, memoranda, Q&A),
-                                                                  LlamaParse + Cohere (personal documents), Open-Meteo, Nominatim
+                                                              ├── Qdrant      (the project records index, Stage 3)
+                                                              └── External APIs: Gemini (logbook reading, line matching, memoranda, embeddings),
+                                                                  Cohere (rerank), Open-Meteo, Nominatim
 ```
 
 - **PERT-CPM:** the original file is stored unchanged. When the manager uploads it (.xlsx/.csv),
@@ -41,9 +41,6 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
   (verified logbook dates with an approved match, less heavy rain in working hours), weighted
   by amount (or duration), day by day; shown in the official PERT-CPM layout and an S-curve;
   status changes notify the contractors.
-- **Personal document workspace:** a user's own documents (parsed with LlamaParse, embedded
-  with Gemini, stored in Qdrant) and AI Q&A answered only from them. Project files are never
-  part of it.
 
 ### Frontend (`src/`)
 
@@ -54,7 +51,7 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 | `/dashboard/manager` | manager | Every project with its progress, Alerts, general weather |
 | `/dashboard/site-engineer` | site engineer | Their projects with progress, general weather |
 | `/dashboard/contractor` | contractor | Their projects with progress, Notifications, general weather |
-| `/dashboard/admin` | admin | System overview, user and role management (incl. deleting accounts), personal documents, own workspace |
+| `/dashboard/admin` | admin | System overview, user and role management (incl. deleting accounts) |
 | `/dashboard/pending` | pending | "Account pending approval" |
 | `/dashboard/projects/assign` | manager, site engineer | Projects and their members (managers create projects and manage members; site engineers view) |
 | `/dashboard/projects/[id]` | manager, members | Project page: PERT-CPM viewer, revisions, the Progress section (figures, activities planned vs. actual in the PERT-CPM layout, S-curve), weather and map, memoranda (manager only: Daily Memo, Catch-up Plan, the sent letters) |
@@ -117,8 +114,8 @@ FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 │       ├── project_context.py    Missing project data listed by the weather notes
 │       ├── project_records.py, project_index.py, project_retriever.py   Project knowledge index
 │       │                             and its LangChain retriever (Stage 3)
-│       └── parser_service.py, embedding_service.py, ingestion_service.py, vector_store_service.py,
-│           rerank_service.py, rag_service.py, llm_service.py, errors.py   Personal document Q&A
+│       └── embedding_service.py, vector_store_service.py, rerank_service.py,
+│           llm_service.py, errors.py   Gemini embeddings and chat, Qdrant connection, Cohere rerank
 ├── src/
 │   ├── app/                  Pages and /api route handlers
 │   ├── components/           Page components (project page cards, viewers, consoles, forms)
@@ -159,17 +156,16 @@ backend **refuses to start** unless both are real secrets of at least 16 charact
 
 ### Roles
 
-| Role | Dashboard | Projects | Document workspace |
-|------|-----------|----------|--------------------|
-| `admin` | `/dashboard/admin` | **None: accounts and security only.** No project is created, opened or listed, no project data (files, schedules, logbooks, progress, weather, memoranda), no member management, and an admin cannot be a project member. Admin API: users, roles, activate/deactivate, the users' personal documents (metadata, delete), system overview. The Projects navigation is hidden. | Own: upload, list, delete, query |
-| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), gets the schedule (PERT-CPM activities) read from the baseline's Excel/CSV item table at upload (or imports it on Schedule setup when it could not be read), is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends the memoranda to contractors (the only letters), gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. | Own: upload, list, delete, query |
-| `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members (never changes them). | Own: upload, list, delete, query |
-| `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline and revisions, progress (planned/actual %, slippage, S-curve, the PERT-CPM progress sheet without the logbook lines), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. | None |
-| `pending` | `/dashboard/pending` | None | None |
+| Role | Dashboard | Projects |
+|------|-----------|----------|
+| `admin` | `/dashboard/admin` | **None: accounts and security only.** No project is created, opened or listed, no project data (files, schedules, logbooks, progress, weather, memoranda), no member management, and an admin cannot be a project member. Admin API: users, roles, activate/deactivate, delete, system overview. The Projects navigation is hidden. |
+| `manager` | `/dashboard/manager` | Opens every project. Creates projects **with the PERT-CPM file** (or uploads the baseline later, once), uploads PERT-CPM revisions and reviews them (also their own), gets the schedule (PERT-CPM activities) read from the baseline's Excel/CSV item table at upload (or imports it on Schedule setup when it could not be read), is the **only role that sets the project location**, the **only role that manages members**, deletes projects, sends the memoranda to contractors (the only letters), gets the Alerts. Verifies the contractor's schedule outside the system before uploading it. |
+| `site_engineer` | `/dashboard/site-engineer` | Projects they are a member of: uploads, reviews and verifies daily logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members (never changes them). |
+| `contractor` | `/dashboard/contractor` | **View only**, projects they are a member of: project information, PERT-CPM baseline and revisions, progress (planned/actual %, slippage, S-curve, the PERT-CPM progress sheet without the logbook lines), weather and map, members. Receives Notifications: manager letters, progress status changes and confirmed plan changes. Sees **no daily logbooks or scans**. Uploads, creates, edits, links, sets and deletes nothing. |
+| `pending` | `/dashboard/pending` | None |
 
-Each user can open only the dashboard of their own role. Document content stays
-private to its owner for every role; the admin sees other users' personal file names and
-owners (not content) in order to manage and delete them, but never project files.
+Each user can open only the dashboard of their own role. The personal document Q&A was removed
+in NEW-11 (migration `0023` deletes its documents and drops the "documents" Qdrant collection).
 
 Every rule is enforced on the backend with the constants in `rag_backend/services/roles.py`
 (hiding a button is never relied on): `WORKSPACE_ROLES = (SITE_ENGINEER, CONTRACTOR, MANAGER)`
@@ -177,7 +173,7 @@ Every rule is enforced on the backend with the constants in `rag_backend/service
 `PROJECT_MEMBER_MANAGER_ROLES`, `PROJECT_DOCUMENT_UPLOADERS[PERT_CPM]`, `REVISION_UPLOADER_ROLES`,
 `PROJECT_ACTIVITY_EDITOR_ROLES`, `PROJECT_LOCATION_EDITOR_ROLES`, `PROJECT_DELETER_ROLES` and
 `DSS_EDITOR_ROLES` are `(MANAGER,)`; `PLAN_REVIEWER_ROLES`, `LOGBOOK_VIEWER_ROLES`,
-`WEATHER_ADVISORY_ROLES` and `DSS_VIEWER_ROLES` are `(MANAGER, SITE_ENGINEER)`; `DOCUMENT_WORKSPACE_ROLES = (ADMIN, SITE_ENGINEER, MANAGER)`.
+`WEATHER_ADVISORY_ROLES` and `DSS_VIEWER_ROLES` are `(MANAGER, SITE_ENGINEER)`.
 A role that is not allowed gets **403** (the admin on every project endpoint, contractors on
 every write endpoint, site engineers on adding or removing members); a project the user may not
 open gets **404**, the same answer as a project that does not exist. Managers open every
@@ -200,14 +196,9 @@ project, schedule, revisions, progress, weather and notifications; every write e
 - Which roles may open the workspace (their projects, schedule, progress, weather) is defined
   in one place: `WORKSPACE_ROLES` in `rag_backend/services/roles.py` (manager, site engineer,
   contractor; not the admin).
-  The document workspace (`/documents`, `/documents/ingest`, `/query`, `DELETE /documents/{id}`)
-  uses `DOCUMENT_WORKSPACE_ROLES`, which leaves out contractors.
 - Project files (documents with a `document_type`: the PERT-CPM baseline and revisions, Daily
-  Logbook scans) are not part of the document workspace: `GET /documents` does not list them,
-  and `DELETE /documents/{id}` refuses them with 409 ("This file belongs to a project and can
-  only be managed from the project page."). The admin documents page neither lists nor counts
-  them, and `DELETE /admin/documents/{id}` answers 404 as for a missing file; they are removed
-  only by deleting the project (an unverified logbook's scan with that logbook).
+  Logbook scans) are managed on the project pages only; they are removed only by deleting the
+  project (an unverified logbook's scan with that logbook).
 - The manager homepage lists every project (`GET /projects`); site engineers and contractors
   see the projects they are members of.
 - An administrator cannot remove their own admin role or deactivate their own account.
@@ -295,7 +286,7 @@ existed before roles were added start as `pending` until a role is assigned.
   `.python-version` pins 3.12). The pinned dependencies are not supported on 3.13+.
 - **Node.js 22.18 or newer** for the frontend.
 - Docker Desktop (or Docker Engine with Compose).
-- API keys for LlamaParse (LlamaCloud), Google Gemini and Cohere.
+- API keys for Google Gemini and Cohere.
 
 ## Local deployment
 
@@ -367,17 +358,16 @@ See `.env.example` for every setting with a description. The main ones are liste
 
 | Variable | Purpose |
 |----------|---------|
-| `GOOGLE_API_KEY`, `LLAMA_CLOUD_API_KEY`, `COHERE_API_KEY` | External API keys |
+| `GOOGLE_API_KEY`, `COHERE_API_KEY` | External API keys |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_HOST_PORT` | Docker PostgreSQL |
 | `DATABASE_URL` | Database URL when the backend runs outside Docker |
-| `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION` | Vector database (personal documents) |
-| `QDRANT_PROJECT_COLLECTION` | The project knowledge index (default `project_records`; never mixed with personal documents) |
+| `QDRANT_URL`, `QDRANT_API_KEY` | Vector database |
+| `QDRANT_PROJECT_COLLECTION` | The project knowledge index (default `project_records`, the only collection) |
 | `PROJECT_INDEX_BATCH_PAUSE_SECONDS` | Pause between batches of 100 embedded project records (default 60, for the Gemini free tier's 100 per minute; 0 without such a limit) |
 | `GEMINI_MATCHING_THINKING_BUDGET` | Thinking tokens for the logbook line matching only (default 0) |
 | `GEMINI_DSS_MODEL` | The model writing the memoranda (Daily Memorandum, Catch-up Plan); empty: `GEMINI_CHAT_MODEL`. The free tier's daily limit counts per model, so another model has its own requests |
 | `GEMINI_DSS_THINKING_BUDGET` | Thinking tokens for the memoranda call only; empty: the model's default (0: no thinking, faster; -1: the model decides) |
 | `GEMINI_EMBEDDING_MODEL`, `GEMINI_CHAT_MODEL` | Gemini models |
-| `CHUNK_SIZE`, `CHUNK_OVERLAP`, `TOP_K_RETRIEVAL`, `TOP_K_RERANK` | Retrieval tuning |
 | `APP_ENV` | `development`, or anything else to enforce secrets |
 | `API_KEY` | Shared secret between the Next.js server and the backend |
 | `AUTH_SECRET_KEY`, `SESSION_TTL_HOURS` | Session signing key and lifetime |
@@ -415,11 +405,7 @@ deleted immediately afterwards.
 | `POST /auth/password-setup/info` | setup token | Username and email of the account being set up |
 | `POST /auth/password-setup` | setup token | `{ "setup_token", "password", "password_confirmation" }` creates the first password, returns a session token |
 | `GET /auth/me` | any signed-in user | Username, role and name |
-| `GET /dashboards/{admin,site-engineer,manager,contractor,pending}` | that role only | Dashboard data (own documents, none for contractors; admin also gets the system overview) |
-| `GET /documents` | admin, site engineer, manager | The signed-in user's documents |
-| `DELETE /documents/{file_id}` | admin, site engineer, manager | Delete one of the user's own documents (vectors + metadata) |
-| `POST /documents/ingest` | admin, site engineer, manager | Multipart form with a `file` field |
-| `POST /query` | admin, site engineer, manager | `{ "query": "...", "file_id": "optional-uuid" }` |
+| `GET /dashboards/{admin,site-engineer,manager,contractor,pending}` | that role only | Dashboard data (the admin also gets the system overview) |
 | `POST /projects` | manager | Create a project (with optional `latitude`/`longitude`) |
 | `POST`, `DELETE /projects/{id}/members…`, `GET /projects/{id}/assignable-users` | manager | Add or remove a member (never an admin or a pending user); `GET /projects/{id}/members` for everyone who can open the project |
 | `POST /projects/pert-cpm` | manager | Multipart project details + `file`: the project and its PERT-CPM baseline in one commit (no member is added) |
@@ -437,9 +423,7 @@ deleted immediately afterwards.
 | `POST /projects/{id}/memoranda/{document_id}/send` | manager | `{ "recipient_id" }` (optional when chosen before): sends header and text, **without the fact IDs**, to an active contractor member as a project letter (the only way letters are sent) (category `daily_memorandum` or `catch_up_plan`), which notifies only that contractor; the document becomes read-only (`sent`, `sent_by`, `sent_at`) |
 | `GET /admin/users` | admin | All accounts with role and status |
 | `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` (deactivating suspends an account without deleting it) |
-| `DELETE /admin/users/{username}` | admin | `{ "confirm_username": "<the username>" }`: deletes the account in one transaction with its project memberships, contractor notifications and personal workspace documents (their vectors and files after the commit); its sessions end at once. **All project history stays** (it records usernames; a letter keeps its recipient's username, `recipient_id` becomes NULL). 409 for one's own account or the last active administrator; the deletion is logged |
-| `GET /admin/documents` | admin | Metadata (file name, owner, date) of every user's personal documents (never project files) |
-| `DELETE /admin/documents/{file_id}` | admin | Delete a personal document (vectors + metadata); a project file answers 404 |
+| `DELETE /admin/users/{username}` | admin | `{ "confirm_username": "<the username>" }`: deletes the account in one transaction with its project memberships and contractor notifications; its sessions end at once. **All project history stays** (it records usernames; a letter keeps its recipient's username, `recipient_id` becomes NULL). 409 for one's own account or the last active administrator; the deletion is logged |
 | `GET /health` (no prefix) | none | Status of PostgreSQL and Qdrant (503 if either is down) |
 
 ## Daily Construction Logbook (OCR)
@@ -756,11 +740,10 @@ alerts of earlier contractor uploads are still shown). Migration `0012` adds
 
 The Decision Support System generates two documents from project facts: the **Daily
 Memorandum** and the **Catch-up Plan Memorandum** (Stage 4, below). Stage 3 gives them a
-LangChain retriever over the project's own records, so every fact they use can be cited. The
-personal document Q&A (`/query`) is unchanged.
+LangChain retriever over the project's own records, so every fact they use can be cited.
 
 **Records** (`services/project_records.py`), in their own Qdrant collection
-`QDRANT_PROJECT_COLLECTION` (default `project_records`), never mixed with personal documents.
+`QDRANT_PROJECT_COLLECTION` (default `project_records`).
 Each record is a short text with metadata `project_id`, `project_code`, `record_type`, `date`,
 `activity_code`, `source_id` (the database row):
 
@@ -1094,7 +1077,6 @@ pattern, and the rest moves down into the blank space above the footer (up to 20
 | `POST /projects/{id}/weekly-reports` `{week_start}` | manager | Build and save the week's report. 422 if the date is not a Monday, is before week 1, or the week has no verified logbook; 409 if the records are not up to date |
 | `GET /projects/{id}/weekly-reports` | manager, member site engineer and contractor | The saved reports (no content) |
 | `GET /projects/{id}/weekly-reports/{report_id}` | same | One report with every value on the form |
-
 The report page is `/dashboard/projects/{id}/weekly-reports/{report_id}` (Print / Save as PDF).
 
 **Tests:**
@@ -1202,8 +1184,7 @@ Demobilization: 8 days, 4 at the start and 4 at the end), the two methods differ
 | `GET /projects/{id}/monthly-reports/months` | manager | Months with verified logbooks (MPR No., as-of date, logbook days) |
 | `POST /projects/{id}/monthly-reports` `{month_start}` | manager | Build and save the month's report. 422 if the date is not the 1st, the month is in the future or before month 1, the month has no verified logbook, or there is no schedule; 409 if the records are not up to date |
 | `GET /projects/{id}/monthly-reports` | manager, member site engineer and contractor | The saved reports (no content) |
-| `GET /projects/{id}/monthly-reports/{report_id}` | same | One report with every value on the form |
-| `PUT /projects/{id}/monthly-reports/{report_id}/contract` `{revised_contract_amount, suspension_days, extension_days}` | manager | Save the contract values entered on the report (a new contract change) and return the report with its statement computed again |
+| `GET /projects/{id}/monthly-reports/{report_id}` | same | One report with every value on the form || `PUT /projects/{id}/monthly-reports/{report_id}/contract` `{revised_contract_amount, suspension_days, extension_days}` | manager | Save the contract values entered on the report (a new contract change) and return the report with its statement computed again |
 
 The report page is `/dashboard/projects/{id}/monthly-reports/{report_id}` (Print / Save as PDF).
 
@@ -1275,7 +1256,7 @@ accounts are never deleted.
 
 ```bash
 # Backend (Python 3.12). External services are replaced by fakes: SQLite instead of
-# PostgreSQL, in-memory Qdrant, and stand-ins for LlamaParse, Gemini and Cohere.
+# PostgreSQL, in-memory Qdrant, and stand-ins for Gemini and Cohere.
 py -3.12 -m venv .venv
 .venv\Scripts\activate            # Linux/macOS: source .venv/bin/activate
 pip install -r requirements-dev.txt
@@ -1337,12 +1318,6 @@ add that origin and its `/api/auth/google/callback` redirect URI in Google Cloud
 addresses need HTTPS.
 
 ## Qdrant payload indexes
-
-The backend creates keyword payload indexes on `user_id` and `file_id` the first time
-it stores chunks (and adds them to an existing collection automatically). Qdrant builds
-them in place, so no data migration or collection recreation is needed. If you change
-`GEMINI_EMBEDDING_MODEL` to a model with a different vector size, use a new
-`QDRANT_COLLECTION` name (the backend reports a clear error otherwise).
 
 The project records collection (`QDRANT_PROJECT_COLLECTION`) gets its own payload indexes
 (`project_id`, `record_type`, `activity_code`, `predecessors`, `day`, `finish_day`, `behind`,

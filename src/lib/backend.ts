@@ -26,7 +26,7 @@ export function sessionCookieOptions(request: Request, maxAge: unknown) {
 
 const backendUrl = (process.env.BACKEND_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
 
-// Uploads wait for LlamaParse, embedding and indexing, which can take minutes.
+// Uploads (PERT-CPM import, logbook reading by the AI model) can take minutes.
 // Node's built-in fetch stops waiting for response headers after 5 minutes anyway,
 // so the upload timeout matches that limit.
 export const TIMEOUTS = {

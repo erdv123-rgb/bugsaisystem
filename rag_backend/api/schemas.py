@@ -11,42 +11,11 @@ from rag_backend.services.auth_service import (
     normalize_login_identifier,
 )
 
-MAX_QUERY_LENGTH = 4000
-
 # Must match rag_backend.services.roles.ALL_ROLES (checked by a test).
 RoleName = Literal["pending", "admin", "site_engineer", "contractor", "manager"]
 
 # Must match the ck_projects_status check constraint (models.py and migration 0004).
 ProjectStatus = Literal["planning", "ongoing", "on_hold", "completed", "cancelled"]
-
-
-class IngestResponse(BaseModel):
-    file_id: str
-    filename: str
-    user_id: str
-    chunks_stored: int
-
-
-class QueryRequest(BaseModel):
-    # Unknown fields (for example a client-supplied "user_id") are rejected: the user
-    # is always taken from the signed-in session.
-    model_config = ConfigDict(extra="forbid")
-
-    query: Annotated[
-        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_QUERY_LENGTH)
-    ]
-    file_id: uuid.UUID | None = None
-
-
-class QueryResponseModel(BaseModel):
-    answer: str
-    contexts: list[str]
-
-
-class DocumentSummary(BaseModel):
-    file_id: str
-    filename: str
-    upload_date: datetime
 
 
 class LoginRequest(BaseModel):
@@ -143,21 +112,11 @@ class AdminUserSummary(BaseModel):
     created_at: datetime
 
 
-class AdminDocumentSummary(BaseModel):
-    """Document metadata for the admin dashboard (never the document content)."""
-
-    file_id: str
-    filename: str
-    owner: str
-    upload_date: datetime
-
-
 class AdminOverview(BaseModel):
     users_total: int
     users_by_role: dict[str, int]
     pending_users: int
     inactive_users: int
-    documents_total: int
     vector_store: Literal["ok", "unavailable"]
 
 
@@ -166,14 +125,8 @@ class DashboardResponse(BaseModel):
     username: str
     role: RoleName
     name: str | None = None
-    # The signed-in user's own documents (None on the pending page).
-    documents: list[DocumentSummary] | None = None
     # Only on the admin dashboard.
     admin: AdminOverview | None = None
-
-
-class DeletedDocumentResponse(BaseModel):
-    deleted: str
 
 
 class AdminUserDeleteRequest(BaseModel):
@@ -186,7 +139,7 @@ class AdminUserDeleteRequest(BaseModel):
 
 class DeletedUserResponse(BaseModel):
     username: str
-    # memberships, notifications, letters_kept (letters to the user, kept with their username), documents
+    # memberships, notifications, letters_kept (letters to the user, kept with their username)
     counts: dict[str, int]
 
 

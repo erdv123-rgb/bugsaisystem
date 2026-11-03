@@ -10,7 +10,6 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conftest import upload
 from rag_backend.database.models import ContractorNotification, DocumentMetadata, Project, ProjectLetter, ProjectMember, User
 from rag_backend.database.repositories import UserDeletionRepository
 
@@ -50,7 +49,7 @@ async def test_deleting_a_contractor_keeps_the_letter_and_the_project(client, pe
 
     response = await delete_user(client, people["headers"]["maria"], "pedro")
     assert response.status_code == 200, response.text
-    assert response.json() == {"username": "pedro", "counts": {"memberships": 1, "notifications": 1, "letters_kept": 1, "documents": 0}}
+    assert response.json() == {"username": "pedro", "counts": {"memberships": 1, "notifications": 1, "letters_kept": 1}}
 
     # The account and everything that was only the account's are gone...
     assert await count(session_factory, User, User.username == "pedro") == 0
@@ -85,22 +84,6 @@ async def test_deleting_the_manager_keeps_the_projects_they_created(client, peop
     assert stored(storage) == files_before == [PDF]
     # The project's members still open it.
     assert (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["juan"])).status_code == 200
-
-
-async def test_personal_documents_are_removed_with_their_vectors(client, people, vector_store, session_factory, monkeypatch) -> None:  # noqa: F811
-    juan = people["headers"]["juan"]
-    file_id = (await upload(client, juan, "notes.txt", b"juan's site notes")).json()["file_id"]
-    other = (await upload(client, people["headers"]["rosa"], "rosa.txt", b"rosa's notes")).json()["file_id"]
-    removed: list[str] = []
-    original = vector_store.delete_file
-    monkeypatch.setattr(vector_store, "delete_file", lambda file: (removed.append(file), original(file))[1])
-
-    response = await delete_user(client, people["headers"]["maria"], "juan")
-    assert response.status_code == 200, response.text
-    assert response.json()["counts"]["documents"] == 1
-    assert removed == [file_id]  # after the commit, only the deleted account's document
-    listed = (await client.get("/api/v1/admin/documents", headers=people["headers"]["maria"])).json()
-    assert [item["file_id"] for item in listed] == [other]
 
 
 async def test_the_deletion_must_be_confirmed_and_allowed(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811

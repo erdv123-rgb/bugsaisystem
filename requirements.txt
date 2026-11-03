@@ -15,11 +15,7 @@ alembic==1.14.1
 
 langchain-core==0.3.49
 langchain-google-genai==2.1.2
-langchain-text-splitters==0.3.6
 
-llama-parse==0.5.16
-# Not imported directly: required by llama-parse, pinned for reproducible installs.
-llama-index-core==0.12.42
 qdrant-client==1.12.1
 # HTTP client for the Google sign-in token exchange (also required by qdrant-client and cohere).
 httpx==0.28.1
@@ -28,8 +24,8 @@ cohere==5.11.4
 openpyxl==3.1.5
 
 # Not imported directly: pinned versions of transitive dependencies.
-# python-dotenv is required by pydantic-settings, tenacity by langchain-core and
-# llama-index-core, orjson by langsmith (used by langchain-core).
+# python-dotenv is required by pydantic-settings, tenacity by langchain-core, orjson by
+# langsmith (used by langchain-core).
 python-dotenv==1.0.1
 tenacity==9.0.0
 orjson==3.10.11

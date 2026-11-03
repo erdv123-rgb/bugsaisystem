@@ -16,28 +16,14 @@ type AdminUser = {
   google_linked: boolean;
 };
 
-type AdminDocument = {
-  file_id: string;
-  filename: string;
-  owner: string;
-  upload_date: string;
-};
-
 const ROLE_OPTIONS = ["pending", "admin", "site_engineer", "manager", "contractor"];
-
-function formatDate(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
 
 // Admin-only controls. Every action is an /api/admin/* call that the backend accepts
 // only from an admin (database role); hiding this component would not be enough.
 export default function AdminConsole({ currentUsername }: { currentUsername: string }) {
   const router = useRouter();
   const [users, setUsers] = useState<AdminUser[] | null>(null);
-  const [documents, setDocuments] = useState<AdminDocument[] | null>(null);
   const [usersStatus, setUsersStatus] = useState("");
-  const [documentsStatus, setDocumentsStatus] = useState("");
   const [busy, setBusy] = useState(false);
 
   const handleAuthFailure = useCallback((status: number) => {
@@ -58,24 +44,13 @@ export default function AdminConsole({ currentUsername }: { currentUsername: str
     else if (!handleAuthFailure(response.status)) setUsersStatus(response.message);
   }, [handleAuthFailure]);
 
-  const loadDocuments = useCallback(async () => {
-    const response = await requestJson<AdminDocument[]>("/api/admin/documents", undefined, "Could not load documents.");
-    if (response.ok) setDocuments(response.data);
-    else if (!handleAuthFailure(response.status)) setDocumentsStatus(response.message);
-  }, [handleAuthFailure]);
-
   useEffect(() => {
     let cancelled = false;
     async function loadInitial() {
-      const [usersResponse, documentsResponse] = await Promise.all([
-        requestJson<AdminUser[]>("/api/admin/users", undefined, "Could not load users."),
-        requestJson<AdminDocument[]>("/api/admin/documents", undefined, "Could not load documents."),
-      ]);
+      const usersResponse = await requestJson<AdminUser[]>("/api/admin/users", undefined, "Could not load users.");
       if (cancelled) return;
       if (usersResponse.ok) setUsers(usersResponse.data);
       else if (!handleAuthFailure(usersResponse.status)) setUsersStatus(usersResponse.message);
-      if (documentsResponse.ok) setDocuments(documentsResponse.data);
-      else if (!handleAuthFailure(documentsResponse.status)) setDocumentsStatus(documentsResponse.message);
     }
     void loadInitial();
     return () => {
@@ -121,27 +96,8 @@ export default function AdminConsole({ currentUsername }: { currentUsername: str
       return;
     }
     setUsersStatus(deletionSummary(response.data.username, response.data.counts));
-    await Promise.all([loadUsers(), loadDocuments()]);
+    await loadUsers();
     router.refresh(); // refresh the overview numbers
-  }
-
-  async function deleteDocument(document: AdminDocument) {
-    if (!window.confirm(`Delete "${document.filename}" (owner: ${document.owner})? This cannot be undone.`)) return;
-    setBusy(true);
-    setDocumentsStatus("");
-    const response = await requestJson<{ deleted: string }>(
-      `/api/admin/documents/${encodeURIComponent(document.file_id)}`,
-      { method: "DELETE" },
-      "Could not delete the document.",
-    );
-    setBusy(false);
-    if (!response.ok) {
-      if (!handleAuthFailure(response.status)) setDocumentsStatus(response.message);
-      return;
-    }
-    setDocumentsStatus(`Deleted ${document.filename}.`);
-    await loadDocuments();
-    router.refresh();
   }
 
   return (
@@ -183,31 +139,6 @@ export default function AdminConsole({ currentUsername }: { currentUsername: str
             </div>
           )}
           {usersStatus && <p className="status" role="status">{usersStatus}</p>}
-        </div>
-      </section>
-
-      <section className="section" aria-label="Document management">
-        <p className="kicker">Document and system management</p>
-        <div className="panel">
-          <div><h2>Personal documents</h2><p>The users&apos; own workspace documents: file names and owners only. Document content stays private to its owner; deleting removes the file from search and answers. Project files are project data and are not shown here.</p></div>
-          {documents === null ? <p className="empty">Loading documents...</p> : documents.length === 0 ? <p className="empty">No documents yet.</p> : (
-            <div className="table-scroll">
-              <table className="data-table">
-                <thead><tr><th>Document</th><th>Owner</th><th>Uploaded</th><th><span className="sr-only">Actions</span></th></tr></thead>
-                <tbody>
-                  {documents.map((document) => (
-                    <tr key={document.file_id}>
-                      <td>{document.filename}</td>
-                      <td>{document.owner}</td>
-                      <td>{formatDate(document.upload_date)}</td>
-                      <td><button type="button" className="button-quiet" disabled={busy} onClick={() => deleteDocument(document)}>Delete</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {documentsStatus && <p className="status" role="status">{documentsStatus}</p>}
         </div>
       </section>
     </div>

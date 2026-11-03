@@ -35,13 +35,11 @@ def no_ai_pipeline(client, monkeypatch):
     expected (Stage 3), so the project indexer is a fake that records the request."""
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("The PERT-CPM must not be parsed, embedded or indexed into the personal documents.")
+        pytest.fail("The PERT-CPM upload must not be embedded (the project records are indexed separately).")
 
     indexer = RecordingProjectIndexer()
     app.dependency_overrides[routes.get_project_indexer] = lambda: indexer
-    app.dependency_overrides[routes.get_parser_service] = forbidden
     app.dependency_overrides[routes.get_embedding_service] = forbidden
-    monkeypatch.setattr(routes, "DocumentIngestionService", forbidden)
     return indexer
 
 
@@ -78,7 +76,6 @@ async def test_upload_is_stored_unchanged_without_parsing_embedding_or_indexing(
     assert document.document_type == "pert_cpm"
     assert str(document.project_id) == project_id
     assert (storage.root / document.storage_key).read_bytes() == PDF
-    assert not vector_store.collection_exists()  # not indexed into the personal documents
     assert no_ai_pipeline.synced == [project_id]  # the project's records are re-indexed
 
 
@@ -188,6 +185,7 @@ async def test_image_opens_in_the_browser_and_office_files_download(client, peop
 
 async def test_another_user_cannot_delete_the_managers_pert_cpm(client, people, project_id, storage) -> None:  # noqa: F811
     file_id = (await upload(client, people["headers"]["ana"], project_id)).json()["file_id"]
+    # The former personal document endpoints are gone (NEW-11): no route deletes a project file.
     response = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])
     assert response.status_code == 404
     assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"]["pedro"])).content == PDF

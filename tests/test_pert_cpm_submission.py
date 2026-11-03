@@ -40,13 +40,11 @@ def no_ai_pipeline(client, monkeypatch):
     expected (Stage 3), so the project indexer is a fake that records the request."""
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("The PERT-CPM must not be parsed, embedded or indexed into the personal documents.")
+        pytest.fail("The PERT-CPM upload must not be embedded (the project records are indexed separately).")
 
     indexer = RecordingProjectIndexer()
     app.dependency_overrides[routes.get_project_indexer] = lambda: indexer
-    app.dependency_overrides[routes.get_parser_service] = forbidden
     app.dependency_overrides[routes.get_embedding_service] = forbidden
-    monkeypatch.setattr(routes, "DocumentIngestionService", forbidden)
     return indexer
 
 
@@ -89,7 +87,6 @@ async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, sto
     assert members == []  # managers open every project; members are assigned afterwards
     assert document.project_id == project.id and document.document_type == "pert_cpm"
     assert stored(storage) == [PDF]  # original file, unchanged
-    assert not vector_store.collection_exists()  # not indexed into the personal documents
     assert no_ai_pipeline.synced == [body["id"]]  # the project's records are re-indexed
 
 

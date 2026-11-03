@@ -6,19 +6,15 @@ import rag_backend.main as main
 from rag_backend.api import routes
 
 
-class ExplodingLLM:
-    def answer_question(self, query, contexts):
-        raise RuntimeError("password=hunter2 at postgresql://admin@db:5432 /srv/app/secret.py")
+def exploding(**_):
+    raise RuntimeError("password=hunter2 at postgresql://admin@db:5432 /srv/app/secret.py")
 
 
-async def test_unexpected_error_returns_generic_json(client, users) -> None:
+async def test_unexpected_error_returns_generic_json(client, users, monkeypatch) -> None:
     headers = await login(client, "alice")
-    await client.post(
-        "/api/v1/documents/ingest", headers=headers, files={"file": ("a.txt", b"site diary")}
-    )
-    main.app.dependency_overrides[routes.get_llm_service] = ExplodingLLM
+    monkeypatch.setattr(routes, "DashboardResponse", exploding)
 
-    response = await client.post("/api/v1/query", headers=headers, json={"query": "site diary"})
+    response = await client.get("/api/v1/dashboards/site-engineer", headers=headers)
     assert response.status_code == 500
     assert response.headers["content-type"].startswith("application/json")
     assert response.json() == {"detail": main.INTERNAL_ERROR_MESSAGE}

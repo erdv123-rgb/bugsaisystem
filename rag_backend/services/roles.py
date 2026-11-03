@@ -18,10 +18,6 @@ ALL_ROLES: tuple[str, ...] = (PENDING, *ASSIGNED_ROLES)
 # schedule, progress and weather. The admin manages accounts and security only and never sees
 # project data; "pending" has no access at all.
 WORKSPACE_ROLES: tuple[str, ...] = (SITE_ENGINEER, CONTRACTOR, MANAGER)
-# Roles that may use the personal document workspace (upload, list, ask about and delete their
-# own documents). Contractors only view their projects, so they have none.
-DOCUMENT_WORKSPACE_ROLES: tuple[str, ...] = (ADMIN, SITE_ENGINEER, MANAGER)
-
 # Roles that open every project, create projects and see the full project list.
 PROJECT_ADMIN_ROLES: tuple[str, ...] = (MANAGER,)
 # Roles that may delete a whole project with ALL its data (members, PERT-CPM, revisions,

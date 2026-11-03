@@ -17,7 +17,7 @@ describe("deleting a user account (admin console)", () => {
   it("says what is removed, what is kept, and that deactivating only suspends", () => {
     const prompt = deletionPrompt("pedro");
     assert.match(prompt, /^Delete the account "pedro"\?/);
-    assert.match(prompt, /memberships, notifications, sessions and personal documents are removed/);
+    assert.match(prompt, /memberships, notifications and sessions are removed/);
     assert.match(prompt, /project history \(files, schedules, logbooks, progress, letters\) stays with the username/);
     assert.match(prompt, /Deactivate the account instead to only suspend it/);
     assert.match(prompt, /Type pedro to confirm\.$/);
@@ -25,8 +25,8 @@ describe("deleting a user account (admin console)", () => {
 
   it("reports what was removed", () => {
     assert.equal(
-      deletionSummary("pedro", { memberships: 1, notifications: 2, letters_kept: 1, documents: 0 }),
-      "Deleted pedro: 1 membership, 2 notifications, 1 letter kept, 0 personal documents.",
+      deletionSummary("pedro", { memberships: 1, notifications: 2, letters_kept: 1 }),
+      "Deleted pedro: 1 membership, 2 notifications, 1 letter kept.",
     );
   });
 

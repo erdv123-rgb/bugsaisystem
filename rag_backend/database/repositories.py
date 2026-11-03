@@ -31,22 +31,14 @@ from rag_backend.database.models import (
 from rag_backend.services.progress import NOTIFIED_STATUSES
 from rag_backend.services.roles import ADMIN, NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
 
-# Project files (any document_type: the PERT-CPM baseline and revisions, Daily Logbook scans)
-# are managed on the project pages and removed only with their project (or, for an unverified
-# logbook, with that logbook), so they are not part of the uploader's document Q&A workspace.
-_WORKSPACE_DOCUMENT = DocumentMetadata.document_type.is_(None)
+# Every document is a project file (PERT-CPM baseline and revisions, Daily Logbook scans),
+# managed on the project pages. The former personal documents (no document_type) of the
+# document Q&A were removed in NEW-11 (migration 0023).
 
 
 class DocumentMetadataRepository:
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-
-    async def create_document(self, filename: str, user_id: str) -> DocumentMetadata:
-        document = DocumentMetadata(filename=filename, user_id=user_id)
-        self.session.add(document)
-        await self.session.commit()
-        await self.session.refresh(document)
-        return document
 
     async def create_project_document(
         self,
@@ -96,49 +88,9 @@ class DocumentMetadataRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def get_document_by_id(
-        self, file_id: uuid.UUID, user_id: str
-    ) -> DocumentMetadata | None:
-        stmt = select(DocumentMetadata).where(
-            DocumentMetadata.file_id == file_id,
-            DocumentMetadata.user_id == user_id,
-            _WORKSPACE_DOCUMENT,
-        )
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
-    async def list_documents(self, user_id: str) -> list[DocumentMetadata]:
-        stmt = (
-            select(DocumentMetadata)
-            .where(DocumentMetadata.user_id == user_id, _WORKSPACE_DOCUMENT)
-            .order_by(DocumentMetadata.upload_date.desc(), DocumentMetadata.filename)
-        )
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
-
-    async def get_document(self, file_id: uuid.UUID) -> DocumentMetadata | None:
-        """Any owner's document (admin use only)."""
-        return await self.session.get(DocumentMetadata, file_id)
-
-    async def list_all_documents(self, limit: int = 500) -> list[DocumentMetadata]:
-        """Every user's personal workspace documents, newest first (admin use only). Project
-        files (PERT-CPM, logbook scans) are project data and never listed here."""
-        stmt = (
-            select(DocumentMetadata)
-            .where(_WORKSPACE_DOCUMENT)
-            .order_by(DocumentMetadata.upload_date.desc(), DocumentMetadata.filename)
-            .limit(limit)
-        )
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
-
-    async def count_all_documents(self) -> int:
-        """Personal workspace documents of all users (project files are not counted)."""
-        result = await self.session.execute(select(func.count()).select_from(DocumentMetadata).where(_WORKSPACE_DOCUMENT))
-        return int(result.scalar_one())
-
     async def has_documents(self, user_id: str) -> bool:
-        stmt = select(DocumentMetadata.file_id).where(DocumentMetadata.user_id == user_id, _WORKSPACE_DOCUMENT).limit(1)
+        """Whether this username uploaded any file (the project files keep the uploader's username)."""
+        stmt = select(DocumentMetadata.file_id).where(DocumentMetadata.user_id == user_id).limit(1)
         result = await self.session.execute(stmt)
         return result.first() is not None
 
@@ -1028,18 +980,9 @@ class DailyLogbookRepository:
         return {log_date: weather_clock(data) for log_date, data in (await self.verified_values(project_id)).items()}
 
 
-@dataclass(frozen=True)
-class DeletedWorkspaceFile:
-    """A personal workspace document of a deleted account, to clean up after the commit."""
-
-    file_id: uuid.UUID
-    storage_key: str | None
-
-
 class UserDeletionRepository:
-    """Deletes a user account in ONE transaction. Removed: the account, its project memberships,
-    its contractor notifications and its personal workspace documents (metadata; their vectors
-    and files are removed by the caller after the commit). Kept: all project history; it records
+    """Deletes a user account in ONE transaction. Removed: the account, its project memberships
+    and its contractor notifications. Kept: all project history (project files too); it records
     usernames (uploads, entries, reviews, links, letters), and a letter's recipient_id becomes
     NULL while the letter keeps the recipient's username."""
 
@@ -1052,13 +995,9 @@ class UserDeletionRepository:
         )
         return int(result.scalar_one())
 
-    async def delete(self, user: User) -> tuple[dict[str, int], list[DeletedWorkspaceFile]]:
+    async def delete(self, user: User) -> dict[str, int]:
         session = self.session
         try:
-            documents = (
-                await session.execute(select(DocumentMetadata).where(DocumentMetadata.user_id == user.username, _WORKSPACE_DOCUMENT))
-            ).scalars().all()
-            files = [DeletedWorkspaceFile(document.file_id, document.storage_key) for document in documents]
             counts = {
                 "memberships": (await session.execute(delete(ProjectMember).where(ProjectMember.user_id == user.id))).rowcount,
                 "notifications": (
@@ -1067,18 +1006,15 @@ class UserDeletionRepository:
                 "letters_kept": (
                     await session.execute(update(ProjectLetter).where(ProjectLetter.recipient_id == user.id).values(recipient_id=None))
                 ).rowcount,
-                "documents": len(files),
             }
             # DSS documents addressed to the user keep the username (like their letters).
             await session.execute(update(DssDocument).where(DssDocument.recipient_id == user.id).values(recipient_id=None))
-            if files:
-                await session.execute(delete(DocumentMetadata).where(DocumentMetadata.file_id.in_([f.file_id for f in files])))
             await session.execute(delete(User).where(User.id == user.id))
             await session.commit()
         except Exception:
             await session.rollback()
             raise
-        return counts, files
+        return counts
 
 
 class ProjectDeletionRepository:

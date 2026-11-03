@@ -1,6 +1,6 @@
 """Authentication: who is signed in, and rejection of unauthenticated requests."""
 
-from conftest import login, upload
+from conftest import login
 
 from rag_backend.database.repositories import UserRepository
 from rag_backend.services.auth_service import (
@@ -82,9 +82,8 @@ async def test_authenticated_request_is_accepted(client, users) -> None:
 async def test_unauthenticated_requests_are_rejected(client, users) -> None:
     for method, path, kwargs in (
         ("GET", "/api/v1/auth/me", {}),
-        ("GET", "/api/v1/documents", {}),
-        ("POST", "/api/v1/query", {"json": {"query": "anything"}}),
-        ("POST", "/api/v1/documents/ingest", {"files": {"file": ("a.txt", b"hello")}}),
+        ("GET", "/api/v1/projects/me", {}),
+        ("GET", "/api/v1/dashboards/site-engineer", {}),
     ):
         response = await client.request(method, path, **kwargs)
         assert response.status_code == 401, path
@@ -125,5 +124,7 @@ async def test_invalid_usernames_are_rejected_with_422(client, users) -> None:
 
 
 async def test_upload_requires_login_even_with_user_id_field(client, users) -> None:
-    response = await upload(client, {}, "a.txt", b"hello", data={"user_id": "alice"})
+    response = await client.post(
+        "/api/v1/projects/pert-cpm", data={"user_id": "alice"}, files={"file": ("a.pdf", b"%PDF-1.7\n")},
+    )
     assert response.status_code == 401

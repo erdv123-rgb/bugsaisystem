@@ -11,7 +11,7 @@ import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from conftest import login, upload
+from conftest import login
 from sqlalchemy import func, select
 
 import rag_backend.main as main
@@ -275,12 +275,14 @@ async def test_email_linked_to_other_google_account_is_rejected(client, google, 
     assert await count_users(session_factory) == 1
 
 
-async def test_new_username_never_inherits_legacy_documents(client, google, session_factory) -> None:
-    # Documents stored under "juan" before accounts existed must not go to a new user.
-    from rag_backend.database.repositories import DocumentMetadataRepository
+async def test_new_username_never_inherits_an_uploaders_name(client, google, session_factory) -> None:
+    # Files kept with project data under "juan" (an account deleted since) must not appear as a
+    # new user's uploads.
+    from rag_backend.database.models import DocumentMetadata
 
     async with session_factory() as session:
-        await DocumentMetadataRepository(session).create_document("old.pdf", "juan")
+        session.add(DocumentMetadata(filename="old.pdf", user_id="juan"))
+        await session.commit()
     response = await google_sign_in(client, google)
     assert response.json()["username"] == "juan-2"
 
@@ -391,25 +393,14 @@ async def test_callback_requires_api_key_when_configured(client, google, monkeyp
 async def test_google_session_works_with_existing_middleware(client, google, session_factory, users) -> None:
     juan = await register(client, google)
     # Pending: signed in, but no workspace.
-    assert (await client.get("/api/v1/documents", headers=bearer(juan))).status_code == 403
+    assert (await client.get("/api/v1/projects/me", headers=bearer(juan))).status_code == 403
 
     async with session_factory() as session:
         repository = UserRepository(session)
         await repository.update_user(await repository.get_by_username("juan"), role="site_engineer")
 
     # Same session, now with the role from the database.
-    upload_response = await upload(client, bearer(juan), "juan-notes.txt", b"juan rebar schedule notes")
-    assert upload_response.status_code == 200
-    assert upload_response.json()["user_id"] == "juan"
-
+    assert (await client.get("/api/v1/projects/me", headers=bearer(juan))).json() == []
+    assert (await client.get("/api/v1/auth/me", headers=bearer(juan))).json()["role"] == "site_engineer"
     alice = await login(client, "alice")
-    alice_docs = (await client.get("/api/v1/documents", headers=alice)).json()
-    assert alice_docs == []
-    blocked = await client.post(
-        "/api/v1/query",
-        headers=alice,
-        json={"query": "rebar", "file_id": upload_response.json()["file_id"]},
-    )
-    assert blocked.status_code == 404
-    query = await client.post("/api/v1/query", headers=alice, json={"query": "juan rebar schedule"})
-    assert "juan rebar schedule notes" not in query.json()["contexts"]
+    assert (await client.get("/api/v1/auth/me", headers=alice)).json()["username"] == "alice"

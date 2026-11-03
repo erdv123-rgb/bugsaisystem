@@ -1,17 +1,10 @@
 // Shapes of the backend responses used by the pages.
 
-export type DocumentSummary = {
-  file_id: string;
-  filename: string;
-  upload_date: string;
-};
-
 export type AdminOverview = {
   users_total: number;
   users_by_role: Record<string, number>;
   pending_users: number;
   inactive_users: number;
-  documents_total: number;
   vector_store: "ok" | "unavailable";
 };
 
@@ -20,7 +13,6 @@ export type DashboardData = {
   username: string;
   role: string;
   name: string | null;
-  documents: DocumentSummary[] | null;
   admin: AdminOverview | null;
 };
 
@@ -37,10 +29,4 @@ export type ProjectSummary = {
   status: "planning" | "ongoing" | "on_hold" | "completed" | "cancelled";
   created_at: string;
   updated_at: string;
-};
-
-export type InsightGroup = {
-  title: string;
-  description: string;
-  questions: string[];
 };

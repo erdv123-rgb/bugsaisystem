@@ -83,7 +83,6 @@ async def test_a_manager_uploads_the_baseline_of_a_project_created_without_one(c
 
     # The original file is kept byte for byte, and nothing was parsed or indexed.
     assert (storage.root / row.storage_key).read_bytes() == PDF
-    assert not vector_store.collection_exists()
     # The manager is the uploader, so no "PERT-CPM uploaded" alert is created.
     async with session_factory() as session:
         assert (await session.execute(select(func.count()).select_from(ManagerAlert))).scalar_one() == 0
@@ -156,21 +155,17 @@ async def test_existing_file_validation_applies(client, people, project_id, stor
     assert stored_files(storage) == []
 
 
-async def test_the_baseline_cannot_be_deleted_from_the_document_workspace(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+async def test_the_baseline_is_deleted_only_with_its_project(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
     file_id = (await upload_pert(client, people["headers"]["ana"], project_id)).json()["file_id"]
-    # Not listed in the uploader's workspace, and the uploader cannot delete it there.
-    assert (await client.get("/api/v1/documents", headers=people["headers"]["ana"])).json() == []
-    response = await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["ana"])
-    assert response.status_code == 409
-    assert response.json()["detail"] == "This file belongs to a project and can only be managed from the project page."
-    # Another user gets the same 404 as for a missing document.
-    assert (await client.delete(f"/api/v1/documents/{file_id}", headers=people["headers"]["juan"])).status_code == 404
-    # Project files are project data: the admin documents page neither lists nor deletes them.
-    maria = people["headers"]["maria"]
-    assert (await client.get("/api/v1/admin/documents", headers=maria)).json() == []
-    assert (await client.delete(f"/api/v1/admin/documents/{file_id}", headers=maria)).status_code == 404
+    # The former personal document endpoints are gone (NEW-11): no route deletes a project file.
+    ana, maria = people["headers"]["ana"], people["headers"]["maria"]
+    for method, path, headers in (
+        ("GET", "/api/v1/documents", ana), ("DELETE", f"/api/v1/documents/{file_id}", ana), ("POST", "/api/v1/query", ana),
+        ("GET", "/api/v1/admin/documents", maria), ("DELETE", f"/api/v1/admin/documents/{file_id}", maria),
+    ):
+        assert (await client.request(method, path, headers=headers)).status_code in (404, 405), path
     overview = (await client.get("/api/v1/dashboards/admin", headers=maria)).json()["admin"]
-    assert overview["documents_total"] == 0  # project files are not counted either
+    assert "documents_total" not in overview
 
     assert len(stored_files(storage)) == 1
     async with session_factory() as session:

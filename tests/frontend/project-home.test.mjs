@@ -83,7 +83,7 @@ describe("project homepage pages", () => {
   it("keeps the admin dashboard as it was", () => {
     const page = source("src/app/dashboard/admin/page.tsx");
     assert.match(page, /AdminConsole/);
-    assert.match(page, /DocumentWorkspace/);
+    assert.doesNotMatch(page, /DocumentWorkspace/);
     assert.doesNotMatch(page, /ProjectHome/);
   });
 });

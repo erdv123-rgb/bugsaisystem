@@ -25,8 +25,7 @@ class Settings(BaseSettings):
 
     qdrant_url: str = Field(alias="QDRANT_URL")
     qdrant_api_key: str | None = Field(default=None, alias="QDRANT_API_KEY")
-    qdrant_collection: str = Field(default="documents", alias="QDRANT_COLLECTION")
-    # The project knowledge index (Stage 3): project records only, never personal documents.
+    # The project knowledge index (Stage 3): the project records (the only Qdrant collection).
     qdrant_project_collection: str = Field(default="project_records", alias="QDRANT_PROJECT_COLLECTION")
     # Pause between batches of 100 embedded project records (the Gemini free tier allows 100
     # embedded texts per minute); 0 for a provider without such a limit.
@@ -34,7 +33,6 @@ class Settings(BaseSettings):
 
     google_api_key: str = Field(alias="GOOGLE_API_KEY")
     cohere_api_key: str = Field(alias="COHERE_API_KEY")
-    llama_cloud_api_key: str = Field(alias="LLAMA_CLOUD_API_KEY")
 
     gemini_embedding_model: str = Field(
         default="models/gemini-embedding-001", alias="GEMINI_EMBEDDING_MODEL"
@@ -52,10 +50,6 @@ class Settings(BaseSettings):
     eco_office_name: str = Field(default="Engineering and Construction Office", alias="ECO_OFFICE_NAME")
     eco_official_email: str = Field(default="", alias="ECO_OFFICIAL_EMAIL")
 
-    chunk_size: int = Field(default=1200, alias="CHUNK_SIZE")
-    chunk_overlap: int = Field(default=120, alias="CHUNK_OVERLAP")
-    top_k_retrieval: int = Field(default=20, alias="TOP_K_RETRIEVAL")
-    top_k_rerank: int = Field(default=5, alias="TOP_K_RERANK")
 
     # Shared secret between the Next.js server and this backend (X-API-Key header).
     api_key: str | None = Field(default=None, alias="API_KEY")

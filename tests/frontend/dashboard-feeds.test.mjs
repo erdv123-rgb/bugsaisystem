@@ -47,7 +47,7 @@ describe("main dashboard sections by role (the backend also refuses other roles)
 
   it("keeps the existing dashboard content", () => {
     assert.match(page("admin"), /<AdminConsole currentUsername=\{data\.username\} \/>/);
-    assert.match(page("admin"), /<DocumentWorkspace/);
+    assert.doesNotMatch(page("admin"), /DocumentWorkspace/);
     // The contractor homepage is view only: no upload form, the project cards show progress.
     assert.doesNotMatch(page("contractor"), /PertCpmUpload/);
     assert.match(page("contractor"), /<ProjectHome access="projects" projects=\{projects\} loadError=\{result\.ok \? undefined : result\.message\} progress=\{progress\} \/>/);

@@ -164,10 +164,17 @@ def test_0022_follows_0021_and_matches_the_activity_model() -> None:
     assert ProjectActivity.__table__.c.bar_segments.nullable
 
 
-def test_0022_is_the_only_head() -> None:
+def test_0023_follows_0022_and_keeps_project_files() -> None:
+    migration = load("0023_remove_personal_documents.py")
+    assert migration.down_revision == load("0022_activity_bar_segments.py").revision
+    assert len(migration.revision) <= 32
+    assert migration.PERSONAL == "document_type IS NULL AND project_id IS NULL"
+
+
+def test_0023_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0022_activity_bar_segments"}
+    assert heads == {"0023_remove_personal_documents"}
