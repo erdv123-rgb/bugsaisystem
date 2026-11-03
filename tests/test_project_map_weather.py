@@ -4,13 +4,23 @@ Open-Meteo and Nominatim are replaced by httpx mock transports, so no test calls
 internet. maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 """
 
+from datetime import date
+
 import httpx
 import pytest
 
 from rag_backend.api import routes
 from rag_backend.main import app
 from rag_backend.services.geocoding_service import GeocodingUnavailableError, NominatimClient, parse_places
-from rag_backend.services.weather_advisory import weather_advisories
+from rag_backend.services.weather_advisory import (
+    ACTIVITIES_LABEL,
+    MISSING_PROJECT_DATA,
+    ScheduledActivity,
+    activities_at_risk,
+    missing_project_data,
+    weather_advisories,
+    work_setting,
+)
 from rag_backend.services.weather_service import (
     DailyForecast,
     OpenMeteoClient,
@@ -18,6 +28,8 @@ from rag_backend.services.weather_service import (
     parse_forecast,
 )
 
+from schedule_files import save_schedule
+from test_pert_cpm_submission import DETAILS, storage, submit  # noqa: F401
 from test_project_members import create_project, people  # noqa: F401
 
 LAT, LON = 17.6132, 121.727
@@ -395,3 +407,121 @@ def test_advisories_are_suggestions_not_orders() -> None:
     for note in notes:
         assert note.detail.startswith("Consider"), note.detail
         assert "postpone" not in note.detail.lower() and "cancel" not in note.detail.lower()
+
+
+# --- Activities on risky days (Stage 5) -------------------------------------------------------
+
+
+def scheduled(code: str, description: str, *, start: str = "2026-10-01", finish: str = "2026-10-31", setting: str | None = None,
+              critical: bool = False, complete: bool = False) -> ScheduledActivity:
+    return ScheduledActivity(code, description, date.fromisoformat(start), date.fromisoformat(finish), setting, critical, complete)
+
+
+def test_outdoor_and_critical_activities_are_flagged_on_days_with_notes() -> None:
+    notes = weather_advisories([day(date="2026-10-10", precipitation_sum=30.0), day(date="2026-10-11")])
+    activities = [
+        scheduled("A", "Footing concrete", setting="outdoor"),
+        scheduled("B", "Electrical rough-in", setting="indoor"),
+        scheduled("C", "Ceiling works", setting="indoor", critical=True),
+        scheduled("D", "Wall tiling", setting="mixed"),
+        scheduled("E", "Interior painting"),  # no setting and nothing outdoor in the description
+    ]
+    flagged = activities_at_risk(notes, activities)
+    # Only the day with a note; critical first, then the schedule's order. Indoor non-critical work is left out.
+    assert [(item.date, item.code) for item in flagged] == [("2026-10-10", "C"), ("2026-10-10", "A"), ("2026-10-10", "D")]
+    critical = flagged[0]
+    assert critical.is_critical and critical.setting == "indoor" and critical.risks == ("heavy-rain",)
+    assert "critical path" in critical.reason and "heavy rain forecast" in critical.reason
+    assert flagged[1].reason.startswith("Outdoor work.")
+
+
+def test_only_activities_planned_that_day_and_not_complete_are_flagged() -> None:
+    notes = weather_advisories([day(date="2026-10-10", weather_code=95)])
+    activities = [
+        scheduled("A", "Excavation", setting="outdoor", finish="2026-10-09"),  # finished before
+        scheduled("B", "Excavation", setting="outdoor", start="2026-10-11"),  # starts after
+        scheduled("C", "Excavation", setting="outdoor", start="2026-10-10", finish="2026-10-10"),
+        scheduled("D", "Excavation", setting="outdoor", complete=True),  # 100% already
+    ]
+    assert [item.code for item in activities_at_risk(notes, activities)] == ["C"]
+    assert activities_at_risk([], activities) == []
+
+
+# Item names from a real PERT-CPM (Completion of Gent's Dormitory Phase II).
+@pytest.mark.parametrize(("description", "expected"), [
+    ("Structure Excavation ( Common Soil)", "likely-outdoor"),
+    ("Embankment from Borrow (Common Soil)", "likely-outdoor"),
+    ("Metal Roofing (Roof Sheets, Bended Materials and Insulation Foam)", "likely-outdoor"),
+    ("Catch Basin and Concrete Drainage", "likely-outdoor"),
+    ("Aluminum Cladding", "likely-outdoor"),
+    ("Main Pumping Station-Pump House", "likely-outdoor"),
+    ("Rental of Steel Formworks and Steel Scaffoldings", "not-set"),
+    ("Mobilization/ Demobilization", "not-set"),
+    ("Permits and Licenses", "not-set"),
+    ("Phenolic Board (Toilet Partition)", "not-set"),
+    ("STRUCTURE EXCAVATION (COMMON SOIL)", "likely-outdoor"),
+    ("Structural Concrete, Class A, 28 days", "likely-outdoor"),
+    ("Reinforcing Steel (Deformed), Grade 60", "likely-outdoor"),
+    ("Clearing and Grubbing", "likely-outdoor"),
+    ("Roofing (Pre-painted Rib Type)", "likely-outdoor"),
+    ("Ceiling (Metal Frame, Gypsum Board)", "not-set"),
+    ("Glazed Tiles", "not-set"),
+    ("Wires and Wiring Devices", "not-set"),
+])
+def test_outdoor_work_is_recognised_from_the_description_only_without_a_setting(description, expected) -> None:
+    assert work_setting(scheduled("X", description)) == expected
+    # The file's work setting always wins.
+    assert work_setting(scheduled("X", description, setting="indoor")) == "indoor"
+
+
+def test_likely_outdoor_is_said_to_come_from_the_description() -> None:
+    flagged = activities_at_risk(weather_advisories([day(date="2026-10-10", wind_speed_max=50.0)]), [scheduled("A", "Roofing works")])
+    assert flagged[0].setting == "likely-outdoor"
+    assert flagged[0].reason.startswith("Likely outdoor work (from its description).")
+    assert "strong wind forecast" in flagged[0].reason
+    for word in ("postpone", "cancel", "stop", "must"):
+        assert word not in flagged[0].reason.lower()
+
+
+def test_activities_are_dropped_from_what_the_notes_do_not_consider_once_a_schedule_exists() -> None:
+    assert missing_project_data(False) == list(MISSING_PROJECT_DATA)
+    assert ACTIVITIES_LABEL in missing_project_data(False)
+    assert ACTIVITIES_LABEL not in missing_project_data(True)
+    assert len(missing_project_data(True)) == len(MISSING_PROJECT_DATA) - 1
+
+
+async def test_weather_notes_list_the_projects_activities_on_risky_days(client, people, weather, storage) -> None:  # noqa: F811
+    response = await submit(client, people["headers"]["ana"], details={**DETAILS, "project_code": "PRJ-W8"})
+    assert response.status_code == 201, response.text
+    project = response.json()["id"]
+    before = (await client.get(weather_url(project), headers=people["headers"]["ana"])).json()
+    assert before["has_schedule"] is False and before["activities_at_risk"] == []
+    assert ACTIVITIES_LABEL in before["missing_project_data"]
+
+    # No dependencies: every activity starts on the project start date (5 Jan 2026); the forecast is 10-16 Oct.
+    saved = await save_schedule(client, people["headers"]["ana"], project, [
+        {"code": "A", "description": "Structure excavation", "duration_days": 300, "work_setting": "outdoor"},
+        {"code": "B", "description": "Roofing works", "duration_days": 300},
+        {"code": "C", "description": "Electrical rough-in", "duration_days": 300, "work_setting": "indoor"},
+        {"code": "D", "description": "Clearing and grubbing", "duration_days": 200, "work_setting": "outdoor"},  # ends in July
+    ])
+    assert saved.status_code == 200, saved.text
+    await assign_member(client, people, project, "pedro")
+
+    body = (await client.get(weather_url(project), headers=people["headers"]["ana"])).json()
+    assert body["has_schedule"] is True
+    assert ACTIVITIES_LABEL not in body["missing_project_data"]
+    days_with_notes = {note["date"] for note in body["advisories"]}
+    flagged = body["activities_at_risk"]
+    assert {item["date"] for item in flagged} == days_with_notes
+    for day_with_note in days_with_notes:
+        assert [(item["code"], item["setting"]) for item in flagged if item["date"] == day_with_note] == [("A", "outdoor"), ("B", "likely-outdoor")]
+
+    # The contractor sees the forecast only, as before.
+    contractor = (await client.get(weather_url(project), headers=people["headers"]["pedro"])).json()
+    assert contractor["advisories"] is None and contractor["activities_at_risk"] is None and contractor["has_schedule"] is None
+
+
+async def assign_member(client, people, project: str, username: str) -> None:  # noqa: F811
+    response = await client.post(f"/api/v1/projects/{project}/members", json={"user_id": people["ids"][username]}, headers=people["headers"]["ana"])
+    assert response.status_code == 201, response.text

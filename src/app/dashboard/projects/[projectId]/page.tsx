@@ -129,7 +129,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
         />
 
         {weather.status === "ok" && weather.advisories !== null && (
-          <WeatherNotes advisories={weather.advisories} missing={weather.missing_project_data} />
+          <WeatherNotes advisories={weather.advisories} activities={weather.activities_at_risk} hasSchedule={weather.has_schedule === true} missing={weather.missing_project_data} />
         )}
 
         {showMemoranda && memoranda && (
