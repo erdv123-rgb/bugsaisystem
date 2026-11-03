@@ -11,6 +11,8 @@ export const AUTH_ERROR_MESSAGES = {
   account_conflict: "This email address is already linked to a different Google account. Please contact the administrator.",
   account_inactive: "Your account has been deactivated. Please contact the administrator.",
   google_not_configured: "Google sign-in is not set up yet. Please contact the administrator.",
+  account_locked: "Account temporarily locked after too many wrong passwords. Try again in a moment.",
+  too_many_attempts: "Too many sign-in attempts from your network. Try again in a minute.",
 } as const;
 
 export type AuthErrorCode = keyof typeof AUTH_ERROR_MESSAGES;

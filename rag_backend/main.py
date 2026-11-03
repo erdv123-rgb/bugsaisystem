@@ -11,6 +11,7 @@ from sqlalchemy import text
 from rag_backend.api.routes import get_vector_store_service, router as rag_router
 from rag_backend.database.postgres import SessionLocal
 from rag_backend.config.settings import get_settings
+from rag_backend.services.audit import run_cleanup_daily
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,12 @@ async def lifespan(_: FastAPI):
             "Google sign-in is disabled: set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and "
             "GOOGLE_REDIRECT_URI together."
         )
-    yield
+    # Audit entries older than AUDIT_RETENTION_DAYS and ended sessions: at start, then daily.
+    cleanup = asyncio.create_task(run_cleanup_daily(SessionLocal))
+    try:
+        yield
+    finally:
+        cleanup.cancel()
 
 
 app = FastAPI(title="Document RAG Backend", version="1.0.0", lifespan=lifespan)

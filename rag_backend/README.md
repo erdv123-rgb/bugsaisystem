@@ -269,12 +269,39 @@ docker compose exec backend python -m rag_backend.manage_users set-email ana ana
 docker compose exec backend python -m rag_backend.manage_users set-password maria
 docker compose exec backend python -m rag_backend.manage_users deactivate pedro
 docker compose exec backend python -m rag_backend.manage_users activate pedro
+docker compose exec backend python -m rag_backend.manage_users unlock pedro
 docker compose exec backend python -m rag_backend.manage_users list
 ```
 
 Administrators can also do this on the admin dashboard (`/dashboard/admin`), which uses
 the admin API: `GET /api/admin/users` and `PATCH /api/admin/users/<username>` with
 `{"role": "manager"}` or `{"is_active": false}`.
+
+### Security monitoring (Stage 7)
+
+- **Audit log** (`audit_log`): who, when, IP, action and target for sign-ins (success and
+  failure), sign-outs, account changes (created, deleted, activated, deactivated, role),
+  project created/deleted, members changed, PERT-CPM uploaded/re-imported, logbook verified,
+  line matches approved/changed/rejected, memoranda sent/deleted, weekly/monthly reports
+  generated/deleted, contract values changed and sessions ended by an admin. Entries older
+  than `AUDIT_RETENTION_DAYS` are deleted at backend start and daily.
+- **Sessions** (`user_sessions`): every token carries its session id; signing out or
+  "Log out" by an admin ends it at once. Tokens from before migration 0025 are refused
+  (everyone signs in once more).
+- **Lockout**: `LOCKOUT_MAX_ATTEMPTS` wrong passwords in a row lock the account for
+  `LOCKOUT_SECONDS` (423, "Account temporarily locked, try again in N seconds."). Google
+  sign-in respects the lock. The admin can unlock early (Security panel or `manage_users unlock`).
+- **Rate limits** (in memory, per backend process): `LOGIN_RATE_LIMIT_PER_MINUTE` sign-in
+  attempts per client IP and `API_RATE_LIMIT_PER_MINUTE` requests per user (429 with
+  `Retry-After`).
+- **Client IP**: the Next.js server sends it as `X-Client-IP` (right-most `X-Forwarded-For`
+  entry); the backend reads it only on requests with a valid `X-API-Key`. Put a reverse proxy
+  that overwrites `X-Forwarded-For` in front of Next.js in production, or a client can choose
+  the IP that is recorded (and so avoid the per-IP sign-in limit; the lockout and the
+  per-user limit still apply).
+- **Security panel** (admin dashboard): failed sign-ins (per account and per IP), locked
+  accounts with Unlock, active sessions with Log out, and the audit log with filters (user,
+  action, dates) and paging. No project data.
 
 Usernames are 1-64 characters (lowercase letters, digits, `.`, `-`, `_`) and are
 case-insensitive at sign-in. Passwords must be at least 10 characters. Accounts that
@@ -371,6 +398,9 @@ See `.env.example` for every setting with a description. The main ones are liste
 | `APP_ENV` | `development`, or anything else to enforce secrets |
 | `API_KEY` | Shared secret between the Next.js server and the backend |
 | `AUTH_SECRET_KEY`, `SESSION_TTL_HOURS` | Session signing key and lifetime |
+| `LOCKOUT_MAX_ATTEMPTS`, `LOCKOUT_SECONDS` | Account lockout (default 5 wrong passwords, 30 s) |
+| `LOGIN_RATE_LIMIT_PER_MINUTE`, `API_RATE_LIMIT_PER_MINUTE` | Sign-in attempts per IP and API requests per user per minute (default 10, 300) |
+| `AUDIT_RETENTION_DAYS` | Audit log retention (default 365) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Sign in with Google (optional; all three or none) |
 | `CORS_ORIGINS` | Empty by default (see Security considerations) |
 | `MAX_UPLOAD_SIZE_MB`, `ALLOWED_FILE_TYPES` | Upload limits |

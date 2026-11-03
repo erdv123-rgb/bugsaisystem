@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conftest import login
+from conftest import audit_log, login
 from rag_backend.database.models import DocumentMetadata, Project, ProjectActivity, ProjectMember
 from rag_backend.database.repositories import ProjectActivityRepository, UserRepository
 from rag_backend.services.auth_service import hash_password
@@ -109,6 +109,8 @@ async def test_saving_again_replaces_the_whole_list(client, people, storage, ses
     assert (body["activities"][0]["total_float"], body["activities"][0]["is_critical"]) == (None, False)
     assert body["summary"]["critical_path"] is None
     assert await saved_rows(session_factory, project) == [("X1", "Roofing")]
+    recorded = await audit_log(session_factory, "pert_cpm_reimported")
+    assert [(actor, target, details["activities"]) for _, actor, target, details in recorded][-1] == ("ana", project, 1)
 
 
 async def test_schedule_past_the_end_date_is_saved_with_a_warning(client, people, storage) -> None:  # noqa: F811
@@ -202,6 +204,8 @@ async def test_uploading_the_baseline_to_a_project_saves_its_schedule(client, pe
     assert response.status_code == 201, response.text
     assert response.json()["schedule_import"] == {"saved": True, "activities": 4, "problem": None}
     assert [code for code, _ in await saved_rows(session_factory, project)] == ["A", "B", "C", "D"]
+    [(_, actor, target, details)] = await audit_log(session_factory, "pert_cpm_uploaded")
+    assert (actor, target, details["kind"], details["filename"]) == ("ana", project, "baseline", "pert-cpm.csv")
 
 
 @pytest.mark.parametrize(

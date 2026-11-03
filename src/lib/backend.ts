@@ -1,7 +1,8 @@
 // Server-side only: forwards requests to the RAG backend and attaches the API key
 // and the signed-in user's session token, so neither ever ships to the browser.
 // Import this only from route handlers.
-import { cookies } from "next/headers";
+import { cookies, headers as requestHeaders } from "next/headers";
+import { clientIpFrom, clientUserAgent } from "@/lib/client-ip";
 
 export const SESSION_COOKIE = "rag_session";
 // Short-lived cookie holding the signed Google sign-in transaction (state, nonce, PKCE).
@@ -52,6 +53,15 @@ export async function getSessionToken(): Promise<string | undefined> {
   return (await cookies()).get(SESSION_COOKIE)?.value;
 }
 
+/** The browser's IP and User-Agent for the backend's audit log and sign-in limit (Stage 7). */
+async function setClientHeaders(headers: Headers): Promise<void> {
+  const incoming = await requestHeaders();
+  const ip = clientIpFrom(incoming.get("x-forwarded-for"), incoming.get("x-real-ip"));
+  const agent = clientUserAgent(incoming.get("user-agent"));
+  if (ip) headers.set("X-Client-IP", ip);
+  if (agent) headers.set("X-Client-User-Agent", agent);
+}
+
 function isTimeout(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   if (error.name === "TimeoutError" || error.name === "AbortError") return true;
@@ -64,6 +74,7 @@ export async function proxyToBackend(path: string, init: RequestInit = {}, optio
   const headers = new Headers(init.headers);
   const apiKey = process.env.API_KEY;
   if (apiKey) headers.set("X-API-Key", apiKey);
+  await setClientHeaders(headers);
   if (auth) {
     const token = await getSessionToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -106,6 +117,7 @@ export async function proxyFileFromBackend(path: string): Promise<Response> {
   const headers = new Headers();
   const apiKey = process.env.API_KEY;
   if (apiKey) headers.set("X-API-Key", apiKey);
+  await setClientHeaders(headers);
   const token = await getSessionToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 

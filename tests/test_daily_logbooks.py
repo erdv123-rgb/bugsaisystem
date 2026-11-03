@@ -17,7 +17,7 @@ from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from conftest import gemini_reply, real_model_replying
+from conftest import audit_log, gemini_reply, real_model_replying
 from rag_backend.api import routes
 from rag_backend.database.models import DailyLogbook, DocumentMetadata
 from rag_backend.main import app
@@ -402,7 +402,7 @@ async def test_a_verified_logbook_is_never_replaced(client, people, project_id, 
 # --- Review and verification --------------------------------------------------------------------
 
 
-async def test_review_and_verify_flow(client, people, project_id, storage) -> None:  # noqa: F811
+async def test_review_and_verify_flow(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
     juan = people["headers"]["juan"]
     logbook = (await upload(client, juan, project_id)).json()
     data = logbook["data"]
@@ -439,6 +439,9 @@ async def test_review_and_verify_flow(client, people, project_id, storage) -> No
     assert (await client.put(url(project_id, logbook["id"]), headers=juan, json={"data": final})).status_code == 409
     assert (await client.post(url(project_id, logbook["id"], "verify"), headers=juan, json={"data": final})).status_code == 409
     assert (await client.delete(url(project_id, logbook["id"]), headers=juan)).status_code == 409
+    # Verified once (the refused attempts are not recorded).
+    [(_, actor, target, details)] = await audit_log(session_factory, "logbook_verified")
+    assert (actor, target, details) == ("juan", logbook["id"], {"project_id": project_id, "log_date": body["log_date"]})
 
 
 @pytest.mark.parametrize("username", ["maria", "ana", "pedro"])

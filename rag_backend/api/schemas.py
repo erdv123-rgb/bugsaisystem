@@ -143,6 +143,60 @@ class DeletedUserResponse(BaseModel):
     counts: dict[str, int]
 
 
+# --- Security panel (admin only, Stage 7) ---------------------------------------------------
+
+
+class AuditLogEntryResponse(BaseModel):
+    id: str
+    created_at: datetime
+    actor: str | None
+    actor_role: str | None
+    ip_address: str | None
+    action: str
+    target_type: str | None
+    target_id: str | None
+    details: dict | None
+
+
+class AuditLogPageResponse(BaseModel):
+    entries: list[AuditLogEntryResponse]
+    total: int
+    page: int
+    page_size: int
+    actions: list[str]  # every action that can be filtered on
+
+
+class FailedLoginCount(BaseModel):
+    value: str | None  # the account (as typed) or the IP address
+    attempts: int
+    latest: datetime
+
+
+class FailedLoginsResponse(BaseModel):
+    hours: int
+    recent: list[AuditLogEntryResponse]
+    by_account: list[FailedLoginCount]
+    by_ip: list[FailedLoginCount]
+
+
+class LockedAccountResponse(BaseModel):
+    username: str
+    role: RoleName
+    locked_until: datetime
+    seconds_left: int
+
+
+class ActiveSessionResponse(BaseModel):
+    id: str
+    username: str
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+    ip_address: str | None
+    user_agent: str | None
+    current: bool  # the admin's own session (ended with Sign out, not here)
+
+
 class AdminUserUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -25,7 +25,7 @@ from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
 from sqlalchemy import select, update
 
-from conftest import gemini_reply, login, real_model_replying
+from conftest import audit_log, gemini_reply, login, real_model_replying
 from google.api_core.exceptions import DeadlineExceeded
 
 from rag_backend.api import routes
@@ -1064,6 +1064,9 @@ async def test_deleting_a_sent_memorandum_removes_its_letter_and_notification(cl
         assert await session.get(DssDocument, uuid.UUID(body["id"])) is None
         assert await session.get(ProjectLetter, uuid.UUID(letter_id)) is None
         assert (await session.execute(select(ContractorNotification).where(ContractorNotification.letter_id.isnot(None)))).scalars().all() == []
+    recorded = await audit_log(session_factory, "memorandum_sent", "memorandum_deleted")
+    assert [(action, actor, target) for action, actor, target, _ in recorded] == [("memorandum_sent", "ana", body["id"]), ("memorandum_deleted", "ana", body["id"])]
+    assert recorded[0][3]["recipient"] == "pedro" and recorded[1][3]["status"] == "sent"
 
 
 # --- Roles: only the manager ----------------------------------------------------------------------------

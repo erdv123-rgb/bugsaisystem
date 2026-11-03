@@ -22,6 +22,12 @@ from rag_backend.api.schemas import (
     AdminUserDeleteRequest,
     AdminUserUpdate,
     DeletedUserResponse,
+    ActiveSessionResponse,
+    AuditLogEntryResponse,
+    AuditLogPageResponse,
+    FailedLoginCount,
+    FailedLoginsResponse,
+    LockedAccountResponse,
     AssignableUserResponse,
     AlertSourceResponse,
     AuthProvidersResponse,
@@ -100,6 +106,9 @@ from rag_backend.config.settings import get_settings
 from rag_backend.database.errors import violates_unique
 from rag_backend.database.postgres import get_db_session, get_session_factory
 from rag_backend.database.repositories import (
+    AuditFilters,
+    AuditLogRepository,
+    UserSessionRepository,
     DailyLogbookRepository,
     DocumentMetadataRepository,
     DssDocumentRepository,
@@ -135,6 +144,8 @@ from rag_backend.database.models import (
     ProjectMember,
     ProjectSchedulePeriod,
     User,
+    UserSession,
+    AuditLogEntry,
     WeeklyReport,
     ContractChange,
     MonthlyReport,
@@ -153,10 +164,12 @@ from rag_backend.services.auth_service import (
     create_session_token,
     dummy_password_hash,
     hash_password,
+    new_session_id,
     normalize_username,
     read_password_setup_token,
     verify_password,
 )
+from rag_backend.services import audit, security
 from rag_backend.services.embedding_service import ChunkEmbeddingService
 from rag_backend.services.file_validation import (
     UploadValidationError,
@@ -314,8 +327,9 @@ from rag_backend.services.weather_service import OpenMeteoClient, WeatherUnavail
 
 logger = logging.getLogger(__name__)
 
-# Every endpoint requires the shared API key sent by the Next.js server.
-router = APIRouter(prefix="/api/v1", tags=["rag"], dependencies=[Depends(verify_api_key)])
+# Every endpoint requires the shared API key sent by the Next.js server; only then is the client's
+# IP it forwards taken (services/security.py).
+router = APIRouter(prefix="/api/v1", tags=["rag"], dependencies=[Depends(verify_api_key), Depends(security.capture_client)])
 
 
 # The clients below are thread-safe HTTP/gRPC clients without per-request state,
@@ -411,37 +425,86 @@ def get_project_index_sync(background_tasks: BackgroundTasks, indexer: ProjectIn
     return ProjectIndexSync(background_tasks, indexer)
 
 
-@router.post("/auth/login", response_model=LoginResponse)
+@router.post("/auth/login", response_model=LoginResponse, dependencies=[Depends(security.limit_sign_in)])
 async def login(
     payload: LoginRequest,
     db_session: AsyncSession = Depends(get_db_session),
 ) -> LoginResponse:
+    """Password sign-in. Every attempt is in the audit log. LOCKOUT_MAX_ATTEMPTS wrong passwords in
+    a row lock the account for LOCKOUT_SECONDS (even the right password is refused meanwhile)."""
+    settings = get_settings()
     users = UserRepository(db_session)
     # payload.username is a normalized email address or username.
     if "@" in payload.username:
         user = await users.get_by_email(payload.username)
     else:
         user = await users.get_by_username(payload.username)
+    failed = dict(actor=user.username if user else payload.username, actor_role=user.role if user else None, target_type="user")
+    if user is not None:
+        locked_for = security.lock_seconds_left(user.locked_until, local_time.now_utc())
+        if locked_for:
+            await audit.record(db_session, audit.LOGIN_FAILED, **failed, target_id=user.username, details={"method": "password", "reason": "locked"})
+            raise security.account_locked(locked_for)
     # Accounts that have not created a password yet can never sign in this way.
     stored_hash = user.password_hash if user is not None and user.password_hash else None
     password_ok = await asyncio.to_thread(
         verify_password, payload.password, stored_hash or dummy_password_hash()
     )
     if user is None or stored_hash is None or not user.is_active or not password_ok:
+        reason = "unknown_account" if user is None else "no_password" if stored_hash is None else "wrong_password" if not password_ok else "inactive"
+        locked = reason == "wrong_password" and await users.record_failed_login(
+            user, max_attempts=settings.lockout_max_attempts, lock_seconds=settings.lockout_seconds, now=local_time.now_utc()
+        )
+        await audit.record(
+            db_session, audit.LOGIN_FAILED, **failed, target_id=user.username if user else None, details={"method": "password", "reason": reason}
+        )
+        if locked:
+            await audit.record(
+                db_session, audit.ACCOUNT_LOCKED, **failed, target_id=user.username,
+                details={"attempts": settings.lockout_max_attempts, "seconds": settings.lockout_seconds},
+            )
+            raise security.account_locked(settings.lockout_seconds)
         raise HTTPException(status_code=401, detail="Incorrect username or password.")
 
-    return _session_for(user)
+    if user.failed_login_count or user.locked_until is not None:
+        await users.clear_lock(user)
+    return await _session_for(user, db_session, method="password")
 
 
-def _session_for(user: User) -> LoginResponse:
-    """Issue the application's own session token (used by every sign-in method)."""
+async def _session_for(user: User, db_session: AsyncSession, *, method: str) -> LoginResponse:
+    """Issue the application's own session token (used by every sign-in method), with its
+    user_sessions row, and record the sign-in."""
     ttl_seconds = get_settings().session_ttl_hours * 3600
+    now = local_time.now_utc()
+    user_session = await UserSessionRepository(db_session).create(
+        UserSession(
+            id=new_session_id(), user_id=user.id, username=user.username, created_at=now, last_seen_at=now,
+            expires_at=now + timedelta(seconds=ttl_seconds), ip_address=security.client_ip(), user_agent=security.client_user_agent(),
+        )
+    )
+    await audit.record(
+        db_session, audit.LOGIN_SUCCESS, user, target_type="session", target_id=user_session.id, details={"method": method}
+    )
     return LoginResponse(
-        access_token=create_session_token(user.username, user.password_hash, ttl_seconds),
+        access_token=create_session_token(user.username, user.password_hash, ttl_seconds, user_session.id),
         expires_in=ttl_seconds,
         username=user.username,
         role=user.role,
     )
+
+
+@router.post("/auth/logout")
+async def logout(
+    current_user: CurrentUser = Depends(require_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, bool]:
+    """End this session: its token is refused from now on (also if it was copied)."""
+    sessions = UserSessionRepository(db_session)
+    user_session = await sessions.get(current_user.session_id) if current_user.session_id else None
+    if user_session is not None:
+        await sessions.revoke(user_session, by=current_user.username, now=local_time.now_utc())
+    await audit.record(db_session, audit.LOGOUT, current_user, target_type="session", target_id=current_user.session_id)
+    return {"ok": True}
 
 
 @router.get("/auth/me", response_model=CurrentUserResponse)
@@ -485,6 +548,13 @@ async def google_sign_in_callback(
     token_client: GoogleTokenClient = Depends(get_google_token_client),
 ):
     settings = get_settings()
+    wait = security.sign_in_wait()
+    if wait:
+        return JSONResponse(
+            status_code=429, headers={"Retry-After": str(wait)},
+            content={"detail": security.sign_in_limited_message(wait), "error_code": security.RATE_LIMITED},
+        )
+    users = UserRepository(db_session)
     try:
         if not settings.google_oauth_enabled:
             raise not_configured()
@@ -502,12 +572,25 @@ async def google_sign_in_callback(
         identity = validate_id_token(
             id_token, client_id=settings.google_client_id, nonce=transaction["nonce"]
         )
-        user = await resolve_google_user(
-            UserRepository(db_session), DocumentMetadataRepository(db_session), identity
-        )
+        known = await users.get_by_google_subject(identity.subject) or (identity.email and await users.get_by_email(identity.email))
+        user = await resolve_google_user(users, DocumentMetadataRepository(db_session), identity)
     except GoogleSignInError as error:
         return _google_error(error)
 
+    if not known:
+        await audit.record(
+            db_session, audit.ACCOUNT_CREATED, user, target_type="user", target_id=user.username, details={"source": "google", "role": user.role}
+        )
+    # Google sign-in respects the lockout of the password sign-in.
+    locked_for = security.lock_seconds_left(user.locked_until, local_time.now_utc())
+    if locked_for:
+        await audit.record(
+            db_session, audit.LOGIN_FAILED, user, target_type="user", target_id=user.username, details={"method": "google", "reason": "locked"}
+        )
+        return JSONResponse(
+            status_code=423, headers={"Retry-After": str(locked_for)},
+            content={"detail": security.locked_message(locked_for), "error_code": security.ACCOUNT_LOCKED},
+        )
     if not user.password_hash:
         # First Google sign-in (or an account created with --google-only): the user must
         # create a password for this system before any session is issued.
@@ -518,7 +601,7 @@ async def google_sign_in_callback(
             email=user.email,
         )
     # Same session as a password sign-in. The role comes from the database.
-    return _session_for(user)
+    return await _session_for(user, db_session, method="google")
 
 
 def _setup_error(error_code: str, message: str, status_code: int) -> JSONResponse:
@@ -563,7 +646,7 @@ async def password_setup_info(
     return PasswordSetupInfoResponse(username=user.username, email=user.email)
 
 
-@router.post("/auth/password-setup", response_model=LoginResponse)
+@router.post("/auth/password-setup", response_model=LoginResponse, dependencies=[Depends(security.limit_sign_in)])
 async def password_setup(
     payload: PasswordSetupRequest,
     db_session: AsyncSession = Depends(get_db_session),
@@ -579,7 +662,7 @@ async def password_setup(
         return error
     password_hash = await asyncio.to_thread(hash_password, payload.password)
     user = await users.update_user(user, password_hash=password_hash)
-    return _session_for(user)
+    return await _session_for(user, db_session, method="password_setup")
 
 
 def _admin_summary(user: User) -> AdminUserSummary:
@@ -627,7 +710,13 @@ async def admin_update_user(
             detail="You cannot change your own role or deactivate your own account.",
         )
 
+    before_role, before_active = target.role, target.is_active
     updated = await users.update_user(target, role=payload.role, is_active=payload.is_active)
+    on_user = dict(target_type="user", target_id=updated.username)
+    if updated.role != before_role:
+        await audit.record(db_session, audit.ROLE_CHANGED, current_user, **on_user, details={"from": before_role, "to": updated.role})
+    if updated.is_active != before_active:
+        await audit.record(db_session, audit.ACCOUNT_ACTIVATED if updated.is_active else audit.ACCOUNT_DEACTIVATED, current_user, **on_user)
     return _admin_summary(updated)
 
 
@@ -664,12 +753,161 @@ async def admin_delete_user(
         logger.exception("Deleting user %s failed; nothing was removed", deleted)
         raise HTTPException(status_code=500, detail="The account could not be deleted. Nothing was removed; please try again.") from None
 
-    # Stage 7 turns this into a proper audit log.
     logger.info(
         "User %s (%s) deleted by %s at %s: %s", deleted, role, current_user.username,
         datetime.now(timezone.utc).isoformat(), ", ".join(f"{name} {count}" for name, count in counts.items()),
     )
+    await audit.record(db_session, audit.ACCOUNT_DELETED, current_user, target_type="user", target_id=deleted, details={"role": role, **counts})
     return DeletedUserResponse(username=deleted, counts=counts)
+
+
+# --- Security panel (admin only, Stage 7) ----------------------------------------------------
+# Failed sign-ins, locked accounts (Unlock), the audit log and the active sessions (Log out).
+# Accounts and security only: no project data is returned here.
+
+AUDIT_PAGE_SIZE_MAX = 100
+FAILED_LOGINS_SHOWN = 50
+
+
+def _audit_entry_response(entry: AuditLogEntry) -> AuditLogEntryResponse:
+    return AuditLogEntryResponse(
+        id=str(entry.id), created_at=security.aware(entry.created_at), actor=entry.actor, actor_role=entry.actor_role,
+        ip_address=entry.ip_address, action=entry.action, target_type=entry.target_type, target_id=entry.target_id, details=entry.details,
+    )
+
+
+async def _admin_target(username: str, db_session: AsyncSession) -> User:
+    try:
+        target = await UserRepository(db_session).get_by_username(normalize_username(username))
+    except ValueError:
+        target = None
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+    return target
+
+
+@router.post("/admin/users/{username}/unlock", response_model=AdminUserSummary)
+async def admin_unlock_user(
+    username: str,
+    current_user: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> AdminUserSummary:
+    """End an account's lock before LOCKOUT_SECONDS have passed (its count of wrong passwords too)."""
+    target = await _admin_target(username, db_session)
+    was_locked = security.lock_seconds_left(target.locked_until, local_time.now_utc()) > 0
+    await UserRepository(db_session).clear_lock(target)
+    if was_locked:
+        await audit.record(db_session, audit.ACCOUNT_UNLOCKED, current_user, target_type="user", target_id=target.username)
+    return _admin_summary(target)
+
+
+@router.get("/admin/security/failed-logins", response_model=FailedLoginsResponse)
+async def admin_failed_logins(
+    hours: int = Query(default=24, ge=1, le=24 * 30),
+    _: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> FailedLoginsResponse:
+    """The latest failed sign-ins, and their counts per account and per IP over the last `hours`."""
+    since = local_time.now_utc() - timedelta(hours=hours)
+    log = AuditLogRepository(db_session)
+    recent, _ = await log.page(AuditFilters(action=audit.LOGIN_FAILED, since=since), offset=0, limit=FAILED_LOGINS_SHOWN)
+
+    def counts(rows) -> list[FailedLoginCount]:
+        return [FailedLoginCount(value=value, attempts=n, latest=security.aware(latest)) for value, n, latest in rows]
+
+    return FailedLoginsResponse(
+        hours=hours,
+        recent=[_audit_entry_response(entry) for entry in recent],
+        by_account=counts(await log.count_by(AuditLogEntry.actor, audit.LOGIN_FAILED, since, FAILED_LOGINS_SHOWN)),
+        by_ip=counts(await log.count_by(AuditLogEntry.ip_address, audit.LOGIN_FAILED, since, FAILED_LOGINS_SHOWN)),
+    )
+
+
+@router.get("/admin/security/locked", response_model=list[LockedAccountResponse])
+async def admin_locked_accounts(
+    _: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[LockedAccountResponse]:
+    now = local_time.now_utc()
+    return [
+        LockedAccountResponse(
+            username=user.username, role=user.role, locked_until=security.aware(user.locked_until),
+            seconds_left=security.lock_seconds_left(user.locked_until, now),
+        )
+        for user in await UserRepository(db_session).list_locked(now)
+    ]
+
+
+@router.get("/admin/audit", response_model=AuditLogPageResponse)
+async def admin_audit_log(
+    user: str | None = Query(default=None, max_length=320),
+    action: str | None = Query(default=None, max_length=64),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    page: int = Query(default=1, ge=1, le=100_000),
+    page_size: int = Query(default=50, ge=1, le=AUDIT_PAGE_SIZE_MAX),
+    _: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> AuditLogPageResponse:
+    """The audit log, newest first. user: what the user did or what was done to their account;
+    date_from/date_to: Manila dates, both included."""
+    if action and action not in audit.ACTIONS:
+        raise HTTPException(status_code=422, detail="Unknown action.")
+    if date_from and date_to and date_to < date_from:
+        raise HTTPException(status_code=422, detail="The end date is before the start date.")
+
+    def manila_midnight(day: date) -> datetime:
+        return datetime(day.year, day.month, day.day, tzinfo=local_time.MANILA).astimezone(timezone.utc)
+
+    filters = AuditFilters(
+        user=(user or "").strip().lower() or None,
+        action=action or None,
+        since=manila_midnight(date_from) if date_from else None,
+        until=manila_midnight(date_to + timedelta(days=1)) if date_to else None,
+    )
+    entries, total = await AuditLogRepository(db_session).page(filters, offset=(page - 1) * page_size, limit=page_size)
+    return AuditLogPageResponse(
+        entries=[_audit_entry_response(entry) for entry in entries], total=total, page=page, page_size=page_size, actions=list(audit.ACTIONS),
+    )
+
+
+def _session_response(user_session: UserSession, current_user: CurrentUser) -> ActiveSessionResponse:
+    return ActiveSessionResponse(
+        id=user_session.id, username=user_session.username, created_at=security.aware(user_session.created_at),
+        last_seen_at=security.aware(user_session.last_seen_at), expires_at=security.aware(user_session.expires_at),
+        ip_address=user_session.ip_address, user_agent=user_session.user_agent, current=user_session.id == current_user.session_id,
+    )
+
+
+@router.get("/admin/sessions", response_model=list[ActiveSessionResponse])
+async def admin_active_sessions(
+    current_user: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[ActiveSessionResponse]:
+    sessions = await UserSessionRepository(db_session).list_active(local_time.now_utc())
+    return [_session_response(user_session, current_user) for user_session in sessions]
+
+
+@router.post("/admin/sessions/{session_id}/revoke", response_model=ActiveSessionResponse)
+async def admin_end_session(
+    session_id: str,
+    current_user: CurrentUser = Depends(require_admin),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ActiveSessionResponse:
+    """"Log out": the session ends at once (its next request is refused). Other sessions of the
+    user stay; the account is not changed."""
+    sessions = UserSessionRepository(db_session)
+    now = local_time.now_utc()
+    user_session = await sessions.get(session_id[:64])
+    if user_session is None or user_session.revoked_at is not None or security.aware(user_session.expires_at) <= now:
+        raise HTTPException(status_code=404, detail="This session has already ended.")
+    if user_session.id == current_user.session_id:
+        raise HTTPException(status_code=409, detail="This is your own session. Use Sign out instead.")
+    await sessions.revoke(user_session, by=current_user.username, now=now)
+    await audit.record(
+        db_session, audit.SESSION_ENDED, current_user, target_type="session", target_id=user_session.id, details={"username": user_session.username}
+    )
+    return _session_response(user_session, current_user)
 
 
 # --- Uploads ---------------------------------------------------------------------------
@@ -830,11 +1068,11 @@ async def delete_project(
             except Exception as error:
                 logger.warning("Stored file %s of deleted project %s could not be removed: %s", document.storage_key, code, error)
     index.changed(deleted_id)  # the project no longer exists: its records are removed
-    # Stage 7 turns this into a proper audit log.
     logger.info(
         "Project %s (%s) deleted by %s at %s: %s", code, deleted_id, current_user.username,
         datetime.now(timezone.utc).isoformat(), ", ".join(f"{name} {count}" for name, count in counts.items()),
     )
+    await audit.record(db_session, audit.PROJECT_DELETED, current_user, target_type="project", target_id=deleted_id, details={"project_code": code, **counts})
     return DeletedProjectResponse(deleted=deleted_id, project_code=code, counts=counts)
 
 
@@ -863,6 +1101,7 @@ async def create_project(
         raise _project_create_error(error) from None
 
     index.changed(project.id)
+    await audit.record(db_session, audit.PROJECT_CREATED, current_user, target_type="project", target_id=project.id, details={"project_code": project.project_code})
     return _project_response(project)
 
 
@@ -1023,6 +1262,10 @@ async def add_project_member(
             raise duplicate from None  # the same user was added by another request at the same moment
         logger.error("Member could not be added to project %s: %s", project.id, error.orig)
         raise HTTPException(status_code=500, detail="The member could not be added.") from None
+    await audit.record(
+        db_session, audit.MEMBERS_CHANGED, current_user, target_type="project", target_id=project.id,
+        details={"project_code": project.project_code, "added": user.username, "role": user.role},
+    )
     return _member_response(member, user)
 
 
@@ -1041,7 +1284,12 @@ async def remove_project_member(
     if member is None:
         raise HTTPException(status_code=404, detail="This user is not a member of this project.")
     # Only the membership is removed; the user account stays.
+    removed = await UserRepository(db_session).get_by_id(user_id)
     await projects.remove_member(member)
+    await audit.record(
+        db_session, audit.MEMBERS_CHANGED, current_user, target_type="project", target_id=project.id,
+        details={"project_code": project.project_code, "removed": removed.username if removed else str(user_id)},
+    )
     return RemovedProjectMemberResponse(project_id=str(project.id), user_id=str(user_id))
 
 
@@ -1115,6 +1363,10 @@ async def upload_project_document(
     if document_type == PERT_CPM:
         response.schedule_import = await _auto_import_schedule(project.id, project.start_date, filename, content, current_user.username, db_session)
         index.changed(project.id)
+        await audit.record(
+            db_session, audit.PERT_CPM_UPLOADED, current_user, target_type="project", target_id=project.id,
+            details={"project_code": project.project_code, "filename": filename, "kind": "baseline"},
+        )
     return response
 
 
@@ -1343,6 +1595,10 @@ async def upload_pert_cpm_revision(
         await asyncio.to_thread(document_storage.delete, storage_key)
         raise
     await db_session.refresh(document)
+    await audit.record(
+        db_session, audit.PERT_CPM_UPLOADED, current_user, target_type="project", target_id=project.id,
+        details={"project_code": project.project_code, "filename": filename, "kind": "revision", "revision_number": number},
+    )
     return _revision_response(revision, document)
 
 
@@ -1931,7 +2187,12 @@ async def discard_dss_document(
     document = await _dss_document(project, document_id, db_session)
     if _dss_state(document)[0] == "generating":
         raise HTTPException(status_code=409, detail="The document is being generated. Wait for it to finish.")
+    kind, status = document.kind, document.status
     await DssDocumentRepository(db_session).delete(document)
+    await audit.record(
+        db_session, audit.MEMORANDUM_DELETED, current_user, target_type="memorandum", target_id=document_id,
+        details={"project_code": project.project_code, "kind": kind, "status": status},
+    )
     return {"deleted": str(document_id)}
 
 
@@ -1965,6 +2226,10 @@ async def send_dss_document(
             recipient_username=recipient.username, category=document.kind, subject=document.subject, body=letter_body,
         ),
         username=current_user.username,
+    )
+    await audit.record(
+        db_session, audit.MEMORANDUM_SENT, current_user, target_type="memorandum", target_id=document.id,
+        details={"project_code": project.project_code, "kind": document.kind, "recipient": recipient.username},
     )
     return await _dss_response(document, project, current_user, db_session)
 
@@ -2087,7 +2352,12 @@ async def delete_weekly_report(
     report = await reports.get(project.id, report_id)
     if report is None:
         raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
+    war = report.war_no
     await reports.delete(report)
+    await audit.record(
+        db_session, audit.WEEKLY_REPORT_DELETED, current_user, target_type="weekly_report", target_id=report_id,
+        details={"project_code": project.project_code, "war_no": war},
+    )
     return {"deleted": str(report_id)}
 
 
@@ -2121,6 +2391,10 @@ async def create_weekly_report(
             id=uuid.uuid4(), project_id=project.id, week_start=monday, week_end=sunday, war_no=content["war_no"], content=content,
             created_by=current_user.username, created_at=datetime.now(timezone.utc),
         )
+    )
+    await audit.record(
+        db_session, audit.WEEKLY_REPORT_GENERATED, current_user, target_type="weekly_report", target_id=report.id,
+        details={"project_code": project.project_code, "war_no": report.war_no, "week_start": monday.isoformat()},
     )
     return WeeklyReportResponse(**_weekly_summary(report), content=report.content)
 
@@ -2209,7 +2483,12 @@ async def delete_monthly_report(
     report = await reports.get(project.id, report_id)
     if report is None:
         raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
+    mpr = report.mpr_no
     await reports.delete(report)
+    await audit.record(
+        db_session, audit.MONTHLY_REPORT_DELETED, current_user, target_type="monthly_report", target_id=report_id,
+        details={"project_code": project.project_code, "mpr_no": mpr},
+    )
     return {"deleted": str(report_id)}
 
 
@@ -2250,6 +2529,10 @@ async def create_monthly_report(
             created_by=current_user.username, created_at=datetime.now(timezone.utc),
         )
     )
+    await audit.record(
+        db_session, audit.MONTHLY_REPORT_GENERATED, current_user, target_type="monthly_report", target_id=report.id,
+        details={"project_code": project.project_code, "mpr_no": report.mpr_no, "month_start": first.isoformat()},
+    )
     return MonthlyReportResponse(**_monthly_summary(report), content=report.content)
 
 
@@ -2276,6 +2559,14 @@ async def save_monthly_report_contract(
     )
     content = revise_contract(report.content, _contract_values(change), _contract_change_ref(change))
     report = await reports.save_contract(report, change, content)
+    await audit.record(
+        db_session, audit.CONTRACT_VALUES_CHANGED, current_user, target_type="project", target_id=project.id,
+        details={
+            "project_code": project.project_code, "mpr_no": report.mpr_no,
+            "revised_contract_amount": None if change.revised_contract_amount is None else str(change.revised_contract_amount),
+            "suspension_days": change.suspension_days, "extension_days": change.extension_days,
+        },
+    )
     return MonthlyReportResponse(**_monthly_summary(report), content=report.content)
 
 
@@ -2399,6 +2690,10 @@ async def replace_project_activities(
 
     user = await _signed_in_account(current_user, db_session)
     await _save_schedule(project, table, schedule, user.username, db_session)
+    await audit.record(
+        db_session, audit.PERT_CPM_REIMPORTED, current_user, target_type="project", target_id=project.id,
+        details={"project_code": project.project_code, "filename": filename, "activities": len(schedule.activities)},
+    )
     response = await _activities_response(project, db_session)
     # A changed plan changes the planned % and so the progress status.
     await update_progress_status(project.id, db_session)
@@ -2597,6 +2892,12 @@ async def create_project_from_pert_cpm(
     response = ProjectDetailResponse(**_project_response(project).model_dump(), pert_cpm=_pert_cpm_baseline(document))
     response.schedule_import = await _auto_import_schedule(project_id, project.start_date, filename, content, current_user.username, db_session)
     index.changed(project_id)
+    on_project = dict(target_type="project", target_id=project_id)
+    await audit.record(db_session, audit.PROJECT_CREATED, current_user, **on_project, details={"project_code": response.project_code})
+    await audit.record(
+        db_session, audit.PERT_CPM_UPLOADED, current_user, **on_project,
+        details={"project_code": response.project_code, "filename": filename, "kind": "baseline"},
+    )
     return response
 
 
@@ -2864,6 +3165,10 @@ async def verify_daily_logbook(
     matching = _MatchingStart(matcher, background_tasks, session_factory)
     response = await _save_logbook_review(project_id, logbook_id, payload, current_user, db_session, verify=True, matching=matching)
     index.changed(project_id)
+    await audit.record(
+        db_session, audit.LOGBOOK_VERIFIED, current_user, target_type="logbook", target_id=logbook_id,
+        details={"project_id": str(project_id), "log_date": response.log_date.isoformat()},
+    )
     return response
 
 
@@ -3223,12 +3528,21 @@ async def _prepare_line_links(
             link.updated_by = current_user.username
             changes.append((link, before))
         match = matches.get(key)
+        decision = None
         if match is not None:
             if values["link_type"] == "not_activity":
                 decision = "not_activity"
             else:
                 decision = "approved" if values["activity_code"] == match.activity_code else "changed"
             match_repository.decide(match, decision, current_user.username)
+        await audit.record(
+            db_session, audit.LINE_MATCH_APPROVED if decision == "approved" else audit.LINE_MATCH_CHANGED, current_user, commit=False,
+            target_type="logbook", target_id=logbook.id,
+            details={
+                "project_id": str(logbook.project_id), "line": f"{key[0]} {key[1] + 1}", "link_type": values["link_type"],
+                "activity_code": values["activity_code"], "ai_activity_code": match.activity_code if match else None,
+            },
+        )
     return changes
 
 
@@ -3308,6 +3622,10 @@ async def reject_logbook_line_match(
     if match is None:
         raise HTTPException(status_code=404, detail="This line has no AI match to reject.")
     repository.decide(match, "rejected", current_user.username)
+    await audit.record(
+        db_session, audit.LINE_MATCH_REJECTED, current_user, commit=False, target_type="logbook", target_id=logbook.id,
+        details={"project_id": str(logbook.project_id), "line": f"{key[0]} {key[1] + 1}", "ai_activity_code": match.activity_code},
+    )
     links = LogbookLineLinkRepository(db_session)
     link = next((item for item in await links.list_for_logbook(logbook.id) if (item.category, item.line_index) == key), None)
     if link is not None:
