@@ -12,6 +12,7 @@ verified with no approved line. January 2026 is MPR No. 1.
 from datetime import date, datetime, timezone
 
 import pytest
+from conftest import audit_log
 from sqlalchemy import select
 
 from rag_backend.database.models import ContractChange, MonthlyReport
@@ -177,6 +178,12 @@ async def test_the_manager_enters_the_contract_values_on_a_report(client, people
     async with session_factory() as session:
         changes = (await session.execute(select(ContractChange).order_by(ContractChange.created_at))).scalars().all()
         assert [(c.revised_contract_amount, c.suspension_days, c.extension_days) for c in changes] == [(17000, 2, 5), (None, 0, 0)]
+    recorded = await audit_log(session_factory, "monthly_report_generated", "contract_values_changed")
+    assert [(action, actor) for action, actor, _, _ in recorded] == [
+        ("monthly_report_generated", "ana"), ("contract_values_changed", "ana"), ("contract_values_changed", "ana"),
+    ]
+    assert {k: recorded[1][3][k] for k in ("suspension_days", "extension_days", "mpr_no")} == {"suspension_days": 2, "extension_days": 5, "mpr_no": 1}
+    assert float(recorded[1][3]["revised_contract_amount"]) == 17000 and recorded[2][3]["revised_contract_amount"] is None
     for bad in ({"suspension_days": -1}, {"extension_days": 1.5}, {"revised_contract_amount": -5}, {"note": "x"}):
         assert (await client.put(contract_url(reported, report["id"]), headers=ana, json=bad)).status_code == 422
     missing = "00000000-0000-4000-8000-000000000000"
@@ -279,5 +286,7 @@ async def test_only_the_manager_deletes_a_report_and_the_contract_changes_stay(c
     async with session_factory() as session:
         changes = (await session.execute(select(ContractChange))).scalars().all()
         assert [(c.revised_contract_amount, c.suspension_days, c.extension_days) for c in changes] == [(17000, 2, 5)]  # the history stays
+    [(_, actor, target, details)] = await audit_log(session_factory, "monthly_report_deleted")
+    assert (actor, target, details["mpr_no"]) == ("ana", first["id"], 1)
     again = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
     assert again["content"]["statement"]["revised_contract_amount"] == 17000  # later reports still start from it

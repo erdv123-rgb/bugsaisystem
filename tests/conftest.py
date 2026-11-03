@@ -27,6 +27,13 @@ os.environ.update(
         # The sender of the memorandum letters.
         "ECO_OFFICE_NAME": "Engineering and Construction Office",
         "ECO_OFFICIAL_EMAIL": "eco@example.edu.ph",
+        # Stage 7: the real lockout values; rate limits high enough for any other test
+        # (test_security.py lowers them where they are tested).
+        "LOCKOUT_MAX_ATTEMPTS": "5",
+        "LOCKOUT_SECONDS": "30",
+        "LOGIN_RATE_LIMIT_PER_MINUTE": "10000",
+        "API_RATE_LIMIT_PER_MINUTE": "100000",
+        "AUDIT_RETENTION_DAYS": "365",
     }
 )
 
@@ -40,6 +47,7 @@ from rag_backend.api import routes  # noqa: E402
 from rag_backend.database.postgres import Base, get_db_session, get_session_factory  # noqa: E402
 from rag_backend.database.repositories import UserRepository  # noqa: E402
 from rag_backend.main import app  # noqa: E402
+from rag_backend.services import security  # noqa: E402
 from rag_backend.services.auth_service import hash_password  # noqa: E402
 from rag_backend.services.vector_store_service import QdrantVectorStoreService  # noqa: E402
 
@@ -111,6 +119,14 @@ class RecordingProjectIndexer:
         self.synced.append(str(project_id))
 
 
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    # The limiters are in memory and shared by the app: every test starts with empty counts.
+    security.sign_in_limiter.reset()
+    security.api_limiter.reset()
+    yield
+
+
 @pytest.fixture
 async def session_factory(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
@@ -161,6 +177,19 @@ async def client(session_factory, vector_store):
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http_client:
         yield http_client
     app.dependency_overrides = {}
+
+
+async def audit_log(session_factory, *actions: str) -> list[tuple]:
+    """(action, actor, target_id, details) of the audit entries with these actions, oldest first."""
+    from sqlalchemy import select
+
+    from rag_backend.database.models import AuditLogEntry
+
+    async with session_factory() as session:
+        result = await session.execute(
+            select(AuditLogEntry).where(AuditLogEntry.action.in_(actions)).order_by(AuditLogEntry.created_at, AuditLogEntry.id)
+        )
+        return [(e.action, e.actor, e.target_id, e.details) for e in result.scalars().all()]
 
 
 async def login(client: httpx.AsyncClient, username: str, password: str | None = None) -> dict:

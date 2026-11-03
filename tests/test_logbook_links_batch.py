@@ -5,6 +5,7 @@ progress status (with the contractor's notice) is updated once.
 ana manager, juan member site engineer, pedro contractor member (see test_progress_api).
 """
 
+from conftest import audit_log
 from sqlalchemy import func, select
 
 from rag_backend.database.models import LogbookLineLink, LogbookLineLinkHistory
@@ -51,6 +52,12 @@ async def test_the_proposed_lines_are_approved_together_and_notify_once(client, 
         ("activity", "A1", "approved"), ("activity", "B2", "approved"), ("not_activity", None, "not_activity"),
     ]
     assert await saved(session_factory) == (3, 3)  # three links, three "created" history rows
+    recorded = await audit_log(session_factory, "line_match_approved", "line_match_changed")
+    assert [(action, actor, target, details["line"], details["activity_code"]) for action, actor, target, details in recorded] == [
+        ("line_match_approved", "juan", logbook, f"{CIVIL} 1", "A1"),
+        ("line_match_approved", "juan", logbook, f"{CIVIL} 2", "B2"),
+        ("line_match_changed", "juan", logbook, f"{CIVIL} 3", None),  # marked "not an activity"
+    ]
 
     # The progress follows right away: one work day each, A1 10% x 2/3 + B2 20% x 1/3.
     assert (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()["actual_percent"] == 13.33

@@ -11,11 +11,15 @@ Usage (from the project root, or inside the backend container):
     python -m rag_backend.manage_users set-password <username>
     python -m rag_backend.manage_users deactivate <username>
     python -m rag_backend.manage_users activate <username>
+    python -m rag_backend.manage_users unlock <username>
     python -m rag_backend.manage_users list
 
 --email records the person's Google email on the account: their first "Continue with
 Google" sign-in with that (Google-verified) email links to this account and keeps its
 role. --google-only creates the account without a password.
+
+Account changes made here are in the audit log (actor empty, source "cli"). unlock ends an
+account's sign-in lockout (too many wrong passwords) before it runs out.
 
 Passwords are typed at a hidden prompt. Add --password-stdin to read the password
 from standard input instead (for scripts).
@@ -28,6 +32,7 @@ import sys
 
 from rag_backend.database.postgres import SessionLocal, engine
 from rag_backend.database.repositories import UserRepository
+from rag_backend.services import audit
 from rag_backend.services.auth_service import (
     MAX_PASSWORD_LENGTH,
     MIN_PASSWORD_LENGTH,
@@ -101,13 +106,17 @@ async def run(args: argparse.Namespace) -> str:
                 raise CommandError("--google-only needs --email so the Google account can be linked.")
             password_hash = None if args.google_only else hash_password(read_password(args.password_stdin))
             await users.create_user(username, password_hash, role=args.role, email=email)
+            await audit.record(session, audit.ACCOUNT_CREATED, **_cli(username), details={"source": "cli", "role": args.role})
             return f"Created user '{username}' with role '{args.role}'."
 
         if user is None:
             raise CommandError(f"User '{username}' does not exist.")
 
         if args.command == "set-role":
+            before = user.role
             await users.update_user(user, role=args.role)
+            if before != args.role:
+                await audit.record(session, audit.ROLE_CHANGED, **_cli(username), details={"source": "cli", "from": before, "to": args.role})
             return f"Role of '{username}' is now '{args.role}'."
         if args.command == "set-email":
             email = normalize_email(args.email)
@@ -120,12 +129,22 @@ async def run(args: argparse.Namespace) -> str:
             return f"Password updated for '{username}'. Their existing sessions are signed out."
         if args.command == "deactivate":
             await users.update_user(user, is_active=False)
+            await audit.record(session, audit.ACCOUNT_DEACTIVATED, **_cli(username), details={"source": "cli"})
             return f"Deactivated '{username}'. They can no longer sign in."
         if args.command == "activate":
             await users.update_user(user, is_active=True)
+            await audit.record(session, audit.ACCOUNT_ACTIVATED, **_cli(username), details={"source": "cli"})
             return f"Activated '{username}'."
+        if args.command == "unlock":
+            await users.clear_lock(user)
+            await audit.record(session, audit.ACCOUNT_UNLOCKED, **_cli(username), details={"source": "cli"})
+            return f"Unlocked '{username}'."
 
     raise CommandError(f"Unknown command: {args.command}")
+
+
+def _cli(username: str) -> dict:
+    return {"target_type": "user", "target_id": username}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -152,6 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("set-password", "Change an account's password."),
         ("deactivate", "Block an account from signing in."),
         ("activate", "Allow a deactivated account to sign in again."),
+        ("unlock", "End a sign-in lockout (too many wrong passwords) early."),
     ):
         command = commands.add_parser(name, help=help_text)
         command.add_argument("username")

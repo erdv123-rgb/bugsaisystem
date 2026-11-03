@@ -9,7 +9,7 @@ from rag_backend.database.repositories import ProjectRepository
 from rag_backend.main import app
 from rag_backend.services.document_storage import DocumentStorage
 
-from conftest import RecordingProjectIndexer
+from conftest import RecordingProjectIndexer, audit_log
 
 # maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 from test_project_members import people  # noqa: F401
@@ -88,6 +88,10 @@ async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, sto
     assert document.project_id == project.id and document.document_type == "pert_cpm"
     assert stored(storage) == [PDF]  # original file, unchanged
     assert no_ai_pipeline.synced == [body["id"]]  # the project's records are re-indexed
+    assert await audit_log(session_factory, "project_created", "pert_cpm_uploaded") == [
+        ("project_created", "ana", body["id"], {"project_code": "PRJ-PERT-1"}),
+        ("pert_cpm_uploaded", "ana", body["id"], {"project_code": "PRJ-PERT-1", "filename": "pert-cpm.pdf", "kind": "baseline"}),
+    ]
 
 
 async def test_the_project_and_its_baseline_are_saved_with_foreign_keys_enforced(client, people, storage, session_factory) -> None:  # noqa: F811

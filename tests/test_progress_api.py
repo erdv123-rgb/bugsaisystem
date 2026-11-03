@@ -12,6 +12,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from conftest import audit_log
 from sqlalchemy import select, update
 
 from rag_backend.api import routes
@@ -175,6 +176,10 @@ async def test_changing_rejecting_and_undoing_keep_the_history(client, people, p
     assert history[0].after["activity_code"] == "A1" and history[3].before["activity_code"] == "B2"
     missing = await client.post(links_url(project_id, logbook).replace("/links", "/matches/reject"), headers=juan, json={"category": CIVIL, "line_index": 7})
     assert missing.status_code == 404
+    recorded = await audit_log(session_factory, "line_match_approved", "line_match_changed", "line_match_rejected")
+    assert [(action, details["activity_code"] if "activity_code" in details else None, details["ai_activity_code"]) for action, _, _, details in recorded] == [
+        ("line_match_changed", "A1", "B2"), ("line_match_approved", "B2", "B2"), ("line_match_rejected", None, "B2"),
+    ]
 
 
 async def test_an_approved_completion_counts_the_activity_as_done(client, people, project_id, model) -> None:  # noqa: F811

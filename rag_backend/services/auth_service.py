@@ -4,7 +4,8 @@ Uses only the Python standard library:
 - passwords are hashed with scrypt and a random salt;
 - session tokens are HMAC-SHA256 signed with AUTH_SECRET_KEY and expire after
   SESSION_TTL_HOURS. A token also carries a fingerprint of the user's password hash,
-  so changing a password signs out that user's existing sessions.
+  so changing a password signs out that user's existing sessions, and the id of its
+  user_sessions row (Stage 7), so a session can be ended (sign out, or by an admin).
 """
 
 import base64
@@ -134,13 +135,19 @@ class SessionClaims:
     username: str
     password_fingerprint: str
     expires_at: int
+    session_id: str
 
 
-def create_session_token(username: str, password_hash: str | None, ttl_seconds: int) -> str:
+def new_session_id() -> str:
+    return secrets.token_urlsafe(24)  # 32 characters
+
+
+def create_session_token(username: str, password_hash: str | None, ttl_seconds: int, session_id: str = "") -> str:
     payload = {
         "sub": username,
         "exp": int(time.time()) + ttl_seconds,
         "pwd": password_fingerprint(password_hash),
+        "sid": session_id,
     }
     body = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     return f"{body}.{_sign(body)}"
@@ -154,13 +161,17 @@ def read_session_token(token: str) -> SessionClaims | None:
             return None
         payload = json.loads(_b64decode(body))
         username, expires_at, fingerprint = payload["sub"], payload["exp"], payload["pwd"]
+        # Tokens issued before Stage 7 have no session id: they are no longer accepted.
+        session_id = payload["sid"]
     except (ValueError, KeyError, TypeError, UnicodeError):
         return None
     if not isinstance(username, str) or not isinstance(fingerprint, str):
         return None
+    if not isinstance(session_id, str) or not session_id:
+        return None
     if not isinstance(expires_at, int) or expires_at <= int(time.time()):
         return None
-    return SessionClaims(username=username, password_fingerprint=fingerprint, expires_at=expires_at)
+    return SessionClaims(username=username, password_fingerprint=fingerprint, expires_at=expires_at, session_id=session_id)
 
 
 # --- Short-lived signed payloads (used for the Google sign-in round trip) ---------------

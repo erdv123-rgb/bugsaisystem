@@ -12,6 +12,7 @@ import uuid
 from datetime import date
 
 import pytest
+from conftest import audit_log
 from langchain_core.documents import Document
 from sqlalchemy import select, update
 
@@ -242,6 +243,11 @@ async def test_only_the_manager_deletes_a_saved_report(client, people, reported,
     assert (await client.delete(reports_url(reported, first["id"]), headers=ana)).status_code == 404
     async with session_factory() as session:
         assert [r.id for r in (await session.execute(select(WeeklyReport))).scalars().all()] == [uuid.UUID(again["id"])]
+    recorded = await audit_log(session_factory, "weekly_report_generated", "weekly_report_deleted")
+    assert [(action, actor, target) for action, actor, target, _ in recorded] == [
+        ("weekly_report_generated", "ana", first["id"]), ("weekly_report_generated", "ana", again["id"]), ("weekly_report_deleted", "ana", first["id"]),
+    ]
+    assert recorded[2][3] == {"project_code": recorded[0][3]["project_code"], "war_no": first["war_no"]}
 
 
 async def test_weeks_that_cannot_be_reported_are_refused(client, people, reported, store) -> None:

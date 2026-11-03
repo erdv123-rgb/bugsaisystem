@@ -57,6 +57,16 @@ class Settings(BaseSettings):
     auth_secret_key: str | None = Field(default=None, alias="AUTH_SECRET_KEY")
     session_ttl_hours: int = Field(default=12, ge=1, le=168, alias="SESSION_TTL_HOURS")
 
+    # Security monitoring (Stage 7). After LOCKOUT_MAX_ATTEMPTS wrong passwords in a row an account
+    # is locked for LOCKOUT_SECONDS (an admin can unlock it earlier). Sign-in attempts are limited
+    # per client IP and API requests per signed-in user (per minute; 429 above the limit). Audit
+    # log entries older than AUDIT_RETENTION_DAYS are deleted automatically.
+    lockout_max_attempts: int = Field(default=5, ge=1, le=100, alias="LOCKOUT_MAX_ATTEMPTS")
+    lockout_seconds: int = Field(default=30, ge=1, le=86400, alias="LOCKOUT_SECONDS")
+    login_rate_limit_per_minute: int = Field(default=10, ge=1, le=10000, alias="LOGIN_RATE_LIMIT_PER_MINUTE")
+    api_rate_limit_per_minute: int = Field(default=300, ge=1, le=100000, alias="API_RATE_LIMIT_PER_MINUTE")
+    audit_retention_days: int = Field(default=365, ge=1, le=3650, alias="AUDIT_RETENTION_DAYS")
+
     # Sign in with Google (OpenID Connect). Optional: Google sign-in is offered only when
     # all three are set. The client secret is used by this backend only.
     google_client_id: str | None = Field(default=None, alias="GOOGLE_CLIENT_ID")

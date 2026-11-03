@@ -4,7 +4,10 @@ The Next.js server forwards the user's session token as `Authorization: Bearer <
 (alongside the shared X-API-Key). The user's identity always comes from this verified
 token, never from a user_id sent in the request body or form. The user's role is read
 from the database on every request (it is not stored in the token and never taken from
-the request), so a role change by an administrator applies immediately.
+the request), so a role change by an administrator applies immediately. The token's
+session must still be active (user_sessions, Stage 7): signing out, or "Log out" by an
+administrator, ends it at once. Each signed-in user may make API_RATE_LIMIT_PER_MINUTE
+requests per minute (429 above it).
 
 Use these as FastAPI dependencies:
     require_authenticated_user   any signed-in, active user (including "pending")
@@ -16,14 +19,17 @@ Use these as FastAPI dependencies:
 import hmac
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import timedelta
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rag_backend.database.postgres import get_db_session
-from rag_backend.database.repositories import UserRepository
+from rag_backend.database.repositories import UserRepository, UserSessionRepository
+from rag_backend.services import local_time
 from rag_backend.services.auth_service import password_fingerprint, read_session_token
+from rag_backend.services.security import aware, check_api_rate
 from rag_backend.services.roles import ADMIN, ALL_ROLES, PENDING, WORKSPACE_ROLES
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -33,6 +39,8 @@ PENDING_MESSAGE = (
     "Please contact the administrator."
 )
 FORBIDDEN_MESSAGE = "You do not have permission to do that."
+# How often a session's "last seen" time is written (not on every request).
+LAST_SEEN_EVERY = timedelta(minutes=1)
 
 
 @dataclass(frozen=True)
@@ -40,6 +48,7 @@ class CurrentUser:
     username: str
     role: str
     name: str | None = None
+    session_id: str | None = None
 
 
 def _not_signed_in() -> HTTPException:
@@ -71,7 +80,21 @@ async def get_current_user(
     ):
         raise _not_signed_in()
 
-    return CurrentUser(username=user.username, role=user.role, name=user.name)
+    sessions = UserSessionRepository(db_session)
+    user_session = await sessions.get(claims.session_id)
+    now = local_time.now_utc()
+    if (
+        user_session is None
+        or user_session.user_id != user.id
+        or user_session.revoked_at is not None
+        or aware(user_session.expires_at) <= now
+    ):
+        raise _not_signed_in()
+
+    check_api_rate(user.username)
+    if now - aware(user_session.last_seen_at) >= LAST_SEEN_EVERY:
+        await sessions.touch(user_session, now)
+    return CurrentUser(username=user.username, role=user.role, name=user.name, session_id=user_session.id)
 
 
 require_authenticated_user = get_current_user

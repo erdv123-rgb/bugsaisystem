@@ -18,6 +18,9 @@ from rag_backend.database.models import (
     WeeklyReport,
     ContractChange,
     MonthlyReport,
+    AuditLogEntry,
+    User,
+    UserSession,
 )
 from rag_backend.services.roles import (
     DSS_DOCUMENT_KINDS,
@@ -171,10 +174,27 @@ def test_0023_follows_0022_and_keeps_project_files() -> None:
     assert migration.PERSONAL == "document_type IS NULL AND project_id IS NULL"
 
 
-def test_0023_is_the_only_head() -> None:
+def test_0025_follows_0023_and_matches_the_security_models() -> None:
+    # 0024 is Stage 5 (another branch); once it is merged, 0025 follows it instead.
+    migration = load("0025_security_monitoring.py")
+    assert migration.down_revision == load("0023_remove_personal_documents.py").revision
+    assert len(migration.revision) <= 32
+    assert {"failed_login_count", "locked_until"} <= {c.name for c in User.__table__.c}
+    assert not User.__table__.c.failed_login_count.nullable and User.__table__.c.locked_until.nullable
+    assert {c.name for c in UserSession.__table__.c} == {
+        "id", "user_id", "username", "created_at", "last_seen_at", "expires_at", "ip_address", "user_agent", "revoked_at", "revoked_by",
+    }
+    assert {c.name for c in UserSession.__table__.c if c.nullable} == {"ip_address", "user_agent", "revoked_at", "revoked_by"}
+    assert {c.name for c in AuditLogEntry.__table__.c} == {
+        "id", "created_at", "actor", "actor_role", "ip_address", "action", "target_type", "target_id", "details",
+    }
+    assert {c.name for c in AuditLogEntry.__table__.c if not c.nullable} == {"id", "created_at", "action"}
+
+
+def test_0025_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0023_remove_personal_documents"}
+    assert heads == {"0025_security_monitoring"}

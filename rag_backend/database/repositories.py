@@ -1,7 +1,7 @@
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -24,6 +24,8 @@ from rag_backend.database.models import (
     ProjectProgressStatus,
     ProjectSchedulePeriod,
     User,
+    UserSession,
+    AuditLogEntry,
     WeeklyReport,
     ContractChange,
     MonthlyReport,
@@ -184,6 +186,117 @@ class UserRepository:
         await self.session.commit()
         await self.session.refresh(user)
         return user
+
+    async def record_failed_login(self, user: User, *, max_attempts: int, lock_seconds: int, now: datetime) -> bool:
+        """Count a wrong password; at max_attempts the account is locked (and the count starts
+        again). Returns True when this attempt locked it."""
+        user.failed_login_count = (user.failed_login_count or 0) + 1
+        locked = user.failed_login_count >= max_attempts
+        if locked:
+            user.failed_login_count = 0
+            user.locked_until = now + timedelta(seconds=lock_seconds)
+        await self.session.commit()
+        return locked
+
+    async def clear_lock(self, user: User) -> None:
+        """After a successful sign-in, or "Unlock" by an admin."""
+        user.failed_login_count = 0
+        user.locked_until = None
+        await self.session.commit()
+
+    async def list_locked(self, now: datetime) -> list[User]:
+        result = await self.session.execute(select(User).where(User.locked_until > now).order_by(User.locked_until))
+        return list(result.scalars().all())
+
+
+class UserSessionRepository:
+    """Signed-in sessions (Stage 7). A session is active while not revoked and not expired."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def create(self, user_session: UserSession) -> UserSession:
+        self.session.add(user_session)
+        await self.session.commit()
+        return user_session
+
+    async def get(self, session_id: str) -> UserSession | None:
+        return await self.session.get(UserSession, session_id)
+
+    async def touch(self, user_session: UserSession, now: datetime) -> None:
+        user_session.last_seen_at = now
+        await self.session.commit()
+
+    async def revoke(self, user_session: UserSession, *, by: str, now: datetime) -> None:
+        user_session.revoked_at, user_session.revoked_by = now, by
+        await self.session.commit()
+
+    async def list_active(self, now: datetime) -> list[UserSession]:
+        result = await self.session.execute(
+            select(UserSession)
+            .where(UserSession.revoked_at.is_(None), UserSession.expires_at > now)
+            .order_by(UserSession.last_seen_at.desc())
+        )
+        return list(result.scalars().all())
+
+    async def purge_ended(self, before: datetime) -> int:
+        """Delete sessions that expired or were revoked before `before` (they can never be used again)."""
+        result = await self.session.execute(
+            delete(UserSession).where(or_(UserSession.expires_at < before, UserSession.revoked_at < before))
+        )
+        await self.session.commit()
+        return int(result.rowcount or 0)
+
+
+@dataclass(frozen=True)
+class AuditFilters:
+    user: str | None = None
+    action: str | None = None
+    since: datetime | None = None
+    until: datetime | None = None
+
+
+class AuditLogRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    @staticmethod
+    def _conditions(filters: AuditFilters) -> list:
+        conditions = []
+        if filters.user:
+            # What the user did, and what was done to their account.
+            conditions.append(or_(AuditLogEntry.actor == filters.user, and_(AuditLogEntry.target_type == "user", AuditLogEntry.target_id == filters.user)))
+        if filters.action:
+            conditions.append(AuditLogEntry.action == filters.action)
+        if filters.since is not None:
+            conditions.append(AuditLogEntry.created_at >= filters.since)
+        if filters.until is not None:
+            conditions.append(AuditLogEntry.created_at < filters.until)
+        return conditions
+
+    async def page(self, filters: AuditFilters, *, offset: int, limit: int) -> tuple[list[AuditLogEntry], int]:
+        """Newest first, and the number of entries matching the filters."""
+        conditions = self._conditions(filters)
+        total = (await self.session.execute(select(func.count()).select_from(AuditLogEntry).where(*conditions))).scalar_one()
+        result = await self.session.execute(
+            select(AuditLogEntry).where(*conditions)
+            .order_by(AuditLogEntry.created_at.desc(), AuditLogEntry.id).offset(offset).limit(limit)
+        )
+        return list(result.scalars().all()), int(total)
+
+    async def count_by(self, column, action: str, since: datetime, limit: int) -> list[tuple[str | None, int, datetime]]:
+        """(value, entries, latest) of one action since a time, grouped by actor or IP, most first."""
+        result = await self.session.execute(
+            select(column, func.count(), func.max(AuditLogEntry.created_at))
+            .where(AuditLogEntry.action == action, AuditLogEntry.created_at >= since)
+            .group_by(column).order_by(func.count().desc(), func.max(AuditLogEntry.created_at).desc()).limit(limit)
+        )
+        return [(value, int(count), latest) for value, count, latest in result.all()]
+
+    async def purge(self, before: datetime) -> int:
+        result = await self.session.execute(delete(AuditLogEntry).where(AuditLogEntry.created_at < before))
+        await self.session.commit()
+        return int(result.rowcount or 0)
 
 
 class ProjectRepository:
@@ -1032,6 +1145,8 @@ class UserDeletionRepository:
             }
             # DSS documents addressed to the user keep the username (like their letters).
             await session.execute(update(DssDocument).where(DssDocument.recipient_id == user.id).values(recipient_id=None))
+            # Its sessions end with it (the audit log keeps the username).
+            await session.execute(delete(UserSession).where(UserSession.user_id == user.id))
             await session.execute(delete(User).where(User.id == user.id))
             await session.commit()
         except Exception:
