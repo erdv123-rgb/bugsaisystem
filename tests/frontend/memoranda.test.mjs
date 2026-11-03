@@ -180,14 +180,15 @@ describe("Memoranda (the manager's screen)", () => {
     assert.match(component, /<h3>\{CATCH_UP_TITLE\}<\/h3>/);
   });
 
-  it("shows Generating…, then the letter as the preview, with Edit, Send and Discard; Try again only when not created", () => {
+  it("shows Generating…, then the letter as the preview, with Edit, Send and Delete; Try again only when not created", () => {
     assert.match(component, /Generating… This can take up to two minutes\./);
     assert.match(component, /<pre className="pd-memo-text">\{item\.letter \?\? item\.body\}<\/pre>/);
     assert.match(component, />Edit<\/button>/);
     assert.match(component, />Send<\/button>/);
-    assert.match(component, />Discard<\/button>/);
+    assert.match(component, /onClick=\{\(\) => void discard\(\)\} disabled=\{busy\}>Delete<\/button>/);
+    assert.doesNotMatch(component, />Discard<\/button>/);
     assert.match(component, /\{item\.status === "failed" && <button type="button" className="pd-small-button" onClick=\{\(\) => void tryAgain\(\)\}/);
-    assert.match(component, /window\.confirm\("Discard this letter\? It cannot be recovered\."\)/);
+    assert.match(component, /window\.confirm\("Delete this letter\? This cannot be undone\."\)/);
     assert.match(component, /It cannot be edited after sending\./);
     assert.match(component, /setTimeout\(\(\) => void load\(\), POLL_INTERVAL_MS\)/);
   });
@@ -201,6 +202,13 @@ describe("Memoranda (the manager's screen)", () => {
     assert.match(component, /<th>Sent<\/th><th>Type<\/th><th>To<\/th><th>Status<\/th>/);
     assert.match(component, /formatProjectDate\(manilaDate\(item\.sent_at\)\)/);
     assert.match(component, /<td>\{readLabel\(item\)\}<\/td>/);
+  });
+
+  it("lets only the manager delete a sent letter, after confirming", () => {
+    assert.match(component, /<SentHistory items=\{sent\} projectId=\{projectId\} canEdit=\{canEdit\} onRemove=\{remove\} \/>/);
+    assert.match(component, /\{canEdit && \(\s*<>\s*\{" "\}\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(item\)\} disabled=\{busy\}>Delete<\/button>/);
+    assert.match(component, /window\.confirm\("Delete this sent letter and the contractor's copy\? This cannot be undone\."\)/);
+    assert.match(component, /requestJson<unknown>\(memorandaUrl\(projectId, item\.id\), \{ method: "DELETE" \}/);
   });
 });
 

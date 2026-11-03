@@ -48,6 +48,20 @@ export default function ProjectMonthlyReports({ projectId, initial, initialError
     else setBusy(false);
   }
 
+  // Managers only (canGenerate); the backend refuses everyone else. The contract changes stay.
+  async function remove(reportId: string) {
+    if (!window.confirm("Delete this monthly report? This cannot be undone.")) return;
+    setBusy(true);
+    setError("");
+    const response = await requestJson<unknown>(monthlyReportsUrl(projectId, reportId), { method: "DELETE" }, "The report could not be deleted.");
+    setBusy(false);
+    if (!response.ok) {
+      if (response.status === 401) return router.replace("/");
+      return setError(response.message);
+    }
+    router.refresh();
+  }
+
   return (
     <section className="pd-card pd-memo" aria-label="Monthly Progress Reports">
       <h2>Monthly Progress Reports</h2>
@@ -99,6 +113,12 @@ export default function ProjectMonthlyReports({ projectId, initial, initialError
                         </Link>
                         {` (as of ${formatProjectDate(report.as_of)})`}
                         {index === 0 && group.reports.length > 1 && " (latest)"}
+                        {canGenerate && (
+                          <>
+                            {" "}
+                            <button type="button" className="pd-small-button" onClick={() => void remove(report.id)} disabled={busy}>Delete</button>
+                          </>
+                        )}
                       </span>
                     ))}
                   </td>

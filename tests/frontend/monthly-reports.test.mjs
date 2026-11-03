@@ -151,6 +151,16 @@ describe("monthly report values on the form", () => {
     assert.doesNotMatch(source("src/components/forms/MonthlyDocument.tsx"), /computeTimeElapsed|computeSwa/);
   });
 
+  it("lets only the manager delete a saved report, after confirming", () => {
+    const route = source("src/app/api/projects/[projectId]/monthly-reports/[reportId]/route.ts");
+    assert.match(route, /export async function DELETE\(/);
+    assert.match(route, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/monthly-reports\/\$\{reportId\}`, \{ method: "DELETE" \}\)/);
+    const section = source("src/components/ProjectMonthlyReports.tsx");
+    assert.match(section, /\{canGenerate && \(\s*<>\s*\{" "\}\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(report\.id\)\} disabled=\{busy\}>Delete<\/button>/);
+    assert.match(section, /window\.confirm\("Delete this monthly report\? This cannot be undone\."\)/);
+    assert.match(section, /requestJson<unknown>\(monthlyReportsUrl\(projectId, reportId\), \{ method: "DELETE" \}/);
+  });
+
   it("lets the manager edit the three contract cells on the report; others only view; inputs never print", () => {
     const reportPage = source("src/app/dashboard/projects/[projectId]/monthly-reports/[reportId]/page.tsx");
     assert.match(reportPage, /edit=\{canEditContractChanges\(user\.role\) \? \{ projectId, reportId \} : undefined\}/);

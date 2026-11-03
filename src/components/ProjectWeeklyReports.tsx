@@ -50,6 +50,20 @@ export default function ProjectWeeklyReports({ projectId, initial, initialError 
     else setBusy(false);
   }
 
+  // Managers only (canGenerate); the backend refuses everyone else.
+  async function remove(reportId: string) {
+    if (!window.confirm("Delete this weekly report? This cannot be undone.")) return;
+    setBusy(true);
+    setError("");
+    const response = await requestJson<unknown>(weeklyReportsUrl(projectId, reportId), { method: "DELETE" }, "The report could not be deleted.");
+    setBusy(false);
+    if (!response.ok) {
+      if (response.status === 401) return router.replace("/");
+      return setError(response.message);
+    }
+    router.refresh();
+  }
+
   return (
     <section className="pd-card pd-memo" aria-label="Weekly Accomplishment Reports">
       <h2>Weekly Accomplishment Reports</h2>
@@ -100,6 +114,12 @@ export default function ProjectWeeklyReports({ projectId, initial, initialError 
                           {formatProjectDate(manilaDate(report.created_at))} {manilaTime(report.created_at)}
                         </Link>
                         {index === 0 && group.reports.length > 1 && " (latest)"}
+                        {canGenerate && (
+                          <>
+                            {" "}
+                            <button type="button" className="pd-small-button" onClick={() => void remove(report.id)} disabled={busy}>Delete</button>
+                          </>
+                        )}
                       </span>
                     ))}
                   </td>

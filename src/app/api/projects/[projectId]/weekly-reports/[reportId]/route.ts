@@ -11,3 +11,10 @@ export async function GET(_: Request, { params }: Context) {
   if (!isUuid(projectId) || !isUuid(reportId)) return Response.json({ detail: "Report not found." }, { status: 404 });
   return proxyToBackend(`/api/v1/projects/${projectId}/weekly-reports/${reportId}`);
 }
+
+// Delete one saved report (managers only; the backend refuses everyone else).
+export async function DELETE(_: Request, { params }: Context) {
+  const { projectId, reportId } = await params;
+  if (!isUuid(projectId) || !isUuid(reportId)) return Response.json({ detail: "Report not found." }, { status: 404 });
+  return proxyToBackend(`/api/v1/projects/${projectId}/weekly-reports/${reportId}`, { method: "DELETE" });
+}

@@ -150,4 +150,14 @@ describe("weekly reports (roles, URLs, answers)", () => {
     assert.match(page, /<ProjectWeeklyReports/);
     assert.match(page, /generateWeeklyReports \? loadWeeklyReportWeeks/); // the weeks: the manager only
   });
+
+  it("lets only the manager delete a saved report, after confirming", () => {
+    const route = source("src/app/api/projects/[projectId]/weekly-reports/[reportId]/route.ts");
+    assert.match(route, /export async function DELETE\(/);
+    assert.match(route, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/weekly-reports\/\$\{reportId\}`, \{ method: "DELETE" \}\)/);
+    const section = source("src/components/ProjectWeeklyReports.tsx");
+    assert.match(section, /\{canGenerate && \(\s*<>\s*\{" "\}\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(report\.id\)\} disabled=\{busy\}>Delete<\/button>/);
+    assert.match(section, /window\.confirm\("Delete this weekly report\? This cannot be undone\."\)/);
+    assert.match(section, /requestJson<unknown>\(weeklyReportsUrl\(projectId, reportId\), \{ method: "DELETE" \}/);
+  });
 });

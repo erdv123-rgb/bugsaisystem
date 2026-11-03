@@ -1925,13 +1925,11 @@ async def discard_dss_document(
     current_user: CurrentUser = Depends(require_dss_editor),
     db_session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, str]:
-    """Discard a draft or failed document (a sent one stays as project history)."""
+    """Delete a draft, failed or sent document (managers only). A sent one goes with its letter and
+    the contractor's notification, in one commit: it is gone everywhere."""
     project = await _accessible_project(project_id, current_user, db_session)
     document = await _dss_document(project, document_id, db_session)
-    status, _ = _dss_state(document)
-    if status == "sent":
-        raise HTTPException(status_code=409, detail="A sent document cannot be discarded.")
-    if status == "generating":
+    if _dss_state(document)[0] == "generating":
         raise HTTPException(status_code=409, detail="The document is being generated. Wait for it to finish.")
     await DssDocumentRepository(db_session).delete(document)
     return {"deleted": str(document_id)}
@@ -2076,6 +2074,23 @@ async def get_weekly_report(
     return WeeklyReportResponse(**_weekly_summary(report), content=report.content)
 
 
+@router.delete("/projects/{project_id}/weekly-reports/{report_id}")
+async def delete_weekly_report(
+    project_id: uuid.UUID,
+    report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_weekly_report_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, str]:
+    """Delete one saved report (any generation; managers only)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    reports = WeeklyReportRepository(db_session)
+    report = await reports.get(project.id, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
+    await reports.delete(report)
+    return {"deleted": str(report_id)}
+
+
 @router.post("/projects/{project_id}/weekly-reports", response_model=WeeklyReportResponse, status_code=201)
 async def create_weekly_report(
     project_id: uuid.UUID,
@@ -2179,6 +2194,23 @@ async def get_monthly_report(
     if report is None:
         raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
     return MonthlyReportResponse(**_monthly_summary(report), content=report.content)
+
+
+@router.delete("/projects/{project_id}/monthly-reports/{report_id}")
+async def delete_monthly_report(
+    project_id: uuid.UUID,
+    report_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_monthly_report_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict[str, str]:
+    """Delete one saved report (any generation; managers only). The contract changes stay."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    reports = MonthlyReportRepository(db_session)
+    report = await reports.get(project.id, report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail=REPORT_NOT_FOUND)
+    await reports.delete(report)
+    return {"deleted": str(report_id)}
 
 
 @router.post("/projects/{project_id}/monthly-reports", response_model=MonthlyReportResponse, status_code=201)

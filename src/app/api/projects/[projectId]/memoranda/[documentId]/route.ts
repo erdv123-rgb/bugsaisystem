@@ -24,7 +24,7 @@ export async function PATCH(request: Request, { params }: Context) {
   });
 }
 
-// Discard a draft (a sent memorandum stays as project history).
+// Delete a draft, failed or sent memorandum (a sent one with its letter and notification).
 export async function DELETE(_: Request, { params }: Context) {
   const { projectId, documentId } = await params;
   if (!isUuid(projectId) || !isUuid(documentId)) return notFound();

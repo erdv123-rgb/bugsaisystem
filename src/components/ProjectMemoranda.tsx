@@ -42,8 +42,9 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 // The manager's memoranda to the contractor (only the manager sees this section): a Daily Memo of
 // one of nine types for a verified logbook's date, or the Catch-up Plan Memorandum. Generate
 // shows "Generating…" until the letter is ready (this section asks again every few seconds), then
-// the letter itself as a preview to edit, send or discard. The data check runs on the server and
-// is never shown; a letter that fails it is simply not created. Sent letters stay as history.
+// the letter itself as a preview to edit, send or delete. The data check runs on the server and
+// is never shown; a letter that fails it is simply not created. Sent letters stay as history until
+// the manager deletes one (with the contractor's copy and notification).
 export default function ProjectMemoranda({ projectId, initial, initialError = "", canEdit, contractors, dates, catchUpPossible }: Props) {
   const router = useRouter();
   const [items, setItems] = useState<Memorandum[]>(initial ?? []);
@@ -173,7 +174,11 @@ export default function ProjectMemoranda({ projectId, initial, initialError = ""
       )}
 
       <h3 className="pd-memo-heading">Sent letters ({sent.length})</h3>
-      {sent.length === 0 ? <p className="pd-card-empty">Nothing has been sent to the contractor yet.</p> : <SentHistory items={sent} />}
+      {sent.length === 0 ? (
+        <p className="pd-card-empty">Nothing has been sent to the contractor yet.</p>
+      ) : (
+        <SentHistory items={sent} projectId={projectId} canEdit={canEdit} onRemove={remove} />
+      )}
     </section>
   );
 }
@@ -187,8 +192,8 @@ type DraftProps = {
   onRemove: (id: string) => void;
 };
 
-// A letter being generated, not created (Try again or Discard), or ready: the letter itself as
-// the preview, with Edit, Send and Discard.
+// A letter being generated, not created (Try again or Delete), or ready: the letter itself as
+// the preview, with Edit, Send and Delete.
 function MemorandumDraft({ item, projectId, canEdit, contractors, onChange, onRemove }: DraftProps) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
@@ -229,8 +234,8 @@ function MemorandumDraft({ item, projectId, canEdit, contractors, onChange, onRe
   }
 
   async function discard() {
-    if (!window.confirm("Discard this letter? It cannot be recovered.")) return;
-    if ((await call(memorandaUrl(projectId, item.id), { method: "DELETE" }, "The letter could not be discarded.")) !== null) onRemove(item.id);
+    if (!window.confirm("Delete this letter? This cannot be undone.")) return;
+    if ((await call(memorandaUrl(projectId, item.id), { method: "DELETE" }, "The letter could not be deleted.")) !== null) onRemove(item.id);
   }
 
   async function send() {
@@ -277,7 +282,7 @@ function MemorandumDraft({ item, projectId, canEdit, contractors, onChange, onRe
             </>
           ))}
           {item.status === "failed" && <button type="button" className="pd-small-button" onClick={() => void tryAgain()} disabled={busy}>Try again</button>}
-          <button type="button" className="pd-small-button" onClick={() => void discard()} disabled={busy}>Discard</button>
+          <button type="button" className="pd-small-button" onClick={() => void discard()} disabled={busy}>Delete</button>
         </div>
       )}
       {error && <p className="pd-location-error" role="alert">{error}</p>}
@@ -285,13 +290,35 @@ function MemorandumDraft({ item, projectId, canEdit, contractors, onChange, onRe
   );
 }
 
+type SentProps = { items: Memorandum[]; projectId: string; canEdit: boolean; onRemove: (id: string) => void };
+
 // The letters sent to the contractor: date, type, recipient and whether it was read; a row opens
-// the letter as it was sent.
-function SentHistory({ items }: { items: Memorandum[] }) {
+// the letter as it was sent. The manager may delete one: its letter and the contractor's
+// notification go with it.
+function SentHistory({ items, projectId, canEdit, onRemove }: SentProps) {
+  const router = useRouter();
   const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const shown = items.find((item) => item.id === open);
+
+  async function remove(item: Memorandum) {
+    if (!window.confirm("Delete this sent letter and the contractor's copy? This cannot be undone.")) return;
+    setBusy(true);
+    setError("");
+    const response = await requestJson<unknown>(memorandaUrl(projectId, item.id), { method: "DELETE" }, "The letter could not be deleted.");
+    setBusy(false);
+    if (!response.ok) {
+      if (response.status === 401) return router.replace("/");
+      return setError(response.message);
+    }
+    if (open === item.id) setOpen(null);
+    onRemove(item.id);
+  }
+
   return (
     <>
+      {error && <p className="pd-location-error" role="alert">{error}</p>}
       <div className="pd-memo-history">
         <table>
           <thead>
@@ -308,6 +335,12 @@ function SentHistory({ items }: { items: Memorandum[] }) {
                   <button type="button" className="pd-small-button" onClick={() => setOpen(open === item.id ? null : item.id)} aria-expanded={open === item.id}>
                     {open === item.id ? "Hide" : "View"}
                   </button>
+                  {canEdit && (
+                    <>
+                      {" "}
+                      <button type="button" className="pd-small-button" onClick={() => void remove(item)} disabled={busy}>Delete</button>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}

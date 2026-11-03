@@ -419,7 +419,7 @@ deleted immediately afterwards.
 | `POST /projects/{id}/memoranda` | manager | `{ "kind": "daily_memorandum" \| "catch_up_plan", "memo_type", "memo_date", "notes", "recipient_id" }`: 202 at once with `status` "generating"; generated in the background (one Gemini call), then `draft` or `failed` with a plain-language `error`. 422 for a missing type, a date without a verified logbook, missing notes (materials, quality), no concerns and no notes (safety, incident), an empty logbook section (manpower, equipment, weather), or a Catch-up Plan when nothing is behind |
 | `PATCH /projects/{id}/memoranda/{document_id}` | manager | Edit a draft's `subject`, `body` (the text without the header) or `recipient_id` |
 | `POST /projects/{id}/memoranda/{document_id}/regenerate` | manager | Try again for a letter that could not be created: the same type, date, notes and recipient (409 for a draft, while one is running, or once sent) |
-| `DELETE /projects/{id}/memoranda/{document_id}` | manager | Discard a draft or failed document (a sent one stays: 409) |
+| `DELETE /projects/{id}/memoranda/{document_id}` | manager | Delete a draft, failed or sent document; a sent one goes with its letter and the contractor's notification, in one commit (409 while generating) |
 | `POST /projects/{id}/memoranda/{document_id}/send` | manager | `{ "recipient_id" }` (optional when chosen before): sends header and text, **without the fact IDs**, to an active contractor member as a project letter (the only way letters are sent) (category `daily_memorandum` or `catch_up_plan`), which notifies only that contractor; the document becomes read-only (`sent`, `sent_by`, `sent_at`) |
 | `GET /admin/users` | admin | All accounts with role and status |
 | `PATCH /admin/users/{username}` | admin | `{ "role": "..." }` and/or `{ "is_active": true/false }` (deactivating suspends an account without deleting it) |
@@ -1077,6 +1077,8 @@ pattern, and the rest moves down into the blank space above the footer (up to 20
 | `POST /projects/{id}/weekly-reports` `{week_start}` | manager | Build and save the week's report. 422 if the date is not a Monday, is before week 1, or the week has no verified logbook; 409 if the records are not up to date |
 | `GET /projects/{id}/weekly-reports` | manager, member site engineer and contractor | The saved reports (no content) |
 | `GET /projects/{id}/weekly-reports/{report_id}` | same | One report with every value on the form |
+| `DELETE /projects/{id}/weekly-reports/{report_id}` | manager | Delete one saved report (any generation) |
+
 The report page is `/dashboard/projects/{id}/weekly-reports/{report_id}` (Print / Save as PDF).
 
 **Tests:**
@@ -1184,7 +1186,9 @@ Demobilization: 8 days, 4 at the start and 4 at the end), the two methods differ
 | `GET /projects/{id}/monthly-reports/months` | manager | Months with verified logbooks (MPR No., as-of date, logbook days) |
 | `POST /projects/{id}/monthly-reports` `{month_start}` | manager | Build and save the month's report. 422 if the date is not the 1st, the month is in the future or before month 1, the month has no verified logbook, or there is no schedule; 409 if the records are not up to date |
 | `GET /projects/{id}/monthly-reports` | manager, member site engineer and contractor | The saved reports (no content) |
-| `GET /projects/{id}/monthly-reports/{report_id}` | same | One report with every value on the form || `PUT /projects/{id}/monthly-reports/{report_id}/contract` `{revised_contract_amount, suspension_days, extension_days}` | manager | Save the contract values entered on the report (a new contract change) and return the report with its statement computed again |
+| `GET /projects/{id}/monthly-reports/{report_id}` | same | One report with every value on the form |
+| `DELETE /projects/{id}/monthly-reports/{report_id}` | manager | Delete one saved report (any generation); the contract changes stay |
+| `PUT /projects/{id}/monthly-reports/{report_id}/contract` `{revised_contract_amount, suspension_days, extension_days}` | manager | Save the contract values entered on the report (a new contract change) and return the report with its statement computed again |
 
 The report page is `/dashboard/projects/{id}/monthly-reports/{report_id}` (Print / Save as PDF).
 

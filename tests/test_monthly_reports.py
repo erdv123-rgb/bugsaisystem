@@ -261,3 +261,23 @@ async def test_members_only_view_and_the_admin_has_no_access(client, people, rep
     for refused in ("maria", "nobody"):  # admin, pending
         assert (await client.get(reports_url(reported), headers=headers[refused])).status_code == 403
         assert (await client.put(contract_url(reported, report["id"]), headers=headers[refused], json={})).status_code == 403
+
+
+async def test_only_the_manager_deletes_a_report_and_the_contract_changes_stay(client, people, reported, session_factory) -> None:  # noqa: F811
+    headers = people["headers"]
+    ana = headers["ana"]
+    first = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
+    await client.put(contract_url(reported, first["id"]), headers=ana, json={"revised_contract_amount": 17000, "suspension_days": 2, "extension_days": 5})
+    latest = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
+    for refused in ("juan", "pedro", "maria", "nobody"):  # site engineer, contractor, admin, pending
+        assert (await client.delete(reports_url(reported, first["id"]), headers=headers[refused])).status_code == 403, refused
+    deleted = await client.delete(reports_url(reported, first["id"]), headers=ana)
+    assert (deleted.status_code, deleted.json()) == (200, {"deleted": first["id"]})
+    assert (await client.get(reports_url(reported, first["id"]), headers=ana)).status_code == 404
+    assert [item["id"] for item in (await client.get(reports_url(reported), headers=ana)).json()] == [latest["id"]]
+    assert (await client.delete(reports_url(reported, first["id"]), headers=ana)).status_code == 404
+    async with session_factory() as session:
+        changes = (await session.execute(select(ContractChange))).scalars().all()
+        assert [(c.revised_contract_amount, c.suspension_days, c.extension_days) for c in changes] == [(17000, 2, 5)]  # the history stays
+    again = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
+    assert again["content"]["statement"]["revised_contract_amount"] == 17000  # later reports still start from it

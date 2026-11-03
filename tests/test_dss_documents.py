@@ -986,7 +986,6 @@ async def test_the_manager_previews_edits_and_sends_the_letter(client, people, p
     assert (await client.patch(url, headers=ana, json={"body": "changed"})).status_code == 409
     assert (await client.post(f"{url}/send", headers=ana, json={})).status_code == 409
     assert (await client.post(f"{url}/regenerate", headers=ana)).status_code == 409
-    assert (await client.delete(url, headers=ana)).status_code == 409
     history = (await client.get(memoranda_url(project_id), headers=ana)).json()
     assert [(d["id"], d["status"], d["memo_type"], d["recipient_username"], d["read_at"]) for d in history] == [
         (body["id"], "sent", "site_report", "pedro", None)
@@ -1043,6 +1042,28 @@ async def test_discard_deletes_a_draft(client, people, project_id, model, embedd
     assert (discarded.status_code, discarded.json()) == (200, {"deleted": body["id"]})
     assert (await client.get(url, headers=ana)).status_code == 404
     assert (await client.get(memoranda_url(project_id), headers=ana)).json() == []
+
+
+async def test_deleting_a_sent_memorandum_removes_its_letter_and_notification(client, people, project_id, model, embedder, store, writer, session_factory) -> None:  # noqa: F811
+    await records_setup(client, people, project_id, model)
+    body = await daily(client, people, project_id)
+    url = f"{memoranda_url(project_id)}/{body['id']}"
+    headers = people["headers"]
+    ana, pedro = headers["ana"], headers["pedro"]
+    letter_id = (await client.post(f"{url}/send", headers=ana, json={})).json()["letter_id"]
+    assert [n["kind"] for n in (await client.get("/api/v1/notifications", headers=pedro)).json()["notifications"]].count("letter") == 1
+    for refused in ("juan", "pedro", "maria"):  # site engineer, contractor, admin
+        assert (await client.delete(url, headers=headers[refused])).status_code == 403, refused
+    deleted = await client.delete(url, headers=ana)
+    assert (deleted.status_code, deleted.json()) == (200, {"deleted": body["id"]})
+    # Gone everywhere: the manager's list, the project's letters and the contractor's notifications.
+    assert (await client.get(memoranda_url(project_id), headers=ana)).json() == []
+    assert (await client.get(f"/api/v1/projects/{project_id}/letters", headers=ana)).json() == []
+    assert [n for n in (await client.get("/api/v1/notifications", headers=pedro)).json()["notifications"] if n["kind"] == "letter"] == []
+    async with session_factory() as session:
+        assert await session.get(DssDocument, uuid.UUID(body["id"])) is None
+        assert await session.get(ProjectLetter, uuid.UUID(letter_id)) is None
+        assert (await session.execute(select(ContractorNotification).where(ContractorNotification.letter_id.isnot(None)))).scalars().all() == []
 
 
 # --- Roles: only the manager ----------------------------------------------------------------------------

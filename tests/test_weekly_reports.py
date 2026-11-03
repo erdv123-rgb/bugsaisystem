@@ -8,6 +8,7 @@ approved line; the 01-13 logbook is not verified. Every sample logbook has the c
 "Afternoon rain." under Issues/ Risk.
 """
 
+import uuid
 from datetime import date
 
 import pytest
@@ -225,6 +226,22 @@ async def test_site_engineer_and_contractor_members_only_view_and_the_admin_has_
         assert (await client.get(reports_url(reported, report["id"]), headers=headers[refused])).status_code == 403
     missing = "00000000-0000-4000-8000-000000000000"
     assert (await client.get(reports_url(reported, missing), headers=headers["ana"])).status_code == 404
+
+
+async def test_only_the_manager_deletes_a_saved_report(client, people, reported, session_factory) -> None:
+    headers = people["headers"]
+    ana = headers["ana"]
+    first = (await client.post(reports_url(reported), headers=ana, json={"week_start": WEEK_1})).json()
+    again = (await client.post(reports_url(reported), headers=ana, json={"week_start": WEEK_1})).json()
+    for refused in ("juan", "pedro", "maria", "nobody"):  # site engineer, contractor, admin, pending
+        assert (await client.delete(reports_url(reported, first["id"]), headers=headers[refused])).status_code == 403, refused
+    deleted = await client.delete(reports_url(reported, first["id"]), headers=ana)  # any generation, not only the latest
+    assert (deleted.status_code, deleted.json()) == (200, {"deleted": first["id"]})
+    assert (await client.get(reports_url(reported, first["id"]), headers=ana)).status_code == 404
+    assert [item["id"] for item in (await client.get(reports_url(reported), headers=ana)).json()] == [again["id"]]
+    assert (await client.delete(reports_url(reported, first["id"]), headers=ana)).status_code == 404
+    async with session_factory() as session:
+        assert [r.id for r in (await session.execute(select(WeeklyReport))).scalars().all()] == [uuid.UUID(again["id"])]
 
 
 async def test_weeks_that_cannot_be_reported_are_refused(client, people, reported, store) -> None:

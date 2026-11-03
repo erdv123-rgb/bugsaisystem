@@ -549,8 +549,14 @@ class DssDocumentRepository:
         return document
 
     async def delete(self, document: DssDocument) -> None:
+        """The document and, once sent, its letter and the contractor's notification, in ONE commit."""
+        letter_id = document.letter_id
         try:
             await self.session.delete(document)
+            await self.session.flush()
+            if letter_id is not None:
+                await self.session.execute(delete(ContractorNotification).where(ContractorNotification.letter_id == letter_id))
+                await self.session.execute(delete(ProjectLetter).where(ProjectLetter.id == letter_id))
             await self.session.commit()
         except Exception:
             await self.session.rollback()
@@ -599,6 +605,14 @@ class WeeklyReportRepository:
         report = await self.session.get(WeeklyReport, report_id)
         return report if report is not None and report.project_id == project_id else None
 
+    async def delete(self, report: WeeklyReport) -> None:
+        try:
+            await self.session.delete(report)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
     async def list_for_project(self, project_id: uuid.UUID) -> list[WeeklyReport]:
         """Latest week first; within a week, the latest generation first."""
         result = await self.session.execute(
@@ -629,6 +643,15 @@ class MonthlyReportRepository:
     async def get(self, project_id: uuid.UUID, report_id: uuid.UUID) -> MonthlyReport | None:
         report = await self.session.get(MonthlyReport, report_id)
         return report if report is not None and report.project_id == project_id else None
+
+    async def delete(self, report: MonthlyReport) -> None:
+        """The report only: the contract changes stay (their history; later reports use the latest)."""
+        try:
+            await self.session.delete(report)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
 
     async def list_for_project(self, project_id: uuid.UUID) -> list[MonthlyReport]:
         """Latest month first; within a month, the latest generation first."""
