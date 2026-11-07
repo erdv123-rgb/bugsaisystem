@@ -25,6 +25,11 @@
 .pd-main h2 { margin-bottom: 12px; }
 .pd-pert { margin: 0; }
 .pd-pert-image { background: #fff; border: 1px solid var(--line); border-radius: 8px; display: block; height: auto; max-width: 100%; }
+/* An Excel baseline needs the width: it takes the whole row, and the forecast and map sit side by side below it. */
+.pd-grid:has(.xlsx-window) { grid-template-columns: minmax(0, 1fr); }
+.pd-grid:has(.xlsx-window) .pd-side { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.pd-pert .xlsx-window { box-shadow: none; }
+.pd-pert .xlsx-scroll { height: 70vh; }
 .pd-pert figcaption { align-items: center; color: var(--muted); display: flex; flex-wrap: wrap; font-size: .8rem; gap: 6px 16px; justify-content: space-between; margin-top: 10px; }
 .pd-empty { border: 1px dashed var(--line); border-radius: 10px; padding: 32px 24px; text-align: center; }
 .pd-empty p { color: var(--muted); line-height: 1.45; margin: 0; }

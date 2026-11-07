@@ -157,6 +157,16 @@
    ========================================================= */
 
 @page folio { margin: 0; size: 8.5in 13in; }
+/* =========================================================
+   EXCEL FILE VIEW (ExcelSheetView.tsx)
+   ========================================================= */
+
+.xlsx-view { color: var(--on-image); font-family: ui-sans-serif, system-ui, sans-serif; margin: 40px 0 28px; }
+.xlsx-view h2 { font-size: 1.4rem; margin: 0 0 6px; }
+.xlsx-view h3 { font-size: 1rem; margin: 20px 0 8px; }
+.xlsx-note { font-size: .9rem; margin: 0 0 14px; }
+.xlsx-note a { color: var(--on-image); }
+
 @page folio-landscape { margin: 0; size: 13in 8.5in; }
 @page legal-landscape { margin: 0; size: 14in 8.5in; }
 @page a3-landscape { margin: 0; size: A3 landscape; }

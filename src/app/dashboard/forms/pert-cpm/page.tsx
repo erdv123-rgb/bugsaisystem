@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import ExcelSheetView from "@/components/forms/ExcelSheetView";
 import FormPreviewPage from "@/components/forms/FormPreviewPage";
 import PertDocument from "@/components/forms/PertDocument";
 import { requireFormViewer } from "@/lib/forms/access";
@@ -11,6 +12,7 @@ export default async function PertPreview() {
   return (
     <FormPreviewPage title="PERT-CPM" code={null}>
       <PertDocument />
+      <ExcelSheetView file="forms/templates/PERT-CPM.xlsx" title="PERT-CPM Excel file" />
     </FormPreviewPage>
   );
 }

@@ -1,0 +1,38 @@
+/* Excel window (src/components/forms/ExcelSheetView.tsx, ExcelWorkbook.tsx): the forms' PERT-CPM
+   file and a project's uploaded PERT-CPM baseline, drawn as Excel shows them. */
+
+/* The window: the sheet scrolls in the box (sideways too, instead of widening the page); tabs and zoom below. */
+.xlsx-window { background: #fff; border: 1px solid #c8c8c8; box-shadow: 0 10px 40px rgba(0, 0, 0, .35); }
+.xlsx-scroll { background: #fff; height: 75vh; overflow: auto; overscroll-behavior: contain; }
+.xlsx-zoom { width: max-content; }
+/* Column letters and row numbers stay in view while the cells scroll, as in Excel. */
+.xlsx-sheet { color: #000; display: grid; font-family: Calibri, Carlito, sans-serif; font-size: 11pt; }
+.xlsx-corner, .xlsx-colbar, .xlsx-rowbar { background: #f3f3f3; color: #444; font: 11px "Segoe UI", system-ui, sans-serif; position: sticky; }
+.xlsx-corner { border-bottom: 1px solid #bdbdbd; border-right: 1px solid #bdbdbd; box-sizing: border-box; left: 0; top: 0; z-index: 4; }
+.xlsx-colbar { border-bottom: 1px solid #bdbdbd; box-sizing: border-box; top: 0; z-index: 3; }
+.xlsx-rowbar { border-right: 1px solid #bdbdbd; box-sizing: border-box; left: 0; z-index: 3; }
+.xlsx-colbar span, .xlsx-rowbar span { align-items: center; box-sizing: border-box; display: flex; justify-content: center; overflow: hidden; position: absolute; }
+.xlsx-colbar span { border-right: 1px solid #d4d4d4; height: 100%; top: 0; }
+.xlsx-rowbar span { border-bottom: 1px solid #d4d4d4; left: 0; width: 100%; }
+/* Cells: gridlines and fills, then text, then borders, then pictures and shapes, each at Excel's px positions. */
+.xlsx-cells { background: #fff; overflow: hidden; position: relative; }
+.xlsx-layer { left: 0; pointer-events: none; position: absolute; top: 0; }
+.xlsx-text { box-sizing: border-box; display: flex; line-height: 1.2; overflow: hidden; padding: 0 3px; position: absolute; white-space: pre; }
+.xlsx-text.wrap > span { overflow-wrap: break-word; white-space: pre-wrap; width: 100%; }
+.xlsx-shape-text { box-sizing: border-box; display: flex; flex-direction: column; font-family: Calibri, Carlito, sans-serif; height: 100%; line-height: 1.2; overflow-wrap: break-word; width: 100%; }
+.xlsx-shape-text p { margin: 0; }
+.xlsx-status { align-items: center; background: #f3f3f3; border-top: 1px solid #d4d4d4; color: #333; display: flex; flex-wrap: wrap; font: 12px "Segoe UI", system-ui, sans-serif; gap: 4px 16px; justify-content: space-between; min-height: 32px; padding: 0 8px; }
+.xlsx-tabs { display: flex; flex-wrap: wrap; }
+.xlsx-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: #444; cursor: pointer; font: inherit; padding: 7px 14px 5px; }
+.xlsx-tab.active { background: #fff; border-bottom-color: #217346; color: #217346; font-weight: 600; }
+.xlsx-zoombar { align-items: center; display: flex; gap: 6px; }
+.xlsx-zoombar button { background: none; border: 1px solid transparent; border-radius: 3px; color: #333; cursor: pointer; font: inherit; min-width: 24px; padding: 2px 6px; }
+.xlsx-zoombar button:hover, .xlsx-zoombar button:focus-visible { background: #e3e3e3; border-color: #c8c8c8; }
+.xlsx-zoombar input { accent-color: #217346; width: 120px; }
+.xlsx-zoom-value { min-width: 48px !important; text-align: right; }
+.xlsx-error { color: var(--muted, #555); font-size: .9rem; margin: 0; }
+
+@media print {
+  .xlsx-window { border: 0; box-shadow: none; }
+  .xlsx-scroll { height: auto; overflow: visible; }
+}
