@@ -63,8 +63,9 @@ export default function ProjectMonthlyReports({ projectId, initial, initialError
   }
 
   return (
-    <section className="pd-card pd-memo" aria-label="Monthly Progress Reports">
-      <h2>Monthly Progress Reports</h2>
+    // A part of the project page's "Weekly and Monthly Reports" card (not a card of its own).
+    <section className="pd-report-part" aria-label="Monthly Progress Reports">
+      <h3 className="pd-report-title">Monthly Progress Reports</h3>
       <p className="pd-card-sub">
         The official monthly report with the Statement of Work Accomplished, for a calendar month, filled in from the verified
         daily logbooks, the PERT-CPM and the contract changes. Open a report to print it or save it as PDF.
@@ -90,7 +91,7 @@ export default function ProjectMonthlyReports({ projectId, initial, initialError
       )}
       {error && <p className="pd-location-error" role="alert">{error}</p>}
 
-      <h3 className="pd-memo-heading">Saved reports ({initial?.length ?? 0})</h3>
+      <h4 className="pd-memo-heading">Saved reports ({initial?.length ?? 0})</h4>
       {groups.length === 0 ? (
         <p className="pd-card-empty">No monthly report has been generated yet.</p>
       ) : (

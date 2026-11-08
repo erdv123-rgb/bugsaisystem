@@ -98,10 +98,10 @@ describe("weather forecast from the backend (Open-Meteo at the project's coordin
     assert.match(card, /this project has no map location yet/);
   });
 
-  it("shows weather notes as decision support, with the missing project data listed", () => {
+  it("shows the Weather Recommendations card, without the subtitle or the unused-data list", () => {
     const notes = source("src/components/WeatherNotes.tsx");
-    assert.match(notes, /A forecast is not a guarantee, and no activity is stopped or rescheduled automatically\./);
-    assert.match(notes, /These notes use the weather forecast only\. They do not consider:/);
+    assert.match(notes, /<h2>Weather Recommendations<\/h2>/);
+    assert.doesNotMatch(notes, /pd-card-sub|They do not consider:/);
     assert.match(source("src/app/dashboard/projects/[projectId]/page.tsx"), /weather\.status === "ok" && weather\.advisories !== null && \(/);
   });
 });
@@ -117,10 +117,9 @@ describe("weather risk linked to activities (Stage 5)", () => {
     assert.match(source("src/app/dashboard/projects/[projectId]/page.tsx"), /activities=\{weather\.activities_at_risk\} hasSchedule=\{weather\.has_schedule === true\}/);
   });
 
-  it("says where an activity's setting comes from and when there is no schedule, never guessing silently", () => {
-    assert.match(notes, /were recognised from their description because the PERT-CPM file gives no work setting for them\./);
+  it("says when there is no schedule, and shows no work-setting tags (such as Likely outdoor)", () => {
     assert.match(notes, /The PERT-CPM schedule has not been set up for this project yet, so no activities are linked to these days\./);
-    assert.match(notes, /These notes use the weather forecast and the PERT-CPM activities\. They do not consider:/);
+    assert.doesNotMatch(notes, /ACTIVITY_SETTING_LABELS|Likely outdoor|likely-outdoor/);
   });
 });
 

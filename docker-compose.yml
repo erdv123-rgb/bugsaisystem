@@ -50,6 +50,8 @@ services:
         condition: service_started
     env_file:
       - .env
+    # The local DeepSeek-OCR service (ocr_service/) runs on this computer, outside Docker, and is
+    # reached at host.docker.internal (provided by Docker Desktop; DEEPSEEK_OCR_URL).
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       QDRANT_URL: http://qdrant:6333

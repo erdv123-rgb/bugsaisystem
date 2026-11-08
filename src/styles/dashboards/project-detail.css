@@ -20,7 +20,11 @@
 
 .pd-grid { align-items: start; display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr) 360px; }
 .pd-side { display: grid; gap: 20px; }
-
+/* The left column: the PERT-CPM baseline, then Progress, both the same width. */
+.pd-main-col { display: grid; gap: 20px; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+/* Both cards fill the column exactly: wide content (the activities table) scrolls inside its card
+   instead of making that card wider than the other. */
+.pd-main-col > .pd-card { min-width: 0; width: 100%; }
 /* PERT-CPM baseline: the original file. */
 .pd-main h2 { margin-bottom: 12px; }
 .pd-pert { margin: 0; }
@@ -71,7 +75,7 @@
 .pd-location-error { color: #a23b1d; font-size: .85rem; margin: 0; }
 .pd-location-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-/* Weather notes for site planning (decision support). */
+/* Weather Recommendations (decision support). */
 .pd-notes-list { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); list-style: none; margin: 14px 0 0; padding: 0; }
 .pd-note { border: 1px solid var(--line); border-left: 4px solid #6b8f7b; border-radius: 8px; padding: 10px 12px; }
 .pd-note p { font-size: .85rem; line-height: 1.4; margin: 0; }
@@ -127,6 +131,10 @@
 .pd-memo-text { background: #fbfaf7; border: 1px solid var(--line); border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .76rem; line-height: 1.45; margin: 8px 0 0; max-height: 520px; overflow: auto; padding: 10px; white-space: pre; }
 .pd-memo-editor { display: grid; gap: 8px; margin-top: 8px; }
 .pd-memo-editor label { display: grid; font-size: .82rem; gap: 4px; }
+/* The Weekly and Monthly Reports card: one box, the two reports as parts divided by a line. */
+.pd-report-part { margin-top: 14px; }
+.pd-report-part + .pd-report-part { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 18px; }
+.pd-report-title { font-size: .95rem; margin: 0; }
 .pd-memo-edit { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .76rem; min-height: 360px; width: 100%; }
 
 @media (max-width: 720px) {

@@ -107,17 +107,31 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
         </section>
 
         <div className="pd-grid">
-          <section className="pd-card pd-main" aria-label="PERT-CPM baseline">
-            <h2>PERT-CPM baseline</h2>
-            <PertCpmViewer projectId={project.id} baseline={project.pert_cpm}>
-              {canUploadPertCpm(user.role) && <PertCpmBaselineUpload projectId={project.id} />}
-            </PertCpmViewer>
-          </section>
+          {/* Left column: the PERT-CPM baseline, with the Progress section below it (same width). */}
+          <div className="pd-main-col">
+            <section className="pd-card pd-main" aria-label="PERT-CPM baseline">
+              <h2>PERT-CPM baseline</h2>
+              <PertCpmViewer projectId={project.id} baseline={project.pert_cpm}>
+                {canUploadPertCpm(user.role) && <PertCpmBaselineUpload projectId={project.id} />}
+              </PertCpmViewer>
+            </section>
+
+            {/* One Progress section (figures, the activities in the PERT-CPM layout, the curve). Planned vs. actual from the
+                backend (verified logbooks vs. the PERT-CPM); nothing is computed here. */}
+            <ProjectProgress progress={progress} projectId={project.id}>
+              <PertCpmProgress projectId={project.id} sheet={sheet} canSetUp={canEditActivities(user.role) && project.pert_cpm !== null} />
+            </ProjectProgress>
+          </div>
           <aside className="pd-side">
             <ProjectWeather weather={weather} location={project.location} />
             <ProjectLocation projectId={project.id} name={project.name} location={project.location} coordinates={coordinates} canEdit={canEditProjectLocation(user.role)} />
           </aside>
         </div>
+
+        {/* Full width, below the weather and location: the day-by-day weather notes. */}
+        {weather.status === "ok" && weather.advisories !== null && (
+          <WeatherNotes advisories={weather.advisories} activities={weather.activities_at_risk} hasSchedule={weather.has_schedule === true} />
+        )}
 
         <PertCpmRevisions
           projectId={project.id}
@@ -127,10 +141,6 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
           canReview={canReviewRevision(user.role)}
           error={revisions.ok ? undefined : revisions.message}
         />
-
-        {weather.status === "ok" && weather.advisories !== null && (
-          <WeatherNotes advisories={weather.advisories} activities={weather.activities_at_risk} hasSchedule={weather.has_schedule === true} missing={weather.missing_project_data} />
-        )}
 
         {showMemoranda && memoranda && (
           <ProjectMemoranda
@@ -144,31 +154,30 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
           />
         )}
 
-        {weeklyReports && (
-          <ProjectWeeklyReports
-            projectId={project.id}
-            initial={weeklyReports.ok ? weeklyReports.data : null}
-            initialError={weeklyReports.ok ? (reportWeeks && !reportWeeks.ok ? reportWeeks.message : undefined) : weeklyReports.message}
-            canGenerate={generateWeeklyReports}
-            weeks={reportWeeks?.ok ? reportWeeks.data : []}
-          />
+        {/* One card for both official reports: the weekly part, then the monthly part. */}
+        {(weeklyReports || monthlyReports) && (
+          <section className="pd-card pd-memo pd-reports" aria-label="Weekly and Monthly Reports">
+            <h2>Weekly and Monthly Reports</h2>
+            {weeklyReports && (
+              <ProjectWeeklyReports
+                projectId={project.id}
+                initial={weeklyReports.ok ? weeklyReports.data : null}
+                initialError={weeklyReports.ok ? (reportWeeks && !reportWeeks.ok ? reportWeeks.message : undefined) : weeklyReports.message}
+                canGenerate={generateWeeklyReports}
+                weeks={reportWeeks?.ok ? reportWeeks.data : []}
+              />
+            )}
+            {monthlyReports && (
+              <ProjectMonthlyReports
+                projectId={project.id}
+                initial={monthlyReports.ok ? monthlyReports.data : null}
+                initialError={monthlyReports.ok ? (reportMonths && !reportMonths.ok ? reportMonths.message : undefined) : monthlyReports.message}
+                canGenerate={generateMonthlyReports}
+                months={reportMonths?.ok ? reportMonths.data : []}
+              />
+            )}
+          </section>
         )}
-
-        {monthlyReports && (
-          <ProjectMonthlyReports
-            projectId={project.id}
-            initial={monthlyReports.ok ? monthlyReports.data : null}
-            initialError={monthlyReports.ok ? (reportMonths && !reportMonths.ok ? reportMonths.message : undefined) : monthlyReports.message}
-            canGenerate={generateMonthlyReports}
-            months={reportMonths?.ok ? reportMonths.data : []}
-          />
-        )}
-
-        {/* One Progress section (figures, the activities in the PERT-CPM layout, the curve). Planned vs. actual from the
-            backend (verified logbooks vs. the PERT-CPM); nothing is computed here. */}
-        <ProjectProgress progress={progress} projectId={project.id}>
-          <PertCpmProgress projectId={project.id} sheet={sheet} canSetUp={canEditActivities(user.role) && project.pert_cpm !== null} />
-        </ProjectProgress>
 
         {logbooks && (
           <section className="pd-card" aria-label="Site logs">

@@ -50,6 +50,35 @@ class Settings(BaseSettings):
     eco_office_name: str = Field(default="Engineering and Construction Office", alias="ECO_OFFICE_NAME")
     eco_official_email: str = Field(default="", alias="ECO_OFFICIAL_EMAIL")
 
+    # Daily Logbook reading (services/logbook_ocr.py). "ocr" (the default): the scan is read by
+    # DeepSeek-OCR (a local service on this computer, ocr_service/), by Mistral OCR when that fails
+    # or is too slow, and the OCR text is placed into the form's fields (with the suggested
+    # corrections) by the LLM on Groq. "gemini": Gemini reads the scan image itself (the former way).
+    logbook_reader: str = Field(default="ocr", pattern="^(ocr|gemini)$", alias="LOGBOOK_READER")
+    # The OCR engines, tried in this order until one reads the scan: deepseek, gemini, mistral.
+    logbook_ocr_engines: str = Field(default="deepseek,gemini", alias="LOGBOOK_OCR_ENGINES")
+    deepseek_ocr_url: str = Field(default="http://host.docker.internal:8765", alias="DEEPSEEK_OCR_URL")
+    # Past this, the next engine reads the scan instead (the upload must finish within 5 minutes).
+    deepseek_ocr_timeout_seconds: float = Field(default=140, gt=0, le=280, alias="DEEPSEEK_OCR_TIMEOUT_SECONDS")
+    # Gemini as an OCR engine only (it transcribes the scan; GOOGLE_API_KEY). Several models,
+    # comma-separated: the next is tried when one is overloaded, refuses or is too slow.
+    gemini_ocr_model: str = Field(default="gemini-3.8-flash,gemini-3.5-flash", alias="GEMINI_OCR_MODEL")
+    # The LLM that places the OCR text into the form's fields: openai (OPENAI_API_KEY,
+    # OPENAI_MODEL), groq (GROQ_API_KEY, GROQ_MODEL) or gemini (GOOGLE_API_KEY,
+    # LOGBOOK_GEMINI_LLM_MODEL, through Gemini's OpenAI-compatible API).
+    logbook_llm_provider: str = Field(default="openai", pattern="^(openai|groq|gemini)$", alias="LOGBOOK_LLM_PROVIDER")
+    logbook_gemini_llm_model: str = Field(default="gemini-3.5-flash", alias="LOGBOOK_GEMINI_LLM_MODEL")
+    openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
+    openai_model: str = Field(default="gpt-5.4-mini", alias="OPENAI_MODEL")
+    # OpenAI reasoning effort: none, minimal, low, medium or high (empty: the model's default).
+    openai_reasoning_effort: str | None = Field(default="low", alias="OPENAI_REASONING_EFFORT")
+    mistral_api_key: str | None = Field(default=None, alias="MISTRAL_API_KEY")
+    mistral_ocr_model: str = Field(default="mistral-ocr-latest", alias="MISTRAL_OCR_MODEL")
+    groq_api_key: str | None = Field(default=None, alias="GROQ_API_KEY")
+    groq_model: str = Field(default="openai/gpt-oss-120b", alias="GROQ_MODEL")
+    # gpt-oss reasoning effort on Groq: low, medium or high.
+    groq_reasoning_effort: str = Field(default="medium", pattern="^(low|medium|high)$", alias="GROQ_REASONING_EFFORT")
+
 
     # Shared secret between the Next.js server and this backend (X-API-Key header).
     api_key: str | None = Field(default=None, alias="API_KEY")
@@ -97,10 +126,22 @@ class Settings(BaseSettings):
     def _normalize_app_env(cls, value: str) -> str:
         return value.strip().lower()
 
-    @field_validator("gemini_dss_model", "gemini_dss_thinking_budget", mode="before")
+    @field_validator("gemini_dss_model", "gemini_dss_thinking_budget", "mistral_api_key", "groq_api_key", "openai_api_key", "openai_reasoning_effort", mode="before")
     @classmethod
     def _empty_is_unset(cls, value):
         return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def logbook_ocr_engine_list(self) -> list[str]:
+        """The configured OCR engines in order (unknown names and repeats are ignored)."""
+        known = ("deepseek", "gemini", "mistral")
+        names = [name.strip().lower() for name in self.logbook_ocr_engines.split(",")]
+        return [name for name in dict.fromkeys(names) if name in known] or ["gemini"]
+
+    @property
+    def gemini_ocr_model_list(self) -> list[str]:
+        models = [name.strip() for name in self.gemini_ocr_model.split(",")]
+        return [name for name in dict.fromkeys(models) if name] or ["gemini-3.5-flash"]
 
     @property
     def dss_model(self) -> str:

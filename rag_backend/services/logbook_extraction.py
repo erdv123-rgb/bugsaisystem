@@ -198,19 +198,28 @@ def _bullets(values) -> str:
     return "\n".join(f"- {value}" for value in values)
 
 
-def build_system_prompt(glossary: list[tuple[str, str]]) -> str:
+# What the model is given when it reads OCR text instead of the image (services/logbook_ocr.py).
+OCR_SOURCE_INTRO = (
+    "You are given the OCR text (Markdown, tables included) of ONE scanned, handwritten Daily Construction Logbook "
+    "Sheet (form SD-ECO-ECO-008, Rev. 00), read by an OCR engine, and place what was written into the form's "
+    "fields. The OCR text is your only source; it may contain misread characters, and printed form text is mixed "
+    "with the handwriting. "
+)
+OCR_WEATHER_RULE = (
+    "- weather: the weather clock is coloured in by hand, and OCR text cannot show colours. Always set clock_found "
+    "to false and give no weather segments; the site engineer fills in the weather on review.\n"
+)
+
+
+def build_system_prompt(glossary: list[tuple[str, str]], *, source: str = "scan") -> str:
+    """The reading instructions. source "scan": the model sees the image (Gemini); "ocr": it is
+    given the OCR text of the scan (the weather clock's colours cannot be read from text)."""
     terms = _bullets(f"{term}: {meaning}" for term, meaning in glossary) if glossary else "(no glossary available)"
-    return (
+    intro = OCR_SOURCE_INTRO if source == "ocr" else (
         "You read ONE scanned, handwritten Daily Construction Logbook Sheet (form SD-ECO-ECO-008, Rev. 00) and "
-        "place what was written into the form's fields. You never invent, infer, correct, complete or normalize "
-        "the value of a field. Copy every handwritten value exactly as written (spelling, numbers, abbreviations). "
-        "Printed form labels, legends, headings and instructions are NOT values. If a field is blank, unreadable or "
-        "not on the scan, leave it out (or give an empty value with a low confidence). Never fill a field from "
-        "another field, from the project, from general knowledge or from what is typical on a construction site.\n"
-        "Give each value a confidence from 0 to 1: high only when the handwriting clearly shows that value in that "
-        "field; low when the handwriting, the table row or column, or the mark is uncertain.\n\n"
-        "Fields:\n"
-        "- cl_no: the number written after 'CL No:'. date: the handwritten date after 'Date:'.\n"
+        "place what was written into the form's fields. "
+    )
+    weather = OCR_WEATHER_RULE if source == "ocr" else (
         "- weather: the weather clock at the top right of page 1, a clock face numbered 1 to 12 with a small centre "
         "circle and two rings. The OUTER ring is A.M. and the INNER ring (between the centre circle and the middle "
         "circle) is P.M.; the centre circle is not a segment. The segment from hour h to hour h+1 is slot 'am-h' "
@@ -219,7 +228,20 @@ def build_system_prompt(glossary: list[tuple[str, str]]) -> str:
         "green = cloudy, blue = rainy_shower, red = heavy_rain. Leave out every uncoloured segment; do not use the "
         "printed legend colour boxes or the A.M./P.M. table. Set clock_found to true when the clock is visible; "
         "when it is not, set clock_found to false and give no segments.\n"
-        "- manpower: the number written in the 'No.' column of an official row. Official rows:\n"
+    )
+    return (
+        intro
+        + "You never invent, infer, correct, complete or normalize "
+        "the value of a field. Copy every handwritten value exactly as written (spelling, numbers, abbreviations). "
+        "Printed form labels, legends, headings and instructions are NOT values. If a field is blank, unreadable or "
+        "not on the scan, leave it out (or give an empty value with a low confidence). Never fill a field from "
+        "another field, from the project, from general knowledge or from what is typical on a construction site.\n"
+        "Give each value a confidence from 0 to 1: high only when the handwriting clearly shows that value in that "
+        "field; low when the handwriting, the table row or column, or the mark is uncertain.\n\n"
+        "Fields:\n"
+        "- cl_no: the number written after 'CL No:'. date: the handwritten date after 'Date:'.\n"
+        + weather
+        + "- manpower: the number written in the 'No.' column of an official row. Official rows:\n"
         f"{_bullets(MANPOWER_ROLES)}\n"
         "- manpower_others: roles written under 'Others (Specify):' with their number.\n"
         "- equipment: official rows that have a status mark or a number of units. Status: operational (✓), "

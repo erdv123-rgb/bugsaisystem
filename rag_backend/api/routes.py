@@ -290,6 +290,7 @@ from rag_backend.services.logbook_extraction import (
     values_needing_review,
     without_suggestions,
 )
+from rag_backend.services.logbook_ocr import OcrLogbookReader, build_ocr_logbook_reader
 from rag_backend.services.logbook_matching import (
     MATCH_THRESHOLD,
     MATCHING_STALE_AFTER,
@@ -369,10 +370,15 @@ def get_geocoding_client() -> NominatimClient:
     return NominatimClient(user_agent=get_settings().geocoding_user_agent)
 
 
-# The Daily Logbook scan is read by the same Gemini chat model (vision, LangChain structured output).
+# The Daily Logbook scan: LOGBOOK_READER=ocr (default) reads it with DeepSeek-OCR (Mistral OCR as the
+# fallback) and places the text into the form with the LLM on Groq (services/logbook_ocr.py);
+# LOGBOOK_READER=gemini lets the Gemini chat model read the image itself (vision, structured output).
 @lru_cache(maxsize=1)
-def get_logbook_reader() -> LogbookReader:
-    return LogbookReader(get_llm_service().llm, model_name=get_settings().gemini_chat_model)
+def get_logbook_reader() -> LogbookReader | OcrLogbookReader:
+    settings = get_settings()
+    if settings.logbook_reader == "ocr":
+        return build_ocr_logbook_reader(settings)
+    return LogbookReader(get_llm_service().llm, model_name=settings.gemini_chat_model)
 
 
 # A verified logbook's activity lines are matched to the PERT-CPM by the same model (text only),
@@ -3004,7 +3010,7 @@ async def upload_daily_logbook(
     current_user: CurrentUser = Depends(require_logbook_uploader),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
-    reader: LogbookReader = Depends(get_logbook_reader),
+    reader: LogbookReader | OcrLogbookReader = Depends(get_logbook_reader),
 ) -> DailyLogbookResponse:
     """Read a scanned logbook into a draft (a site engineer only on a project they are a member of)."""
     project = await _accessible_project(project_id, current_user, db_session)
@@ -3034,7 +3040,7 @@ async def upload_daily_logbook(
             detail=f"The scan is larger than {MAX_SCAN_BYTES // (1024 * 1024)} MB. Scan the sheet at a lower resolution and upload it again.",
         )
 
-    # 1. Gemini reads the scan (nothing is stored yet), then the backend's own checks.
+    # 1. The scan is read (OCR + LLM, or Gemini; nothing is stored yet), then the backend's own checks.
     try:
         answer = await reader.read(content, file_ext)
     except LogbookExtractionUnavailableError as error:
