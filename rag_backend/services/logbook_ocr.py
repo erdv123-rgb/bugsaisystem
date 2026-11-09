@@ -1,12 +1,8 @@
 """Daily Construction Logbook Sheet: OCR first, then the LLM places the text into the form's fields.
 
-1. DeepSeek-OCR reads the scan. It runs on this computer as its own small service
-   (ocr_service/deepseek_ocr_server.py, started outside Docker with the Python environment that has
-   PyTorch and the downloaded model), reached at DEEPSEEK_OCR_URL.
-2. When DeepSeek-OCR is not running, fails, returns no text or takes longer than
-   DEEPSEEK_OCR_TIMEOUT_SECONDS, the next engine of LOGBOOK_OCR_ENGINES reads the scan instead:
-   Gemini (GEMINI_OCR_MODEL, transcription only) by default, or Mistral OCR (MISTRAL_API_KEY).
-3. The OCR text goes to the LLM on Groq (GROQ_MODEL, openai/gpt-oss-120b), whose answer is forced to
+1. The engines of LOGBOOK_OCR_ENGINES read the scan, in order, until one returns text: Gemini
+   (GEMINI_OCR_MODEL, transcription only) by default, or Mistral OCR (MISTRAL_API_KEY).
+2. The OCR text goes to the LLM on Groq (GROQ_MODEL, openai/gpt-oss-120b), whose answer is forced to
    the form's schema (LlmLogbook, the same as the Gemini reader): the values as read, a confidence
    for each, and a suggested correction for the free-text values (spelling, construction
    abbreviations written out, from resources/construction_glossary.csv).
@@ -44,8 +40,8 @@ GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENAI_CHAT_URL = "https://api.openai.com/v1/chat/completions"
 # Gemini's OpenAI-compatible chat API (same request and answer shape; GOOGLE_API_KEY as the Bearer key).
 GEMINI_OPENAI_CHAT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-# Each cloud OCR call and the Groq call get this long; with DeepSeek's limit the whole reading stays
-# within the 5 minutes the Next.js server waits for the upload.
+# Each cloud OCR call and the Groq call get this long, so the whole reading stays within the
+# 5 minutes the Next.js server waits for the upload.
 MISTRAL_TIMEOUT_SECONDS = 60.0
 GEMINI_OCR_TIMEOUT_SECONDS = 80.0
 GROQ_TIMEOUT_SECONDS = 70.0
@@ -67,35 +63,6 @@ class OcrUnavailableError(RuntimeError):
 
 def _error_text(response: httpx.Response) -> str:
     return f"HTTP {response.status_code}: {response.text[:300]}"
-
-
-class DeepSeekOcrClient:
-    """The local DeepSeek-OCR service (ocr_service/deepseek_ocr_server.py)."""
-
-    name = "DeepSeek-OCR"
-
-    def __init__(self, base_url: str, *, timeout_seconds: float, token: str | None = None) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.timeout_seconds = timeout_seconds
-        self.token = token
-
-    async def read(self, content: bytes, extension: str) -> str:
-        headers = {"Content-Type": "application/octet-stream"}
-        if self.token:
-            headers["X-OCR-Token"] = self.token
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.post(f"{self.base_url}/ocr", params={"ext": extension}, content=content, headers=headers)
-        except httpx.TimeoutException as error:
-            raise OcrUnavailableError(f"no answer within {self.timeout_seconds:.0f} s") from error
-        except httpx.HTTPError as error:
-            raise OcrUnavailableError(f"not reachable at {self.base_url} ({type(error).__name__})") from error
-        if response.status_code != 200:
-            raise OcrUnavailableError(_error_text(response))
-        text = str(response.json().get("text") or "").strip()
-        if not text:
-            raise OcrUnavailableError("no text read")
-        return text
 
 
 class MistralOcrClient:
@@ -273,10 +240,9 @@ class OcrLogbookReader:
 
 
 def build_ocr_logbook_reader(settings) -> OcrLogbookReader:
-    """The engines of LOGBOOK_OCR_ENGINES in order (default: deepseek, then gemini: one engine per
-    GEMINI_OCR_MODEL model), and the LLM of LOGBOOK_LLM_PROVIDER."""
+    """The engines of LOGBOOK_OCR_ENGINES in order (default: gemini, one engine per GEMINI_OCR_MODEL
+    model), and the LLM of LOGBOOK_LLM_PROVIDER."""
     factories = {
-        "deepseek": lambda: [DeepSeekOcrClient(settings.deepseek_ocr_url, timeout_seconds=settings.deepseek_ocr_timeout_seconds, token=settings.api_key)],
         "gemini": lambda: [GeminiOcrClient(settings.google_api_key, model=model) for model in settings.gemini_ocr_model_list],
         "mistral": lambda: [MistralOcrClient(settings.mistral_api_key, model=settings.mistral_ocr_model)],
     }

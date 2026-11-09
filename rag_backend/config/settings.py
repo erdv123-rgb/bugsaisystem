@@ -50,16 +50,13 @@ class Settings(BaseSettings):
     eco_office_name: str = Field(default="Engineering and Construction Office", alias="ECO_OFFICE_NAME")
     eco_official_email: str = Field(default="", alias="ECO_OFFICIAL_EMAIL")
 
-    # Daily Logbook reading (services/logbook_ocr.py). "ocr" (the default): the scan is read by
-    # DeepSeek-OCR (a local service on this computer, ocr_service/), by Mistral OCR when that fails
-    # or is too slow, and the OCR text is placed into the form's fields (with the suggested
-    # corrections) by the LLM on Groq. "gemini": Gemini reads the scan image itself (the former way).
-    logbook_reader: str = Field(default="ocr", pattern="^(ocr|gemini)$", alias="LOGBOOK_READER")
-    # The OCR engines, tried in this order until one reads the scan: deepseek, gemini, mistral.
-    logbook_ocr_engines: str = Field(default="deepseek,gemini", alias="LOGBOOK_OCR_ENGINES")
-    deepseek_ocr_url: str = Field(default="http://host.docker.internal:8765", alias="DEEPSEEK_OCR_URL")
-    # Past this, the next engine reads the scan instead (the upload must finish within 5 minutes).
-    deepseek_ocr_timeout_seconds: float = Field(default=140, gt=0, le=280, alias="DEEPSEEK_OCR_TIMEOUT_SECONDS")
+    # Daily Logbook reading. "gemini" (the default): Gemini reads the scan image itself
+    # (services/logbook_extraction.py). "ocr": the scan is read by the OCR engines of
+    # LOGBOOK_OCR_ENGINES, and the OCR text is placed into the form's fields (with the suggested
+    # corrections) by the LLM of LOGBOOK_LLM_PROVIDER (services/logbook_ocr.py).
+    logbook_reader: str = Field(default="gemini", pattern="^(ocr|gemini)$", alias="LOGBOOK_READER")
+    # The OCR engines, tried in this order until one reads the scan: gemini, mistral.
+    logbook_ocr_engines: str = Field(default="gemini", alias="LOGBOOK_OCR_ENGINES")
     # Gemini as an OCR engine only (it transcribes the scan; GOOGLE_API_KEY). Several models,
     # comma-separated: the next is tried when one is overloaded, refuses or is too slow.
     gemini_ocr_model: str = Field(default="gemini-3.8-flash,gemini-3.5-flash", alias="GEMINI_OCR_MODEL")
@@ -134,7 +131,7 @@ class Settings(BaseSettings):
     @property
     def logbook_ocr_engine_list(self) -> list[str]:
         """The configured OCR engines in order (unknown names and repeats are ignored)."""
-        known = ("deepseek", "gemini", "mistral")
+        known = ("gemini", "mistral")
         names = [name.strip().lower() for name in self.logbook_ocr_engines.split(",")]
         return [name for name in dict.fromkeys(names) if name in known] or ["gemini"]
 

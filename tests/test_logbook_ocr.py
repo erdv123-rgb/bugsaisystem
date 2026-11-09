@@ -1,6 +1,6 @@
-"""Daily Logbook reading with OCR + LLM (services/logbook_ocr.py): DeepSeek-OCR first, Mistral OCR as
-the fallback, then the LLM on Groq forced to the form's schema. No real service is called: every
-HTTP request goes to an httpx.MockTransport."""
+"""Daily Logbook reading with OCR + LLM (services/logbook_ocr.py): the OCR engines in order, then the
+LLM forced to the form's schema. No real service is called: every HTTP request goes to an
+httpx.MockTransport."""
 
 import json
 
@@ -12,7 +12,6 @@ from rag_backend.services import logbook_ocr
 from rag_backend.services.logbook_extraction import SYSTEM_PROMPT, LlmLogbook, LogbookExtractionUnavailableError
 from rag_backend.services.logbook_ocr import (
     OCR_SYSTEM_PROMPT,
-    DeepSeekOcrClient,
     GeminiOcrClient,
     GroqLogbookStructurer,
     MistralOcrClient,
@@ -61,9 +60,9 @@ class FakeStructurer:
         return sample_answer()
 
 
-async def test_deepseek_text_is_used_and_mistral_is_not_called():
-    deepseek, mistral, structurer = FakeEngine("DeepSeek-OCR", "CL No: 0045"), FakeEngine("Mistral OCR", "other"), FakeStructurer()
-    answer = await OcrLogbookReader([deepseek, mistral], structurer).read(PNG, "PNG")
+async def test_first_engine_text_is_used_and_the_next_is_not_called():
+    gemini, mistral, structurer = FakeEngine("gemini-3.8-flash", "CL No: 0045"), FakeEngine("Mistral OCR", "other"), FakeStructurer()
+    answer = await OcrLogbookReader([gemini, mistral], structurer).read(PNG, "PNG")
     assert structurer.texts == ["CL No: 0045"]
     assert mistral.calls == 0
     # OCR text has no colours: the weather clock is always left to the reviewer.
@@ -71,59 +70,24 @@ async def test_deepseek_text_is_used_and_mistral_is_not_called():
     assert answer.cl_no == sample_answer().cl_no
 
 
-async def test_mistral_reads_the_scan_when_deepseek_is_unavailable():
-    deepseek, mistral, structurer = FakeEngine("DeepSeek-OCR", error="no answer within 150 s"), FakeEngine("Mistral OCR", "from mistral"), FakeStructurer()
-    await OcrLogbookReader([deepseek, mistral], structurer).read(PDF, "pdf")
+async def test_mistral_reads_the_scan_when_gemini_is_unavailable():
+    gemini, mistral, structurer = FakeEngine("gemini-3.8-flash", error="HTTP 503"), FakeEngine("Mistral OCR", "from mistral"), FakeStructurer()
+    await OcrLogbookReader([gemini, mistral], structurer).read(PDF, "pdf")
     assert structurer.texts == ["from mistral"]
 
 
 async def test_no_engine_reads_the_scan():
-    reader = OcrLogbookReader([FakeEngine("DeepSeek-OCR", error="down"), FakeEngine("Mistral OCR", error="HTTP 401")], FakeStructurer())
-    with pytest.raises(LogbookExtractionUnavailableError, match="DeepSeek-OCR: down; Mistral OCR: HTTP 401"):
+    reader = OcrLogbookReader([FakeEngine("gemini-3.8-flash", error="down"), FakeEngine("Mistral OCR", error="HTTP 401")], FakeStructurer())
+    with pytest.raises(LogbookExtractionUnavailableError, match="gemini-3.8-flash: down; Mistral OCR: HTTP 401"):
         await reader.read(PNG, "png")
 
 
 async def test_unsupported_type_and_model_name():
-    reader = OcrLogbookReader([FakeEngine("DeepSeek-OCR", "x"), FakeEngine("Mistral OCR", "y")], FakeStructurer())
-    assert reader.model_name == "DeepSeek-OCR / Mistral OCR + openai/gpt-oss-120b"
+    reader = OcrLogbookReader([FakeEngine("gemini-3.8-flash", "x"), FakeEngine("Mistral OCR", "y")], FakeStructurer())
+    assert reader.model_name == "gemini-3.8-flash / Mistral OCR + openai/gpt-oss-120b"
     assert len(reader.model_name) <= 100  # daily_logbooks.extraction_model
     with pytest.raises(LogbookExtractionUnavailableError, match="Unsupported"):
         await reader.read(b"GIF89a", "gif")
-
-
-async def test_deepseek_client_sends_the_scan_and_token(monkeypatch):
-    seen = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.update(url=str(request.url), token=request.headers.get("X-OCR-Token"), body=request.content)
-        return httpx.Response(200, json={"text": "  read text  ", "pages": 1})
-
-    route(monkeypatch, handler)
-    text = await DeepSeekOcrClient("http://ocr:8765/", timeout_seconds=5, token="secret").read(PNG, "png")
-    assert text == "read text"
-    assert seen == {"url": "http://ocr:8765/ocr?ext=png", "token": "secret", "body": PNG}
-
-
-@pytest.mark.parametrize(
-    "response, message",
-    [
-        (httpx.Response(500, text="boom"), "HTTP 500"),
-        (httpx.Response(200, json={"text": "  "}), "no text"),
-    ],
-)
-async def test_deepseek_client_failures(monkeypatch, response, message):
-    route(monkeypatch, lambda request: response)
-    with pytest.raises(OcrUnavailableError, match=message):
-        await DeepSeekOcrClient("http://ocr:8765", timeout_seconds=5).read(PNG, "png")
-
-
-async def test_deepseek_client_not_running(monkeypatch):
-    def handler(request):
-        raise httpx.ConnectError("refused")
-
-    route(monkeypatch, handler)
-    with pytest.raises(OcrUnavailableError, match="not reachable"):
-        await DeepSeekOcrClient("http://ocr:8765", timeout_seconds=5).read(PNG, "png")
 
 
 async def test_mistral_client_sends_a_data_url_and_joins_the_pages(monkeypatch):
@@ -214,16 +178,17 @@ async def test_gemini_ocr_client_failures(monkeypatch):
 
 
 def test_engines_follow_the_configured_order():
-    settings = get_settings().model_copy(update={"logbook_ocr_engines": "gemini, mistral, gemini, unknown", "gemini_ocr_model": "gemini-3.5-flash"})
+    # "deepseek" is no longer an engine: an old .env naming it is ignored like any unknown name.
+    settings = get_settings().model_copy(update={"logbook_ocr_engines": "deepseek, gemini, mistral, gemini, unknown", "gemini_ocr_model": "gemini-3.5-flash"})
     reader = build_ocr_logbook_reader(settings)
     assert [type(engine).__name__ for engine in reader.engines] == ["GeminiOcrClient", "MistralOcrClient"]
     default = build_ocr_logbook_reader(get_settings().model_copy(update={
-        "logbook_ocr_engines": "deepseek,gemini", "gemini_ocr_model": "gemini-3.8-flash, gemini-3.5-flash",
+        "logbook_ocr_engines": "gemini", "gemini_ocr_model": "gemini-3.8-flash, gemini-3.5-flash",
         "logbook_llm_provider": "openai", "openai_model": "gpt-5.4-mini",
     }))
     # One Gemini engine per model: the next model reads the scan when one is overloaded.
-    assert [engine.name for engine in default.engines] == ["DeepSeek-OCR", "gemini-3.8-flash", "gemini-3.5-flash"]
-    assert default.model_name == "DeepSeek-OCR / gemini-3.8-flash / gemini-3.5-flash + gpt-5.4-mini"
+    assert [engine.name for engine in default.engines] == ["gemini-3.8-flash", "gemini-3.5-flash"]
+    assert default.model_name == "gemini-3.8-flash / gemini-3.5-flash + gpt-5.4-mini"
 
 
 async def test_openai_provider_request(monkeypatch):

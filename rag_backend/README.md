@@ -465,25 +465,18 @@ project's monitoring data for that date. Verified logbooks feed the progress, th
 
 ### Reading engines (`LOGBOOK_READER`)
 
-`ocr` (the default, `services/logbook_ocr.py`):
+`gemini` (the default) lets Gemini read the scan image itself, the clock included (see Flow below).
 
-1. **DeepSeek-OCR** reads the scan. It runs on this computer, outside Docker, as a small service
-   (`ocr_service/deepseek_ocr_server.py`) with a Python environment that has PyTorch,
-   transformers 4.46.3 and the downloaded `deepseek-ai/DeepSeek-OCR` model:
+`ocr` (`services/logbook_ocr.py`):
 
-   ```powershell
-   & "D:\deepseek ocr\.venv\Scripts\python.exe" ocr_service\deepseek_ocr_server.py
-   ```
-
-   The backend reaches it at `DEEPSEEK_OCR_URL` (`http://host.docker.internal:8765`). It needs about
-   7 GB of free RAM; on a CPU (no NVIDIA GPU) a page takes minutes.
-2. **Mistral OCR** (`MISTRAL_API_KEY`) reads the scan when DeepSeek-OCR is not running, fails or takes
-   longer than `DEEPSEEK_OCR_TIMEOUT_SECONDS` (150).
-3. The OCR text goes to **`openai/gpt-oss-120b` on Groq** (`GROQ_API_KEY`, `GROQ_MODEL`), forced to the
+1. The engines of `LOGBOOK_OCR_ENGINES` read the scan, in order, until one returns text:
+   **Gemini** (`GEMINI_OCR_MODEL`, transcription only; the default) and **Mistral OCR**
+   (`MISTRAL_API_KEY`).
+2. The OCR text goes to **`openai/gpt-oss-120b` on Groq** (`GROQ_API_KEY`, `GROQ_MODEL`), forced to the
    form's schema: the values as read with a confidence, and the suggested corrections.
 
 OCR text has no colours, so the weather clock is never filled in automatically: the Site Engineer
-fills in the weather on review. `gemini` lets Gemini read the scan image itself (the clock included).
+fills in the weather on review.
 
 ### Flow
 

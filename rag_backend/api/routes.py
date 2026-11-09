@@ -370,9 +370,9 @@ def get_geocoding_client() -> NominatimClient:
     return NominatimClient(user_agent=get_settings().geocoding_user_agent)
 
 
-# The Daily Logbook scan: LOGBOOK_READER=ocr (default) reads it with DeepSeek-OCR (Mistral OCR as the
-# fallback) and places the text into the form with the LLM on Groq (services/logbook_ocr.py);
-# LOGBOOK_READER=gemini lets the Gemini chat model read the image itself (vision, structured output).
+# The Daily Logbook scan: LOGBOOK_READER=gemini (default) lets the Gemini chat model read the image
+# itself (vision, structured output); LOGBOOK_READER=ocr reads it with the OCR engines of
+# LOGBOOK_OCR_ENGINES and places the text into the form with an LLM (services/logbook_ocr.py).
 @lru_cache(maxsize=1)
 def get_logbook_reader() -> LogbookReader | OcrLogbookReader:
     settings = get_settings()
