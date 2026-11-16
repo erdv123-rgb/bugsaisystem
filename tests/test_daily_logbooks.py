@@ -5,6 +5,8 @@ test_project_members): maria admin, ana manager, juan/rosa site engineers, pedro
 nobody pending.
 """
 
+import base64
+import json
 import math
 import re
 import time
@@ -12,7 +14,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from google.api_core.exceptions import ResourceExhausted, ServiceUnavailable
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -21,7 +25,9 @@ from conftest import audit_log, gemini_reply, real_model_replying
 from rag_backend.api import routes
 from rag_backend.database.models import DailyLogbook, DocumentMetadata
 from rag_backend.main import app
+from rag_backend.services import logbook_extraction
 from rag_backend.services.document_storage import DocumentStorage
+from rag_backend.services.llm_service import GeminiCallError, GeminiRestError, SchemaAnswerError
 from rag_backend.services.logbook_extraction import (
     ACTIVITY_CATEGORIES,
     CONCERN_LABELS,
@@ -46,8 +52,10 @@ from rag_backend.services.logbook_extraction import (
     LlmValue,
     LlmVisitor,
     LlmWeatherSlot,
+    GeminiRestFallback,
     LogbookExtractionUnavailableError,
     LogbookReader,
+    LogbookReaderBusyError,
     build_system_prompt,
     load_glossary,
     validate_extraction,
@@ -529,6 +537,129 @@ async def test_a_model_that_does_not_answer_in_time_is_cut_off(client, people, p
     assert response.status_code == 503
     assert "AI extraction service is unavailable" in response.json()["detail"]
     assert await counts(session_factory) == (0, 0)
+
+
+# --- Gemini overloaded (503): the fallback model, then "Gemini is busy" ----------------------------
+
+
+def overloaded() -> GeminiCallError:
+    return GeminiCallError(ServiceUnavailable("This model is currently experiencing high demand."))
+
+
+class FakeFallback:
+    """Stands in for GeminiRestFallback (the second model, called through the REST API)."""
+
+    model = "gemini-4-hydrogen"
+    timeout_seconds = 90.0
+
+    def __init__(self, answer) -> None:
+        self.answer, self.calls = answer, []
+
+    async def read(self, content, mime_type, *, timeout_seconds):
+        self.calls.append((mime_type, timeout_seconds))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def use_reader(model_answer, fallback=None) -> FakeModel:
+    fake = FakeModel(model_answer)
+    reader = LogbookReader(fake, model_name="gemini-3.8-flash", fallback=fallback)
+    app.dependency_overrides[routes.get_logbook_reader] = lambda: reader
+    return fake
+
+
+async def test_an_overloaded_model_is_replaced_once_by_the_fallback(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+    fallback = FakeFallback(sample_answer())
+    fake = use_reader(overloaded(), fallback)
+    response = await upload(client, people["headers"]["juan"], project_id)
+    assert response.status_code == 201, response.text
+    assert response.json()["extraction_model"] == "gemini-4-hydrogen"  # the model that really read it
+    assert len(fake.calls) == 1 and len(fallback.calls) == 1  # one attempt each, no hidden retries
+    assert fallback.calls[0][0] == "image/png"
+    assert await counts(session_factory) == (1, 1)
+
+
+async def test_gemini_is_busy_when_the_fallback_fails_too(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+    fallback = FakeFallback(GeminiRestError("gemini-4-hydrogen: HTTP 503: overloaded", 503))
+    use_reader(overloaded(), fallback)
+    response = await upload(client, people["headers"]["juan"], project_id)
+    assert response.status_code == 503
+    assert response.json()["detail"] == routes.GEMINI_BUSY
+    assert len(fallback.calls) == 1
+    assert await counts(session_factory) == (0, 0)
+    assert stored_files(storage) == []
+
+
+async def test_gemini_is_busy_without_a_fallback(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+    use_reader(overloaded())
+    response = await upload(client, people["headers"]["juan"], project_id)
+    assert (response.status_code, response.json()["detail"]) == (503, routes.GEMINI_BUSY)
+    assert await counts(session_factory) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [GeminiCallError(ResourceExhausted("429 quota exceeded")), RuntimeError("Gemini unreachable"), "not a logbook"],
+    ids=["quota", "unreachable", "not-the-schema"],
+)
+async def test_only_an_overload_tries_the_fallback(client, people, project_id, storage, session_factory, error) -> None:  # noqa: F811
+    fallback = FakeFallback(sample_answer())
+    use_reader(error, fallback)
+    response = await upload(client, people["headers"]["juan"], project_id)
+    assert response.status_code == 503
+    assert "AI extraction service is unavailable" in response.json()["detail"]
+    assert fallback.calls == []
+    assert await counts(session_factory) == (0, 0)
+
+
+async def test_the_fallback_gets_only_the_time_that_is_left(monkeypatch) -> None:
+    fallback = FakeFallback(sample_answer())
+    reader = LogbookReader(FakeModel(overloaded()), model_name="gemini-3.8-flash", fallback=fallback)
+    assert (await reader.read_with_model(PNG, "png"))[1] == "gemini-4-hydrogen"
+    assert fallback.calls[-1][1] == 90.0  # a 503 comes back fast: the full fallback time
+    monkeypatch.setattr(logbook_extraction, "READING_BUDGET_SECONDS", logbook_extraction.MIN_FALLBACK_SECONDS - 1)
+    with pytest.raises(LogbookReaderBusyError, match="no time left"):
+        await reader.read(PNG, "png")
+    assert len(fallback.calls) == 1
+
+
+async def test_the_fallback_request_sets_the_thinking_level_and_forces_the_schema() -> None:
+    """The real REST request of GeminiRestFallback (no network: httpx.MockTransport)."""
+    requests = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        call = {"functionCall": {"name": "LlmLogbook", "args": sample_answer().model_dump()}}
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [call]}, "finishReason": "STOP"}]})
+
+    fallback = GeminiRestFallback("test-key", model="gemini-4-hydrogen", transport=httpx.MockTransport(reply))
+    assert await fallback.read(PNG, "image/png", timeout_seconds=30) == sample_answer()
+    (request,) = requests
+    assert request.url.path == "/v1beta/models/gemini-4-hydrogen:generateContent"
+    assert request.headers["x-goog-api-key"] == "test-key" and "key=" not in str(request.url)
+    body = json.loads(request.content)
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "low"}
+    assert body["toolConfig"] == {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": ["LlmLogbook"]}}
+    assert body["tools"][0]["functionDeclarations"][0]["name"] == "LlmLogbook"
+    assert body["systemInstruction"]["parts"][0]["text"] == SYSTEM_PROMPT
+    text, scan = body["contents"][0]["parts"]
+    assert text == {"text": SCAN_INSTRUCTION}
+    assert scan["inlineData"] == {"mimeType": "image/png", "data": base64.b64encode(PNG).decode("ascii")}
+
+
+@pytest.mark.parametrize(
+    ("status", "payload", "error"),
+    [
+        (503, {"error": {"code": 503, "message": "overloaded"}}, GeminiRestError),
+        (200, {"candidates": [{"content": {"parts": [{"text": "I see a logbook."}]}, "finishReason": "STOP"}]}, SchemaAnswerError),
+    ],
+    ids=["http-503", "plain-text"],
+)
+async def test_the_fallback_raises_when_it_cannot_read(status, payload, error) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json=payload))
+    with pytest.raises(error):
+        await GeminiRestFallback("test-key", model="gemini-4-hydrogen", transport=transport).read(PNG, "image/png", timeout_seconds=30)
 
 
 async def test_a_failed_replacement_keeps_the_existing_draft(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811

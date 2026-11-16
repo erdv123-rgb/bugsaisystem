@@ -203,8 +203,9 @@ GroqLogbookStructurer = LlmLogbookStructurer  # the defaults are Groq's
 
 
 class OcrLogbookReader:
-    """Same interface as logbook_extraction.LogbookReader (read() and model_name), so the upload
-    route works with either. The OCR engines are tried in order; the first text read is used."""
+    """Same interface as logbook_extraction.LogbookReader (read(), read_with_model() and
+    model_name), so the upload route works with either. The OCR engines are tried in order; the
+    first text read is used."""
 
     def __init__(self, engines: list, structurer: LlmLogbookStructurer) -> None:
         self.engines = engines
@@ -237,6 +238,9 @@ class OcrLogbookReader:
         answer = await self.structurer.structure(text)
         # OCR text has no colours: the weather is never taken from it (the reviewer fills it in).
         return answer.model_copy(update={"clock_found": False, "weather": []})
+
+    async def read_with_model(self, content: bytes, extension: str) -> tuple[LlmLogbook, str]:
+        return await self.read(content, extension), self.model_name
 
 
 def build_ocr_logbook_reader(settings) -> OcrLogbookReader:

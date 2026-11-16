@@ -1,11 +1,14 @@
 import asyncio
 import logging
 
-from google.api_core.exceptions import GoogleAPIError
+import httpx
+from google.api_core.exceptions import GoogleAPIError, ServiceUnavailable
+from google.protobuf.json_format import MessageToDict
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.output_parsers.openai_tools import PydanticToolsParser
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai._function_utils import convert_to_genai_function_declarations
 from pydantic import BaseModel
 
 from rag_backend.config.settings import get_settings
@@ -115,10 +118,77 @@ class _SingleAttemptClient:
 
 
 def single_attempt_chat_model(*, model: str, api_key: str, timeout_seconds: float) -> ChatGoogleGenerativeAI:
-    """A Gemini chat model whose calls are never retried (used by the logbook line matching only)."""
+    """A Gemini chat model whose calls are never retried (logbook reading, line matching, DSS)."""
     llm = ChatGoogleGenerativeAI(model=model, google_api_key=api_key, temperature=0.1, max_retries=0, timeout=timeout_seconds)
     llm.client = _SingleAttemptClient(llm.client, timeout_seconds)
     return llm
+
+
+def is_overloaded(error: BaseException) -> bool:
+    """Google's 503 UNAVAILABLE ("This model is currently experiencing high demand")."""
+    if isinstance(error, GeminiCallError):
+        return isinstance(error.error, ServiceUnavailable)
+    return isinstance(error, ServiceUnavailable)
+
+
+# --- Gemini through its REST API (for settings this LangChain version cannot send) -------------------
+
+GEMINI_REST_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+
+class GeminiRestError(RuntimeError):
+    """A REST call that got no usable HTTP answer (network, timeout or an HTTP error status)."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def gemini_tool(schema: type[BaseModel]) -> dict:
+    """The schema as a Gemini tool in REST JSON, converted exactly as bind_tools converts it."""
+    tool = convert_to_genai_function_declarations([schema])
+    return MessageToDict(type(tool).pb(tool), preserving_proto_field_name=False)
+
+
+async def rest_call_with_schema(
+    *, api_key: str, model: str, schema: type[BaseModel], system: str, parts: list[dict], thinking_level: str | None,
+    timeout_seconds: float, label: str, transport: httpx.AsyncBaseTransport | None = None,
+) -> BaseModel:
+    """call_with_schema() through Gemini's REST API: one attempt, the schema is the one function the
+    model must call, and thinking_level (minimal, low, medium, high) is sent as thinkingConfig.
+    langchain-google-genai 2.1.2 only knows thinking_budget, so it cannot send a thinking level."""
+    tool_name = convert_to_openai_tool(schema)["function"]["name"]
+    generation_config: dict = {"temperature": 0.1}
+    if thinking_level:
+        generation_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": [{"role": "user", "parts": parts}],
+        "tools": [gemini_tool(schema)],
+        "toolConfig": {"functionCallingConfig": {"mode": "ANY", "allowedFunctionNames": [tool_name]}},
+        "generationConfig": generation_config,
+    }
+
+    async def post() -> httpx.Response:
+        async with httpx.AsyncClient(timeout=timeout_seconds, transport=transport) as client:
+            return await client.post(GEMINI_REST_URL.format(model=model), json=body, headers={"x-goog-api-key": api_key})
+
+    try:
+        response = await asyncio.wait_for(post(), timeout_seconds)
+    except (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException) as error:
+        raise GeminiRestError(f"{model}: no answer within {timeout_seconds:.0f} s") from error
+    except httpx.HTTPError as error:
+        raise GeminiRestError(f"{model}: not reachable ({type(error).__name__})") from error
+    if response.status_code != 200:
+        raise GeminiRestError(f"{model}: HTTP {response.status_code}: {response.text[:300]}", response.status_code)
+
+    candidate = (response.json().get("candidates") or [{}])[0]
+    for part in (candidate.get("content") or {}).get("parts") or []:
+        call = part.get("functionCall")
+        if call and call.get("name") == tool_name:
+            return schema.model_validate(call.get("args") or {})
+    logger.warning("Gemini %s (%s): no answer in the schema %s: finish reason %s", label, model, tool_name, candidate.get("finishReason"))
+    raise SchemaAnswerError(f"{model} did not call {tool_name}")
 
 
 class GeminiChatService:

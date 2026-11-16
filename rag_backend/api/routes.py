@@ -285,10 +285,13 @@ from rag_backend.services.logbook_extraction import (
     EQUIPMENT_TYPES,
     MANPOWER_ROLES,
     MAX_SCAN_BYTES,
+    READING_TIMEOUT_SECONDS,
     REVIEW_THRESHOLD,
+    GeminiRestFallback,
     LogbookDataError,
     LogbookExtractionUnavailableError,
     LogbookReader,
+    LogbookReaderBusyError,
     validate_extraction,
     validate_reviewed_data,
     values_needing_review,
@@ -378,12 +381,23 @@ def get_geocoding_client() -> NominatimClient:
 # The Daily Logbook scan: LOGBOOK_READER=gemini (default) lets the Gemini chat model read the image
 # itself (vision, structured output); LOGBOOK_READER=ocr reads it with the OCR engines of
 # LOGBOOK_OCR_ENGINES and places the text into the form with an LLM (services/logbook_ocr.py).
+# The Gemini reader makes one attempt (no hidden retries): when Google answers 503 (overloaded),
+# LOGBOOK_FALLBACK_MODEL reads the scan once instead.
 @lru_cache(maxsize=1)
 def get_logbook_reader() -> LogbookReader | OcrLogbookReader:
     settings = get_settings()
     if settings.logbook_reader == "ocr":
         return build_ocr_logbook_reader(settings)
-    return LogbookReader(get_llm_service().llm, model_name=settings.gemini_chat_model)
+    llm = single_attempt_chat_model(
+        model=settings.gemini_chat_model, api_key=settings.google_api_key, timeout_seconds=READING_TIMEOUT_SECONDS
+    )
+    fallback = None
+    if settings.logbook_fallback_model.strip():
+        fallback = GeminiRestFallback(
+            settings.google_api_key, model=settings.logbook_fallback_model.strip(),
+            thinking_level=settings.logbook_fallback_thinking_level,
+        )
+    return LogbookReader(llm, model_name=settings.gemini_chat_model, fallback=fallback)
 
 
 # A verified logbook's activity lines are matched to the PERT-CPM by the same model (text only),
@@ -3088,6 +3102,8 @@ require_logbook_viewer = require_roles(*LOGBOOK_VIEWER_ROLES)
 require_logbook_uploader = require_roles(*LOGBOOK_UPLOADER_ROLES)
 require_logbook_editor = require_roles(*LOGBOOK_EDITOR_ROLES)
 LOGBOOK_SCAN_TYPES = ("pdf", "jpg", "jpeg", "png")
+# Both reading models were overloaded (Google's 503), so the site engineer simply tries again later.
+GEMINI_BUSY = "Gemini is busy right now. Nothing was saved; please try again in a few minutes."
 
 
 def _logbook_data(logbook: DailyLogbook) -> dict:
@@ -3185,7 +3201,10 @@ async def upload_daily_logbook(
 
     # 1. The scan is read (OCR + LLM, or Gemini; nothing is stored yet), then the backend's own checks.
     try:
-        answer = await reader.read(content, file_ext)
+        answer, extraction_model = await reader.read_with_model(content, file_ext)
+    except LogbookReaderBusyError as error:
+        logger.warning("Logbook reading busy for project %s: %s", project.id, error)
+        raise HTTPException(status_code=503, detail=GEMINI_BUSY) from None
     except LogbookExtractionUnavailableError as error:
         logger.warning("Logbook reading unavailable for project %s: %s", project.id, error)
         raise HTTPException(status_code=503, detail="The AI extraction service is unavailable right now. Nothing was saved; please try again later.") from None
@@ -3201,7 +3220,7 @@ async def upload_daily_logbook(
     )
     logbook = DailyLogbook(
         project_id=project.id, log_date=day, cl_no=_cl_no(data), document_id=file_id, ocr_text=None,
-        extracted_data=data, extraction_issues=issues, extraction_model=reader.model_name,
+        extracted_data=data, extraction_issues=issues, extraction_model=extraction_model,
         status="needs_review", uploaded_by=current_user.username,
     )
     try:

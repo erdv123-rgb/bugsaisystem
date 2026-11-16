@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     # LOGBOOK_OCR_ENGINES, and the OCR text is placed into the form's fields (with the suggested
     # corrections) by the LLM of LOGBOOK_LLM_PROVIDER (services/logbook_ocr.py).
     logbook_reader: str = Field(default="gemini", pattern="^(ocr|gemini)$", alias="LOGBOOK_READER")
+    # LOGBOOK_READER=gemini: when GEMINI_CHAT_MODEL answers 503 (overloaded), this model reads the
+    # scan once instead, with this thinking level (minimal, low, medium, high). Empty: no fallback.
+    logbook_fallback_model: str = Field(default="gemini-4-hydrogen", alias="LOGBOOK_FALLBACK_MODEL")
+    logbook_fallback_thinking_level: str = Field(
+        default="low", pattern="^(minimal|low|medium|high)$", alias="LOGBOOK_FALLBACK_THINKING_LEVEL"
+    )
     # The OCR engines, tried in this order until one reads the scan: gemini, mistral.
     logbook_ocr_engines: str = Field(default="gemini", alias="LOGBOOK_OCR_ENGINES")
     # Gemini as an OCR engine only (it transcribes the scan; GOOGLE_API_KEY). Several models,
