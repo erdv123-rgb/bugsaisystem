@@ -18,7 +18,6 @@ export default function Alerts({ alerts, weatherUnavailable = [], error }: Props
   return (
     <section className="pd-card md-feed" aria-label="Alerts">
       <h2>Alerts</h2>
-      <p className="pd-card-sub">Slippage, severe weather and significant PERT-CPM changes across your projects.</p>
       {error ? (
         <p className="pd-card-empty">{error}</p>
       ) : alerts.length === 0 ? (

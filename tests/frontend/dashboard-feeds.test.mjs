@@ -124,8 +124,10 @@ describe("dashboard alerts", () => {
 
   it("shows each alert with its project and the facts of its kind", () => {
     const card = source("src/components/Alerts.tsx");
-    assert.match(card, /Slippage, severe weather and significant PERT-CPM changes across your projects\./);
-    assert.doesNotMatch(card, /uploaded by contractors before managers took over/);
+    // Only the "Alerts" title, with no description line under it.
+    assert.match(card, /<h2>Alerts<\/h2>/);
+    assert.doesNotMatch(card, /pd-card-sub/);
+    assert.doesNotMatch(card, /across your projects|uploaded by contractors before managers took over/);
     for (const label of ["Project", "Source", "Status", "Planned", "Actual", "Slippage", "Latest verified logbook", "Forecast date", "Condition"]) {
       assert.match(card, new RegExp(`<dt>${label}</dt>`), label);
     }
