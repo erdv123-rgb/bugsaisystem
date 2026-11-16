@@ -19,6 +19,7 @@ result has the LogbookData shape of src/lib/forms/form-data.ts so the official f
 (LogbookDocument) can show it.
 """
 
+import asyncio
 import base64
 import csv
 import logging
@@ -29,10 +30,11 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from google.api_core.exceptions import DeadlineExceeded
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from rag_backend.services.llm_service import call_with_schema, is_overloaded, rest_call_with_schema
+from rag_backend.services.llm_service import GeminiCallError, call_with_schema, is_overloaded, rest_call_with_schema
 
 logger = logging.getLogger(__name__)
 
@@ -287,15 +289,25 @@ WEATHER_UNREAD_LABEL = "Weather (the clock could not be read automatically)"
 
 
 # The whole reading (the model, then the fallback model) stays within the 5 minutes the Next.js
-# server waits for the upload. The fallback is tried only with at least MIN_FALLBACK_SECONDS left.
-READING_TIMEOUT_SECONDS = 180.0
-FALLBACK_TIMEOUT_SECONDS = 90.0
+# server waits for the upload: the model gets READING_TIMEOUT_SECONDS, the fallback up to
+# FALLBACK_TIMEOUT_SECONDS of what is left of READING_BUDGET_SECONDS, and is tried only with at
+# least MIN_FALLBACK_SECONDS left.
+READING_TIMEOUT_SECONDS = 90.0
+FALLBACK_TIMEOUT_SECONDS = 150.0
 READING_BUDGET_SECONDS = 280.0
 MIN_FALLBACK_SECONDS = 20.0
 
 
+def _timed_out(error: BaseException) -> bool:
+    """No answer in time: our own limit, or Google's 504 DeadlineExceeded (the request's deadline)."""
+    if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
+        return True
+    return isinstance(error, GeminiCallError) and isinstance(error.error, DeadlineExceeded)
+
+
 class GeminiRestFallback:
-    """A second Gemini model that reads the scan when the first is overloaded (Google's 503). It is
+    """A second Gemini model that reads the scan when the first is overloaded (Google's 503) or did
+    not answer in time. It is
     called through the REST API (llm_service.rest_call_with_schema) so its thinking level can be
     set; the request is otherwise the same: system prompt, scan, LlmLogbook as the forced function."""
 
@@ -322,8 +334,10 @@ class LogbookReader:
     """Reads the scanned sheet into the form's fields with Gemini: one call whose schema
     (LlmLogbook) is the one function the model must call (llm_service.call_with_schema). In
     production the model is single_attempt_chat_model() (no hidden retries). When Google answers
-    503 (the model is overloaded), the fallback model (if any) is tried once; if it fails too, the
-    reading ends with LogbookReaderBusyError."""
+    503 (the model is overloaded) or the model does not answer within timeout_seconds, the fallback
+    model (if any) is tried once; if it fails too, the reading ends with LogbookReaderBusyError.
+    Without a fallback, a 503 also ends with LogbookReaderBusyError and a timeout with
+    LogbookExtractionUnavailableError, as before."""
 
     def __init__(self, llm, *, model_name: str, timeout_seconds: float = READING_TIMEOUT_SECONDS, fallback=None) -> None:
         self.llm = llm
@@ -351,23 +365,27 @@ class LogbookReader:
         try:
             answer = await call_with_schema(self.llm, LlmLogbook, messages, options={}, timeout_seconds=self.timeout_seconds, label="logbook reading")
         except Exception as error:  # network, quota, overload, timeout or an answer that is not the schema
-            if not is_overloaded(error):
-                raise LogbookExtractionUnavailableError(str(error) or type(error).__name__) from error
-            return await self._read_with_fallback(content, mime_type, error, started)
+            overloaded, timed_out = is_overloaded(error), _timed_out(error)
+            if overloaded or (timed_out and self.fallback is not None):
+                reason = "is overloaded (503)" if overloaded else f"did not answer within {self.timeout_seconds:.0f} s"
+                return await self._read_with_fallback(content, mime_type, error, started, reason)
+            raise LogbookExtractionUnavailableError(str(error) or type(error).__name__) from error
         return answer, self.model_name
 
-    async def _read_with_fallback(self, content: bytes, mime_type: str, error: BaseException, started: float) -> tuple[LlmLogbook, str]:
+    async def _read_with_fallback(
+        self, content: bytes, mime_type: str, error: BaseException, started: float, reason: str
+    ) -> tuple[LlmLogbook, str]:
         if self.fallback is None:
-            raise LogbookReaderBusyError(f"{self.model_name} is overloaded (503); no fallback model") from error
+            raise LogbookReaderBusyError(f"{self.model_name} {reason}; no fallback model") from error
         remaining = READING_BUDGET_SECONDS - (time.monotonic() - started)
         if remaining < MIN_FALLBACK_SECONDS:
-            raise LogbookReaderBusyError(f"{self.model_name} is overloaded (503); no time left for {self.fallback.model}") from error
-        logger.warning("Logbook reading: %s is overloaded (503); trying %s once", self.model_name, self.fallback.model)
+            raise LogbookReaderBusyError(f"{self.model_name} {reason}; no time left for {self.fallback.model}") from error
+        logger.warning("Logbook reading: %s %s; trying %s once", self.model_name, reason, self.fallback.model)
         try:
             answer = await self.fallback.read(content, mime_type, timeout_seconds=min(self.fallback.timeout_seconds, remaining))
         except Exception as fallback_error:
             raise LogbookReaderBusyError(
-                f"{self.model_name} is overloaded (503); {self.fallback.model} failed too: {fallback_error or type(fallback_error).__name__}"
+                f"{self.model_name} {reason}; {self.fallback.model} failed too: {fallback_error or type(fallback_error).__name__}"
             ) from fallback_error
         return answer, self.fallback.model
 

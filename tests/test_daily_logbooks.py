@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 import pytest
-from google.api_core.exceptions import ResourceExhausted, ServiceUnavailable
+from google.api_core.exceptions import DeadlineExceeded, ResourceExhausted, ServiceUnavailable
 from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -611,6 +611,40 @@ async def test_only_an_overload_tries_the_fallback(client, people, project_id, s
     assert "AI extraction service is unavailable" in response.json()["detail"]
     assert fallback.calls == []
     assert await counts(session_factory) == (0, 0)
+
+
+@pytest.mark.parametrize("slow", ["our-limit", "google-504"])
+async def test_a_model_that_does_not_answer_in_time_is_replaced_once_by_the_fallback(client, people, project_id, storage, session_factory, slow) -> None:  # noqa: F811
+    fallback = FakeFallback(sample_answer())
+    if slow == "our-limit":
+        fake = FakeModel(sample_answer(), delay=0.5)  # would answer, but after the 0.05 s limit
+    else:
+        fake = FakeModel(GeminiCallError(DeadlineExceeded("Deadline expired before operation could complete.")))
+    reader = LogbookReader(fake, model_name="gemini-3.8-flash", timeout_seconds=0.05, fallback=fallback)
+    app.dependency_overrides[routes.get_logbook_reader] = lambda: reader
+    response = await upload(client, people["headers"]["juan"], project_id)
+    assert response.status_code == 201, response.text
+    assert response.json()["extraction_model"] == "gemini-4-hydrogen"
+    assert len(fake.calls) == 1 and len(fallback.calls) == 1  # one attempt each
+    assert await counts(session_factory) == (1, 1)
+
+
+async def test_gemini_is_busy_when_the_fallback_also_fails_after_a_timeout(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+    fallback = FakeFallback(GeminiRestError("gemini-4-hydrogen: no answer within 150 s"))
+    reader = LogbookReader(FakeModel(GeminiCallError(DeadlineExceeded("Deadline expired"))), model_name="gemini-3.8-flash", fallback=fallback)
+    app.dependency_overrides[routes.get_logbook_reader] = lambda: reader
+    response = await upload(client, people["headers"]["juan"], project_id)
+    assert (response.status_code, response.json()["detail"]) == (503, routes.GEMINI_BUSY)
+    assert await counts(session_factory) == (0, 0)
+    assert stored_files(storage) == []
+
+
+def test_the_time_limits_leave_the_fallback_room_within_the_upload() -> None:
+    """3.8-flash 90 s, then Hydrogen up to 150 s: 240 s, within the 280 s budget and the 300 s the website waits."""
+    assert (logbook_extraction.READING_TIMEOUT_SECONDS, logbook_extraction.FALLBACK_TIMEOUT_SECONDS) == (90.0, 150.0)
+    assert logbook_extraction.READING_TIMEOUT_SECONDS + logbook_extraction.FALLBACK_TIMEOUT_SECONDS <= logbook_extraction.READING_BUDGET_SECONDS < 300
+    assert LogbookReader(FakeModel(sample_answer()), model_name="m").timeout_seconds == 90.0
+    assert GeminiRestFallback("k", model="gemini-4-hydrogen").timeout_seconds == 150.0
 
 
 async def test_the_fallback_gets_only_the_time_that_is_left(monkeypatch) -> None:
