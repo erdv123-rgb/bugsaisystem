@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { ALERT_KIND_LABELS, alertSourceLabel, percentLabel, slippageLabel } from "@/lib/dashboard-feeds";
+import { ALERT_KIND_LABELS, alertSourceLabel, slippageNote } from "@/lib/dashboard-feeds";
 import type { AlertProject, DashboardAlert, SlippageFacts, WeatherFacts } from "@/lib/dashboard-feeds";
 import { formatProjectDate } from "@/lib/project-home";
+import { formatPercent, formatSigned } from "@/lib/progress";
 import { forecastDayLabel } from "@/lib/weather";
 import "@/styles/dashboards/project-detail.css";
 import "@/styles/dashboards/main-dashboard.css";
@@ -31,7 +32,7 @@ export default function Alerts({ alerts, weatherUnavailable = [], error }: Props
               <dl className="md-feed-facts">
                 <div><dt>Project</dt><dd><Link href={`/dashboard/projects/${alert.project_id}`}>{alert.project_name}</Link> ({alert.project_code})</dd></div>
                 {alert.slippage ? (
-                  <SlippageFactsList facts={alert.slippage} detail={alert.detail} />
+                  <SlippageFactsList facts={alert.slippage} />
                 ) : alert.weather ? (
                   <WeatherFactsList facts={alert.weather} status={alert.status} />
                 ) : (
@@ -63,17 +64,19 @@ function alertWhen(alert: DashboardAlert): string {
   return formatProjectDate(manilaDate(alert.event_date));
 }
 
-function SlippageFactsList({ facts, detail }: { facts: SlippageFacts; detail: string | null }) {
+// The figures as on the progress card: slippage in percentage points, with a true minus sign.
+function SlippageFactsList({ facts }: { facts: SlippageFacts }) {
+  const note = slippageNote(facts, formatProjectDate);
   return (
     <>
-      <div><dt>Planned</dt><dd>{percentLabel(facts.planned_percent)}</dd></div>
-      <div><dt>Actual</dt><dd>{percentLabel(facts.actual_percent)}</dd></div>
-      <div><dt>Slippage</dt><dd><strong>{slippageLabel(facts.slippage)}</strong></dd></div>
+      <div><dt>Planned</dt><dd>{formatPercent(facts.planned_percent)}</dd></div>
+      <div><dt>Actual</dt><dd>{formatPercent(facts.actual_percent)}</dd></div>
+      <div><dt>Slippage</dt><dd><strong>{formatSigned(facts.slippage)}</strong> <small>percentage points</small></dd></div>
       <div>
         <dt>Latest verified logbook</dt>
         <dd>{facts.latest_verified_date ? formatProjectDate(facts.latest_verified_date) : "None yet"}{` · ${facts.verified_logbooks} verified`}</dd>
       </div>
-      {detail && <div><dt>Note</dt><dd>{detail}</dd></div>}
+      {note && <div><dt>Note</dt><dd>{note}</dd></div>}
     </>
   );
 }

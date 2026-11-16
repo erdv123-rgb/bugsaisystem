@@ -5,8 +5,8 @@ import { describe, it } from "node:test";
 import {
   ALERT_KIND_LABELS,
   alertSourceLabel,
-  percentLabel,
-  slippageLabel,
+  daysBetween,
+  slippageNote,
   canReviewRevision,
   canUploadRevision,
   generalGeocodeUrl,
@@ -21,6 +21,8 @@ import {
   revisionsUrl,
   validateReview,
 } from "../../src/lib/dashboard-feeds.ts";
+import { formatProjectDate } from "../../src/lib/project-home.ts";
+import { formatSigned } from "../../src/lib/progress.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const page = (role) => source(`src/app/dashboard/${role}/page.tsx`);
@@ -111,10 +113,26 @@ describe("dashboard alerts", () => {
     assert.equal(ALERT_KIND_LABELS.slippage_critical, "Critical slippage");
     assert.equal(ALERT_KIND_LABELS.weather_storm, "Severe weather");
     assert.equal(ALERT_KIND_LABELS.weather_heat, "Extreme heat");
-    assert.equal(percentLabel(22.75), "22.75%");
-    assert.equal(percentLabel(40), "40%");
-    assert.equal(slippageLabel(-17.25), "-17.25%");
-    assert.equal(slippageLabel(6), "+6%");
+    const card = source("src/components/Alerts.tsx");
+    // Slippage in percentage points with a true minus sign ("−67.43 percentage points"), never "-67.43%".
+    assert.match(card, /<strong>\{formatSigned\(facts\.slippage\)\}<\/strong> <small>percentage points<\/small>/);
+    assert.match(card, /formatPercent\(facts\.planned_percent\)/);
+    assert.match(card, /formatPercent\(facts\.actual_percent\)/);
+    assert.equal(formatSigned(-67.43), "−67.43");
+  });
+
+  it("writes the Note's dates like the rest of the box", () => {
+    const facts = { as_of: "2026-11-17", planned_percent: 70, actual_percent: 2.57, slippage: -67.43, latest_verified_date: "2026-04-07", verified_logbooks: 1 };
+    assert.equal(
+      slippageNote(facts, formatProjectDate),
+      "The latest verified logbook is from Apr 7, 2026, 224 days before Nov 17, 2026: days without a verified logbook add no actual progress.",
+    );
+    assert.equal(slippageNote({ ...facts, latest_verified_date: "2026-11-15" }, formatProjectDate), "The latest verified logbook is from Nov 15, 2026, 2 days before Nov 17, 2026: days without a verified logbook add no actual progress.");
+    assert.equal(slippageNote({ ...facts, latest_verified_date: "2026-11-16" }, formatProjectDate), null); // a logbook yesterday
+    assert.equal(slippageNote({ ...facts, latest_verified_date: null }, formatProjectDate), "No verified logbooks yet: actual progress counts verified logbooks only.");
+    assert.equal(daysBetween("2026-04-07", "2026-11-17"), 224);
+    assert.equal(daysBetween("bad", "2026-11-17"), null);
+    assert.match(source("src/components/Alerts.tsx"), /slippageNote\(facts, formatProjectDate\)/);
   });
 
   it("names the source record", () => {

@@ -96,10 +96,24 @@ export function parseAlerts(data: unknown): DashboardAlerts | null {
   return { alerts, weather_unavailable: unavailable };
 }
 
-/** "40%", "22.75%". */
-export const percentLabel = (value: number) => `${Number(value.toFixed(2))}%`;
-/** "+6%", "-17.25%", "0%". */
-export const slippageLabel = (value: number) => `${value > 0 ? "+" : ""}${percentLabel(value)}`;
+/** Whole days from one "YYYY-MM-DD" date to a later one (null when either is not a date). */
+export function daysBetween(from: string, to: string): number | null {
+  const day = (value: string) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    return match ? Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
+  };
+  const [start, end] = [day(from), day(to)];
+  return start === null || end === null ? null : Math.round((end - start) / 86_400_000);
+}
+
+/** The Note of a slippage alert, with dates written by formatDate ("Apr 7, 2026"): no verified
+ *  logbook at all, or a latest one 2 or more days before the as-of date; null otherwise. */
+export function slippageNote(facts: SlippageFacts, formatDate: (value: string) => string): string | null {
+  if (!facts.latest_verified_date) return "No verified logbooks yet: actual progress counts verified logbooks only.";
+  const gap = daysBetween(facts.latest_verified_date, facts.as_of);
+  if (gap === null || gap < 2) return null;
+  return `The latest verified logbook is from ${formatDate(facts.latest_verified_date)}, ${gap} days before ${formatDate(facts.as_of)}: days without a verified logbook add no actual progress.`;
+}
 
 /** "Revision 2 · plan.pdf", "plan.pdf", or "" when the source is unknown. */
 export function alertSourceLabel(source: DashboardAlert["source"]): string {
