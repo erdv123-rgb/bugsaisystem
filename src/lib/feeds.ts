@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { proxyToBackend } from "./backend";
 import { parseAlerts, parseNotifications } from "./dashboard-feeds";
-import type { ContractorNotifications, ManagerAlert, PertCpmRevision } from "./dashboard-feeds";
+import type { ContractorNotifications, DashboardAlerts, PertCpmRevision } from "./dashboard-feeds";
 import { parseMemoranda } from "./memoranda";
 import type { Memorandum } from "./memoranda";
 import type { ProjectMember } from "./project-assignment";
@@ -28,8 +28,8 @@ async function load<T>(path: string, parse: (data: unknown) => T | null, failure
 
 const list = <T>(data: unknown): T[] | null => (Array.isArray(data) ? (data as T[]) : null);
 
-/** Managers only (GET /api/v1/alerts). */
-export function loadManagerAlerts(): Promise<Loaded<ManagerAlert[]>> {
+/** Managers (every project), site engineers and contractors (their projects): GET /api/v1/alerts. */
+export function loadAlerts(): Promise<Loaded<DashboardAlerts>> {
   return load("/api/v1/alerts", parseAlerts, "Alerts could not be loaded. Please try again.");
 }
 

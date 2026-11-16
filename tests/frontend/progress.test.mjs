@@ -161,7 +161,7 @@ describe("the projects' local date", () => {
 
   it("is used for every date shown from a backend timestamp", () => {
     for (const path of [
-      "src/components/ContractorNotifications.tsx", "src/components/ManagerAlerts.tsx", "src/components/PertCpmRevisions.tsx",
+      "src/components/ContractorNotifications.tsx", "src/components/Alerts.tsx", "src/components/PertCpmRevisions.tsx",
       "src/components/PertCpmViewer.tsx", "src/components/ProjectMemoranda.tsx", "src/components/ProjectLogbooks.tsx",
     ]) {
       const code = source(path);

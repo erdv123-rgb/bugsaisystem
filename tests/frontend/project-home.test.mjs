@@ -73,9 +73,8 @@ describe("project homepage pages", () => {
     assert.match(source("src/lib/projects.ts"), /proxyToBackend\("\/api\/v1\/projects\/me"\)/);
   });
 
-  it("shows no invented contractor companies or progress values", () => {
+  it("shows no invented progress values", () => {
     const home = source("src/components/ProjectHome.tsx");
-    assert.match(home, /No contractor companies available yet\./);
     assert.match(home, /Progress not available yet/);
     assert.doesNotMatch(home, /<progress|role="progressbar"|%<\//);
   });

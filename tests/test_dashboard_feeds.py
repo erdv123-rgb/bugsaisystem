@@ -1,5 +1,6 @@
-"""Main dashboard: manager-only alerts, contractor-only notifications (letters and confirmed
-plan changes), PERT-CPM revisions and their review, and general weather without projects.
+"""Main dashboard: the Alerts' PERT-CPM alerts, contractor-only notifications (letters and
+confirmed plan changes), PERT-CPM revisions and their review, and general weather without
+projects. Slippage and severe-weather alerts: test_dashboard_alerts.py.
 
 maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 Open-Meteo and Nominatim are mocked; no test calls the internet.
@@ -55,10 +56,12 @@ async def review(client, headers, project: str, revision: str, decision="confirm
     return await client.post(f"/api/v1/projects/{project}/pert-cpm/revisions/{revision}/review", json={"decision": decision, "note": note}, headers=headers)
 
 
-async def alerts(client, people):  # noqa: F811
-    response = await client.get("/api/v1/alerts", headers=people["headers"]["ana"])
+async def alerts(client, people, username: str = "ana"):  # noqa: F811
+    """The stored PERT-CPM alerts in the user's Alerts (the projects here have no schedule, so
+    no slippage alert, and the forecast is offline, so no weather alert)."""
+    response = await client.get("/api/v1/alerts", headers=people["headers"][username])
     assert response.status_code == 200, response.text
-    return response.json()
+    return [alert for alert in response.json()["alerts"] if alert["kind"] in ("pert_cpm_uploaded", "plan_change_confirmed")]
 
 
 async def notifications(client, headers) -> list[dict]:
@@ -216,14 +219,26 @@ async def test_the_database_refuses_a_duplicate_alert(client, people, storage, s
             await session.commit()
 
 
-async def test_only_managers_receive_alerts(client, people, storage) -> None:  # noqa: F811
-    project = await manager_project(client, people)
+async def test_who_receives_the_pert_cpm_alerts(client, people, storage, session_factory) -> None:  # noqa: F811
+    project = await manager_project(client, people)  # pedro is a member
     revision = (await upload_revision(client, people["headers"]["ana"], project)).json()
     assert (await review(client, people["headers"]["ana"], project, revision["id"])).status_code == 200
-    for username in ("maria", "juan", "pedro", "nobody"):
+    async with session_factory() as session:  # an upload alert as from before the role change
+        document = (await session.execute(select(DocumentMetadata).where(DocumentMetadata.filename == "pert-cpm.pdf"))).scalar_one()
+        session.add(ManagerAlert(project_id=uuid.UUID(project), kind="pert_cpm_uploaded", document_id=document.file_id, dedupe_key=f"pert_cpm_uploaded:{document.file_id}"))
+        await session.commit()
+    # The manager sees both; the project's contractor and member site engineer only the confirmed change.
+    assert sorted(alert["kind"] for alert in await alerts(client, people)) == ["pert_cpm_uploaded", "plan_change_confirmed"]
+    assert [alert["kind"] for alert in await alerts(client, people, "pedro")] == ["plan_change_confirmed"]
+    assert await alerts(client, people, "juan") == []  # not a member yet
+    await assign(client, people, project, "juan")
+    assert [alert["kind"] for alert in await alerts(client, people, "juan")] == ["plan_change_confirmed"]
+    lea, _ = await second_contractor(client, session_factory)  # a contractor of no project
+    assert (await client.get("/api/v1/alerts", headers=lea)).json() == {"alerts": [], "weather_unavailable": []}
+    # The admin (accounts only) and pending users get no Alerts.
+    for username in ("maria", "nobody"):
         assert (await client.get("/api/v1/alerts", headers=people["headers"][username])).status_code == 403, username
     assert (await client.get("/api/v1/alerts")).status_code == 401
-    assert len(await alerts(client, people)) == 1
 
 
 # --- Letters and contractor notifications --------------------------------------------------------------

@@ -24,7 +24,7 @@ type Props =
   | { access: "none" };
 
 // Project-centered homepage shared by the site engineer, manager, contractor and pending
-// pages: search, contractor companies, project count and project cards. Everything shown
+// pages: search, project count and project cards. Everything shown
 // comes from the backend; nothing is filled in when data does not exist yet.
 export default function ProjectHome(props: Props) {
   const [query, setQuery] = useState("");
@@ -43,15 +43,6 @@ export default function ProjectHome(props: Props) {
       </div>
 
       <div className="project-home-body">
-        {/* Contractor companies: projects do not record a contractor company yet, so only "All". */}
-        <aside className="project-home-companies" aria-label="Contractor companies">
-          <h2>Contractors</h2>
-          <ul>
-            <li><button type="button" aria-pressed="true">All</button></li>
-          </ul>
-          <p>No contractor companies available yet.</p>
-        </aside>
-
         <div className="project-home-main">
           <p className="project-home-total">Total Project: <strong>{visible.length}</strong></p>
           {props.access === "none" ? (

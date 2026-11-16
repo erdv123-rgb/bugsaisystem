@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import {
+  ALERT_KIND_LABELS,
   alertSourceLabel,
+  percentLabel,
+  slippageLabel,
   canReviewRevision,
   canUploadRevision,
   generalGeocodeUrl,
@@ -24,12 +27,12 @@ const page = (role) => source(`src/app/dashboard/${role}/page.tsx`);
 const ID = "11111111-1111-4111-8111-111111111111";
 
 describe("main dashboard sections by role (the backend also refuses other roles)", () => {
-  it("shows Alerts on the manager dashboard only", () => {
-    assert.match(page("manager"), /<ManagerAlerts alerts=\{alerts\.ok \? alerts\.data : \[\]\}/);
-    assert.match(page("manager"), /loadManagerAlerts\(\)/);
-    for (const role of ["admin", "site-engineer", "contractor", "pending"]) {
-      assert.doesNotMatch(page(role), /ManagerAlerts|loadManagerAlerts/, role);
+  it("shows Alerts to managers, site engineers and contractors, not the admin or pending users", () => {
+    for (const role of ["manager", "site-engineer", "contractor"]) {
+      assert.match(page(role), /<Alerts alerts=\{alerts\.ok \? alerts\.data\.alerts : \[\]\} weatherUnavailable=\{alerts\.ok \? alerts\.data\.weather_unavailable : \[\]\}/, role);
+      assert.match(page(role), /loadAlerts\(\)/, role);
     }
+    for (const role of ["admin", "pending"]) assert.doesNotMatch(page(role), /Alerts|loadAlerts/, role);
   });
 
   it("shows Notifications on the contractor dashboard only", () => {
@@ -40,9 +43,12 @@ describe("main dashboard sections by role (the backend also refuses other roles)
     }
   });
 
-  it("gives every project role the general weather, but not the admin or pending users", () => {
-    for (const role of ["manager", "site-engineer", "contractor"]) assert.match(page(role), /<GeneralWeather \/>/, role);
-    for (const role of ["admin", "pending"]) assert.doesNotMatch(page(role), /GeneralWeather/, role);
+  it("shows no general weather and location card on any main dashboard", () => {
+    for (const role of ["admin", "manager", "site-engineer", "contractor", "pending"]) assert.doesNotMatch(page(role), /GeneralWeather/, role);
+  });
+
+  it("shows no contractor companies panel on the project homepage", () => {
+    assert.doesNotMatch(source("src/components/ProjectHome.tsx"), /project-home-companies|Contractor companies/);
   });
 
   it("keeps the existing dashboard content", () => {
@@ -56,7 +62,7 @@ describe("main dashboard sections by role (the backend also refuses other roles)
   });
 
   it("lists every project on the manager homepage (managers open all projects)", () => {
-    assert.match(page("manager"), /Promise\.all\(\[loadAllProjects\(\), loadManagerAlerts\(\)\]\)/);
+    assert.match(page("manager"), /Promise\.all\(\[loadAllProjects\(\), loadAlerts\(\)\]\)/);
     assert.doesNotMatch(page("manager"), /loadMyProjects/);
     assert.match(page("manager"), /<ProjectHome access="projects" projects=\{result\.ok \? result\.projects : \[\]\}/);
     // Site engineers and contractors keep their own projects.
@@ -70,28 +76,64 @@ describe("main dashboard sections by role (the backend also refuses other roles)
   });
 });
 
-describe("manager alerts", () => {
+describe("dashboard alerts", () => {
+  const NO_SOURCE = { file_id: null, filename: null, revision_id: null, revision_number: null };
+  const common = { project_id: ID, project_name: "Science Building", project_code: "PRJ-1", actor: null };
+  const SLIPPAGE = { as_of: "2026-11-17", planned_percent: 40, actual_percent: 22.75, slippage: -17.25, latest_verified_date: "2026-11-02", verified_logbooks: 3 };
+  const WEATHER = {
+    forecast_date: "2026-11-18", conditions: ["Gusts up to 95 km/h", "Thunderstorm"], weather_code: 95, temperature_max: 30, apparent_temperature_max: 34,
+    precipitation_sum: 12, wind_speed_max: 45, wind_gusts_max: 95, has_schedule: true, fetched_at: "2026-11-17T01:00:00Z", stale: false,
+    activities: [{ date: "2026-11-18", code: "C-1", description: "Concrete pouring", setting: "likely-outdoor", is_critical: true, risks: ["weather_storm"], reason: "Likely outdoor work." }],
+  };
   const ALERTS = [
-    { id: "a1", kind: "plan_change_confirmed", title: "Significant plan change confirmed (PERT-CPM revision 1)", project_id: ID, project_name: "Science Building", project_code: "PRJ-1", event_date: "2026-10-10T02:00:00Z", source: { file_id: "f", filename: "rev.pdf", revision_id: "r", revision_number: 1 }, status: "Confirmed by juan", detail: "Critical path moved.", actor: "juan" },
-    { id: "a2", kind: "pert_cpm_uploaded", title: "PERT-CPM uploaded (original baseline)", project_id: ID, project_name: "Science Building", project_code: "PRJ-1", event_date: "2026-10-01T02:00:00Z", source: { file_id: "g", filename: "plan.pdf", revision_id: null, revision_number: null }, status: "New file uploaded; this is the project's original baseline", detail: null, actor: "pedro" },
+    { ...common, id: "s1", kind: "slippage_critical", title: "Critically behind schedule", event_date: "2026-11-17T01:00:00Z", source: NO_SOURCE, status: "As of 2026-11-17 ...", detail: null, slippage: SLIPPAGE, weather: null },
+    { ...common, id: "w1", kind: "weather_storm", title: "Typhoon / storm conditions forecast", event_date: "2026-11-18T00:00:00+08:00", source: NO_SOURCE, status: "Forecast for 2026-11-18", detail: "Gusts up to 95 km/h", slippage: null, weather: WEATHER },
+    { ...common, id: "a1", kind: "plan_change_confirmed", title: "Significant plan change confirmed (PERT-CPM revision 1)", event_date: "2026-10-10T02:00:00Z", source: { file_id: "f", filename: "rev.pdf", revision_id: "r", revision_number: 1 }, status: "Confirmed by juan", detail: "Critical path moved.", actor: "juan" },
+    { ...common, id: "a2", kind: "pert_cpm_uploaded", title: "PERT-CPM uploaded (original baseline)", event_date: "2026-10-01T02:00:00Z", source: { file_id: "g", filename: "plan.pdf", revision_id: null, revision_number: null }, status: "New file uploaded; this is the project's original baseline", detail: null, actor: "pedro" },
     { id: "bad", kind: "made_up" },
+    { ...common, id: "s2", kind: "slippage_behind", event_date: "x", slippage: null }, // missing its figures
+    { ...common, id: "w2", kind: "weather_heat", event_date: "x", weather: { forecast_date: "2026-11-19" } }, // missing its facts
   ];
 
-  it("keeps only real alert kinds", () => {
-    assert.deepEqual(parseAlerts(ALERTS).map((alert) => alert.id), ["a1", "a2"]);
+  it("keeps real alerts with their facts and the projects without a forecast", () => {
+    const parsed = parseAlerts({ alerts: ALERTS, weather_unavailable: [{ project_id: ID, project_name: "Gym", project_code: "PRJ-2" }, { project_id: 5 }] });
+    assert.deepEqual(parsed.alerts.map((alert) => alert.id), ["s1", "w1", "a1", "a2"]);
+    assert.deepEqual(parsed.alerts[0].slippage, SLIPPAGE);
+    assert.deepEqual(parsed.alerts[1].weather, WEATHER);
+    assert.equal(parsed.alerts[2].slippage, null);
+    assert.deepEqual(parsed.weather_unavailable, [{ project_id: ID, project_name: "Gym", project_code: "PRJ-2" }]);
+    assert.deepEqual(parseAlerts({ alerts: [] }), { alerts: [], weather_unavailable: [] });
     assert.equal(parseAlerts({}), null);
+    assert.equal(parseAlerts(ALERTS), null); // the old list shape
+  });
+
+  it("labels each kind and writes the progress figures as on the progress card", () => {
+    assert.equal(ALERT_KIND_LABELS.slippage_critical, "Critical slippage");
+    assert.equal(ALERT_KIND_LABELS.weather_storm, "Severe weather");
+    assert.equal(ALERT_KIND_LABELS.weather_heat, "Extreme heat");
+    assert.equal(percentLabel(22.75), "22.75%");
+    assert.equal(percentLabel(40), "40%");
+    assert.equal(slippageLabel(-17.25), "-17.25%");
+    assert.equal(slippageLabel(6), "+6%");
   });
 
   it("names the source record", () => {
-    assert.equal(alertSourceLabel(ALERTS[0].source), "Revision 1 · rev.pdf");
-    assert.equal(alertSourceLabel(ALERTS[1].source), "plan.pdf");
+    assert.equal(alertSourceLabel(ALERTS[2].source), "Revision 1 · rev.pdf");
+    assert.equal(alertSourceLabel(ALERTS[3].source), "plan.pdf");
   });
 
-  it("shows project, date, source and status of confirmed plan changes", () => {
-    const card = source("src/components/ManagerAlerts.tsx");
-    for (const label of ["Project", "Source", "Status"]) assert.match(card, new RegExp(`<dt>${label}</dt>`));
+  it("shows each alert with its project and the facts of its kind", () => {
+    const card = source("src/components/Alerts.tsx");
+    assert.match(card, /Slippage, severe weather and significant PERT-CPM changes across your projects\./);
+    assert.doesNotMatch(card, /uploaded by contractors before managers took over/);
+    for (const label of ["Project", "Source", "Status", "Planned", "Actual", "Slippage", "Latest verified logbook", "Forecast date", "Condition"]) {
+      assert.match(card, new RegExp(`<dt>${label}</dt>`), label);
+    }
+    assert.match(card, /<Link href=\{`\/dashboard\/projects\/\$\{alert\.project_id\}`\}>\{alert\.project_name\}<\/Link> \(\{alert\.project_code\}\)/);
     assert.match(card, /formatProjectDate\(manilaDate\(alert\.event_date\)\)/);
-    assert.match(card, /PERT-CPM revisions confirmed as significant plan changes after review/);
+    assert.match(card, /Activities planned this day to review:/);
+    assert.match(card, /No outdoor or critical PERT-CPM activity is planned for this day\./);
+    assert.match(card, /The weather forecast could not be checked for/);
   });
 });
 

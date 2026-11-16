@@ -1,5 +1,5 @@
 /* Project homepage (site engineer, manager, contractor, pending): a light panel with the
-   search bar, the contractor companies on the left and the project cards. */
+   search bar and the project cards. */
 
 .project-home { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; margin-top: 48px; padding: 24px; }
 
@@ -9,15 +9,7 @@
 .project-home-search input { border-radius: 999px; padding-left: 42px; }
 .project-home-search input:disabled { background: #f6f7f3; cursor: not-allowed; }
 
-.project-home-body { align-items: start; display: grid; gap: 24px; grid-template-columns: 220px minmax(0, 1fr); }
-
-/* Contractor companies. */
-.project-home-companies { border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
-.project-home-companies h2 { font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; }
-.project-home-companies ul { list-style: none; margin: 12px 0 0; padding: 0; }
-.project-home-companies button { background: transparent; border-radius: 6px; color: var(--ink); padding: 8px 10px; text-align: left; width: 100%; }
-.project-home-companies button[aria-pressed="true"] { background: #e6eee4; font-weight: 700; }
-.project-home-companies p { color: var(--muted); font-size: .85rem; line-height: 1.4; margin: 12px 0 0; }
+.project-home-body { display: block; }
 
 .project-home-total { font-size: 1.05rem; margin: 0 0 16px; }
 
@@ -48,5 +40,4 @@
 
 @media (max-width: 720px) {
   .project-home { margin-top: 32px; padding: 16px; }
-  .project-home-body { grid-template-columns: 1fr; }
 }

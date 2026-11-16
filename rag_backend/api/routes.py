@@ -30,6 +30,7 @@ from rag_backend.api.schemas import (
     LockedAccountResponse,
     AssignableUserResponse,
     AlertSourceResponse,
+    AlertsResponse,
     AuthProvidersResponse,
     ContractorNotificationResponse,
     ContractorNotificationsResponse,
@@ -70,6 +71,9 @@ from rag_backend.api.schemas import (
     LoginRequest,
     LoginResponse,
     ManagerAlertResponse,
+    SlippageAlertResponse,
+    WeatherAlertResponse,
+    WeatherUnavailableResponse,
     NotificationLetterResponse,
     NotificationPlanChangeResponse,
     NotificationProgressResponse,
@@ -323,8 +327,9 @@ from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, blan
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
+from rag_backend.services.project_alerts import SLIPPAGE_TITLES, SevereWeather, severe_weather, slippage_alert_kind
 from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk, missing_project_data, weather_advisories
-from rag_backend.services.weather_service import OpenMeteoClient, WeatherUnavailableError
+from rag_backend.services.weather_service import CachedForecast, OpenMeteoClient, WeatherUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -1473,15 +1478,20 @@ async def get_project_weather(
     )
 
 
-async def _scheduled_activities(project: Project, db_session: AsyncSession) -> list[ScheduledActivity]:
+_NOT_LOADED = object()
+
+
+async def _scheduled_activities(project: Project, db_session: AsyncSession, progress: Any = _NOT_LOADED) -> list[ScheduledActivity]:
     """The project's imported PERT-CPM activities for the weather notes, marked complete at 100%
-    actual progress as of today (Manila). Without progress the activities are all kept."""
+    actual progress as of today (Manila). Without progress the activities are all kept. The
+    Alerts pass the progress they already computed (or None) so it is not computed twice."""
     rows = await ProjectActivityRepository(db_session).list_for_project(project.id)
     if not rows:
         return []
     complete: set[str] = set()
     try:
-        progress, _, _ = await load_project_progress(project, db_session, local_time.today())
+        if progress is _NOT_LOADED:
+            progress, _, _ = await load_project_progress(project, db_session, local_time.today())
         if progress is not None:
             complete = {item.code for item in progress.activities if item.completed_on is not None or item.actual_percent >= 100}
     except Exception as error:
@@ -1692,11 +1702,13 @@ async def review_pert_cpm_revision(
     return _revision_response(reviewed, document)
 
 
-# --- Main dashboard: manager alerts and contractor notifications -------------------------
-# Alerts are for managers only and notifications (letters) for contractors only; admins,
-# site engineers and pending users are refused by the role check before any query runs.
-# Alerts cover only projects the manager may open; notifications only letters addressed to
-# the signed-in contractor on projects they are still a member of.
+# --- Main dashboard: alerts and contractor notifications ---------------------------------
+# Alerts are for managers, site engineers and contractors; notifications (letters) for
+# contractors only. Admins and pending users are refused by the role check before any query
+# runs. Managers get alerts for every project, the others for the projects they are members
+# of; site engineers and contractors see of the stored PERT-CPM alerts only the confirmed
+# plan changes. Notifications cover only letters addressed to the signed-in contractor on
+# projects they are still a member of (they stay the history; the Alerts show conditions now).
 
 require_alert_user = require_roles(*ALERT_ROLES)
 require_notification_user = require_roles(*NOTIFICATION_ROLES)
@@ -1739,22 +1751,153 @@ def _alert_response(alert: ManagerAlert, project: Project, document: DocumentMet
     )
 
 
-async def _accessible_project_ids(current_user: CurrentUser, db_session: AsyncSession) -> list[uuid.UUID] | None:
-    """None when the user may open every project (the existing rule for admins and managers)."""
+# The Alerts wait at most this long for the projects' forecasts; a forecast still loading after
+# that is reported unavailable for this load (its fetch finishes and fills the cache).
+ALERT_WEATHER_BUDGET_SECONDS = 12.0
+# Projects that no longer get slippage or weather alerts.
+_ALERT_INACTIVE_STATUSES = ("completed", "cancelled")
+_NO_ALERT_SOURCE = AlertSourceResponse(file_id=None, filename=None, revision_id=None, revision_number=None)
+# Order in the list: the most urgent first.
+_ALERT_RANK = {"slippage_critical": 0, "weather_storm": 1, "weather_heat": 2, "slippage_behind": 3, "plan_change_confirmed": 4, "pert_cpm_uploaded": 5}
+
+
+async def _alert_projects(current_user: CurrentUser, db_session: AsyncSession) -> list[Project]:
+    """Every project for a manager; the user's own projects for a site engineer or contractor."""
+    repository = ProjectRepository(db_session)
     if current_user.role in PROJECT_ADMIN_ROLES:
-        return None
+        return await repository.list_projects()
     user = await _signed_in_account(current_user, db_session)
-    return [project.id for project in await ProjectRepository(db_session).list_projects_for_user(user.id)]
+    return await repository.list_projects_for_user(user.id)
 
 
-@router.get("/alerts", response_model=list[ManagerAlertResponse])
-async def list_manager_alerts(
+def _consume_late_result(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()  # retrieved, so a late failure is not logged as unhandled
+
+
+async def _alert_forecasts(projects: list[Project], weather_client: OpenMeteoClient) -> dict[tuple[float, float], CachedForecast | None]:
+    """The forecast of each distinct location (projects at the same place share one), fetched
+    in parallel within ALERT_WEATHER_BUDGET_SECONDS; None where it is unavailable."""
+    max_age = get_settings().weather_alert_cache_minutes * 60
+    keys = {weather_client.location_key(project.latitude, project.longitude) for project in projects}
+    tasks = {key: asyncio.ensure_future(weather_client.forecast_or_last(*key, max_age=max_age)) for key in keys}
+    if not tasks:
+        return {}
+    done, _ = await asyncio.wait(tasks.values(), timeout=ALERT_WEATHER_BUDGET_SECONDS)
+    results: dict[tuple[float, float], CachedForecast | None] = {}
+    for key, task in tasks.items():
+        results[key] = None
+        if task not in done:
+            task.add_done_callback(_consume_late_result)
+            logger.warning("Weather forecast for the Alerts at %s took too long", key)
+        elif task.exception() is not None:
+            logger.warning("Weather forecast for the Alerts unavailable at %s: %s", key, task.exception())
+        else:
+            results[key] = task.result()
+    return results
+
+
+def _project_fields(project: Project) -> dict:
+    return dict(project_id=str(project.id), project_name=project.name, project_code=project.project_code)
+
+
+def _slippage_alert(project: Project, progress: ProjectProgress | None, verified: int, latest: date | None, now: datetime) -> ManagerAlertResponse | None:
+    """Behind (-5 or worse) or critical (-15 or worse), as on the progress card."""
+    kind = slippage_alert_kind(progress)
+    if kind is None or progress is None:
+        return None
+    if latest is None:
+        detail = "No verified logbooks yet: actual progress counts verified logbooks only."
+    elif (progress.as_of - latest).days >= 2:
+        gap = (progress.as_of - latest).days
+        detail = f"The latest verified logbook is from {latest.isoformat()}, {gap} days before {progress.as_of.isoformat()}: days without a verified logbook add no actual progress."
+    else:
+        detail = None
+    return ManagerAlertResponse(
+        id=f"slippage:{project.id}", kind=kind, title=SLIPPAGE_TITLES[kind], **_project_fields(project),
+        event_date=now, source=_NO_ALERT_SOURCE, status=status_message(progress), detail=detail, actor=None,
+        slippage=SlippageAlertResponse(
+            as_of=progress.as_of, planned_percent=progress.planned_percent, actual_percent=progress.actual_percent,
+            slippage=progress.slippage, latest_verified_date=latest, verified_logbooks=verified,
+        ),
+    )
+
+
+def _weather_alert(project: Project, found: SevereWeather, cached: CachedForecast, activities: list[ScheduledActivity]) -> ManagerAlertResponse | None:
+    day = next((item for item in cached.forecast.daily if item.date == found.date), None)
+    try:
+        when = datetime.combine(date.fromisoformat(found.date), datetime.min.time(), tzinfo=local_time.MANILA)
+    except ValueError:
+        return None
+    if day is None:
+        return None
+    fetched = cached.fetched_at.astimezone(local_time.MANILA).strftime("%Y-%m-%d %H:%M")
+    status = f"Forecast for {found.date}" + (f" (the latest update failed; forecast fetched {fetched})" if cached.stale else "")
+    return ManagerAlertResponse(
+        id=f"{found.kind}:{project.id}:{found.date}", kind=found.kind, title=found.title, **_project_fields(project),
+        event_date=when, source=_NO_ALERT_SOURCE, status=status, detail="; ".join(found.conditions), actor=None,
+        weather=WeatherAlertResponse(
+            forecast_date=found.date, conditions=list(found.conditions), weather_code=day.weather_code,
+            temperature_max=day.temperature_max, apparent_temperature_max=day.apparent_temperature_max,
+            precipitation_sum=day.precipitation_sum, wind_speed_max=day.wind_speed_max, wind_gusts_max=day.wind_gusts_max,
+            activities=[asdict(item) for item in activities_at_risk([found.as_note()], activities)],
+            has_schedule=bool(activities), fetched_at=cached.fetched_at, stale=cached.stale,
+        ),
+    )
+
+
+def _alert_order(alert: ManagerAlertResponse) -> tuple:
+    if alert.slippage is not None:
+        within: Any = alert.slippage.slippage  # the worst first
+    elif alert.weather is not None:
+        within = alert.weather.forecast_date  # the soonest first
+    else:
+        within = -alert.event_date.timestamp()  # the newest first
+    return (_ALERT_RANK[alert.kind], within, alert.project_name.lower())
+
+
+@router.get("/alerts", response_model=AlertsResponse)
+async def list_alerts(
     current_user: CurrentUser = Depends(require_alert_user),
     db_session: AsyncSession = Depends(get_db_session),
-) -> list[ManagerAlertResponse]:
-    project_ids = await _accessible_project_ids(current_user, db_session)
-    rows = await ManagerAlertRepository(db_session).list_alerts(project_ids)
-    return [_alert_response(*row) for row in rows]
+    weather_client: OpenMeteoClient = Depends(get_weather_client),
+) -> AlertsResponse:
+    """The main dashboard's Alerts: slippage and severe weather now (worked out on each load,
+    never stored) and the stored PERT-CPM alerts, each with its project."""
+    projects = await _alert_projects(current_user, db_session)
+    is_manager = current_user.role in PROJECT_ADMIN_ROLES
+    rows = await ManagerAlertRepository(db_session).list_alerts(None if is_manager else [project.id for project in projects])
+    alerts = [_alert_response(*row) for row in rows if is_manager or row[0].kind == "plan_change_confirmed"]
+
+    active = [project for project in projects if project.status not in _ALERT_INACTIVE_STATUSES]
+    located = [project for project in active if project.latitude is not None and project.longitude is not None]
+    located_ids = {project.id for project in located}
+    forecasts = await _alert_forecasts(located, weather_client)
+    unavailable: list[WeatherUnavailableResponse] = []
+    now, today = local_time.now_utc(), local_time.today()
+    for project in active:
+        try:
+            progress, verified, latest = await load_project_progress(project, db_session, today)
+        except Exception as error:
+            await db_session.rollback()
+            logger.warning("Progress of project %s could not be computed for the Alerts: %s", project.id, error)
+            progress, verified, latest = None, 0, None
+        slippage = _slippage_alert(project, progress, verified, latest, now)
+        if slippage is not None:
+            alerts.append(slippage)
+        if project.id not in located_ids:
+            continue  # no coordinates: no forecast to check
+        cached = forecasts.get(weather_client.location_key(project.latitude, project.longitude))
+        if cached is None:
+            unavailable.append(WeatherUnavailableResponse(**_project_fields(project)))
+            continue
+        severe = severe_weather(cached.forecast.daily)
+        if not severe:
+            continue
+        activities = await _scheduled_activities(project, db_session, progress)
+        alerts.extend(alert for alert in (_weather_alert(project, found, cached, activities) for found in severe) if alert is not None)
+    alerts.sort(key=_alert_order)
+    return AlertsResponse(alerts=alerts, weather_unavailable=unavailable)
 
 
 def _notification_response(row: tuple) -> ContractorNotificationResponse:

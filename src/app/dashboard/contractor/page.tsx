@@ -1,21 +1,22 @@
 import type { Metadata } from "next";
+import Alerts from "@/components/Alerts";
 import ContractorNotifications from "@/components/ContractorNotifications";
 import DashboardShell from "@/components/DashboardShell";
-import GeneralWeather from "@/components/GeneralWeather";
 import ProjectHome from "@/components/ProjectHome";
 import { loadDashboard } from "@/lib/dashboard";
-import { loadContractorNotifications } from "@/lib/feeds";
+import { loadAlerts, loadContractorNotifications } from "@/lib/feeds";
 import { manilaToday } from "@/lib/local-date";
 import { loadMyProjects, loadProjectProgress } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Contractor dashboard" };
 
-// View only: the contractor's projects with their status and progress, and their
-// notifications. Contractors upload, create, edit and link nothing (the backend refuses them).
+// View only: the contractor's projects with their status and progress, the Alerts (conditions
+// now) and their notifications (the history). Contractors upload, create, edit and link
+// nothing (the backend refuses them).
 export default async function ContractorDashboard() {
   const data = await loadDashboard("contractor");
-  const [result, notifications] = await Promise.all([loadMyProjects(), loadContractorNotifications()]);
+  const [result, notifications, alerts] = await Promise.all([loadMyProjects(), loadContractorNotifications(), loadAlerts()]);
   // Each project's progress as of today (the projects' local date, as the backend uses).
   const today = manilaToday();
   const projects = result.ok ? result.projects : [];
@@ -32,11 +33,10 @@ export default async function ContractorDashboard() {
       username={data.username}
       role={data.role}
     >
-      {/* Notifications are the contractor's own (the backend refuses every other role). */}
+      {/* Alerts for the contractor's projects; notifications are the contractor's own (the backend refuses every other role). */}
       <div className="md-stack">
-        <ContractorNotifications initial={notifications.ok ? notifications.data.notifications : []} error={notifications.ok ? undefined : notifications.message} />
-        <GeneralWeather />
-      </div>
+        <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
+        <ContractorNotifications initial={notifications.ok ? notifications.data.notifications : []} error={notifications.ok ? undefined : notifications.message} />      </div>
       <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} />
     </DashboardShell>
   );

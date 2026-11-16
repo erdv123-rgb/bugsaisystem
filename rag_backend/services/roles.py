@@ -42,10 +42,11 @@ ACTIVITY_SOURCES: tuple[str, ...] = ("manual", "import_cpm", "import_dates", "im
 # Sources whose dates come from dependencies (float and the critical path are known).
 CPM_ACTIVITY_SOURCES: tuple[str, ...] = ("manual", "import_cpm")
 
-# Main dashboard feeds. Alerts (confirmed plan changes) are for managers only;
-# notifications (letters, progress status changes, confirmed plan changes) are for
-# contractors only. Admins and site engineers get neither, and the backend refuses them both.
-ALERT_ROLES: tuple[str, ...] = (MANAGER,)
+# Main dashboard feeds. Alerts (slippage, severe weather, PERT-CPM changes) are for managers
+# (every project) and site engineers and contractors (their own projects, and of the PERT-CPM
+# alerts only confirmed plan changes); notifications (letters, progress status changes,
+# confirmed plan changes) are for contractors only. Admins and pending users get neither.
+ALERT_ROLES: tuple[str, ...] = (MANAGER, SITE_ENGINEER, CONTRACTOR)
 NOTIFICATION_ROLES: tuple[str, ...] = (CONTRACTOR,)
 # Managers list a project's letters (they are sent only as memoranda, by DSS_EDITOR_ROLES).
 LETTER_SENDER_ROLES: tuple[str, ...] = (MANAGER,)

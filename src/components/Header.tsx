@@ -13,7 +13,6 @@ const ICONS: Record<string, string> = {
   Home: "M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5",
   Forms: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6",
   Projects: "M3 7h7l2 2h9v11H3zM3 7V5h7",
-  Profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
 };
 
 function NavIcon({ label }: { label: string }) {

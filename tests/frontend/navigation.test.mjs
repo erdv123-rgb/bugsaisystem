@@ -11,16 +11,21 @@ const item = (label) => NAV_ITEMS.find((entry) => entry.label === label);
 const labels = (role) => navItemsFor(role).map((entry) => entry.label);
 
 describe("header navigation", () => {
-  it("has Home, Forms, Projects and Profile in order", () => {
-    assert.deepEqual(NAV_ITEMS.map((entry) => entry.label), ["Home", "Forms", "Projects", "Profile"]);
+  it("has Home, Forms and Projects in order, with no Profile item", () => {
+    assert.deepEqual(NAV_ITEMS.map((entry) => entry.label), ["Home", "Forms", "Projects"]);
+  });
+
+  it("keeps Forms out of the sidebar while its pages stay", () => {
+    assert.equal(item("Forms").hidden, true);
+    assert.equal(item("Forms").href, "/dashboard/forms");
   });
 
   it("hides Projects from the admin (accounts and security only) and from pending users", () => {
     for (const role of ["manager", "site_engineer", "contractor"]) {
-      assert.deepEqual(labels(role), ["Home", "Forms", "Projects", "Profile"], role);
+      assert.deepEqual(labels(role), ["Home", "Projects"], role);
       assert.equal(canOpenProjects(role), true, role);
     }
-    for (const role of ["admin", "pending", null]) assert.deepEqual(labels(role), ["Home", "Forms", "Profile"], String(role));
+    for (const role of ["admin", "pending", null]) assert.deepEqual(labels(role), ["Home"], String(role));
     assert.equal(canOpenProjects("admin"), false);
     // The Projects item lists exactly the roles of canOpenProjects.
     assert.deepEqual(item("Projects").roles.filter(canOpenProjects), item("Projects").roles);
@@ -43,10 +48,6 @@ describe("header navigation", () => {
     assert.equal(item("Projects").href, "/dashboard/projects/assign");
   });
 
-  it("marks Profile as not available yet (no fake link)", () => {
-    assert.equal(item("Profile").href, null);
-  });
-
   it("marks Projects, not Home, active on the project assignment page", () => {
     assert.equal(isNavItemActive("/dashboard/projects/assign", item("Projects")), true);
     assert.equal(isNavItemActive("/dashboard/projects/assign", item("Home")), false);
@@ -55,9 +56,7 @@ describe("header navigation", () => {
   it("marks Home active on every dashboard page", () => {
     for (const path of ["/dashboard", "/dashboard/admin", "/dashboard/site-engineer", "/dashboard/manager", "/dashboard/contractor", "/dashboard/pending"]) {
       assert.equal(isNavItemActive(path, item("Home")), true, path);
-      assert.equal(isNavItemActive(path, item("Projects")), false, path);
-      assert.equal(isNavItemActive(path, item("Profile")), false, path);
-    }
+      assert.equal(isNavItemActive(path, item("Projects")), false, path);    }
   });
 
   it("marks Forms, not Home, active on the form pages", () => {
@@ -70,7 +69,5 @@ describe("header navigation", () => {
   it("does not match look-alike paths", () => {
     assert.equal(isNavItemActive("/dashboards", item("Home")), false);
     assert.equal(isNavItemActive("/", item("Home")), false);
-    assert.equal(isNavItemActive(null, item("Home")), false);
-    assert.equal(isNavItemActive("/profile/settings", item("Profile")), true);
-  });
+    assert.equal(isNavItemActive(null, item("Home")), false);  });
 });

@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
+import Alerts from "@/components/Alerts";
 import DashboardShell from "@/components/DashboardShell";
-import GeneralWeather from "@/components/GeneralWeather";
-import ManagerAlerts from "@/components/ManagerAlerts";
 import ProjectHome from "@/components/ProjectHome";
 import { loadDashboard } from "@/lib/dashboard";
-import { loadManagerAlerts } from "@/lib/feeds";
+import { loadAlerts } from "@/lib/feeds";
 import { loadAllProjects } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +12,7 @@ export const metadata: Metadata = { title: "Manager dashboard" };
 export default async function ManagerDashboard() {
   const data = await loadDashboard("manager");
   // Managers open every project, so their homepage lists all of them, not only memberships.
-  const [result, alerts] = await Promise.all([loadAllProjects(), loadManagerAlerts()]);
+  const [result, alerts] = await Promise.all([loadAllProjects(), loadAlerts()]);
 
   return (
     <DashboardShell
@@ -24,10 +23,9 @@ export default async function ManagerDashboard() {
       username={data.username}
       role={data.role}
     >
-      {/* Alerts are the manager's only (the backend refuses every other role). */}
+      {/* Alerts for every project (the backend decides what each role sees). */}
       <div className="md-stack">
-        <ManagerAlerts alerts={alerts.ok ? alerts.data : []} error={alerts.ok ? undefined : alerts.message} />
-        <GeneralWeather />
+        <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
       </div>
       <ProjectHome access="projects" projects={result.ok ? result.projects : []} loadError={result.ok ? undefined : result.message} />
     </DashboardShell>

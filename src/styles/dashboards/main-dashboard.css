@@ -9,6 +9,15 @@
 .md-feed-list { display: grid; gap: 10px; list-style: none; margin: 14px 0 0; padding: 0; }
 .md-feed-item { border: 1px solid var(--line); border-left: 4px solid #6b8f7b; border-radius: 8px; padding: 10px 12px; }
 .md-alert-plan_change_confirmed { border-left-color: #a23b1d; }
+/* The words carry the meaning; the colour only repeats it. */
+.md-alert-slippage_critical { border-left-color: #b42318; background: #fff6f5; }
+.md-alert-slippage_behind { border-left-color: #9a5b00; }
+.md-alert-weather_storm { border-left-color: #2f5d8a; background: #f4f8fc; }
+.md-alert-weather_heat { border-left-color: #c2410c; }
+.md-alert-activities { font-size: .84rem; margin: 8px 0 0; }
+.md-alert-activities p { margin: 0; }
+.md-alert-activities ul { display: grid; gap: 3px; margin: 4px 0 0; padding-left: 18px; }
+.md-alert-note { color: var(--muted); font-size: .84rem; margin: 12px 0 0; }
 .md-unread { border-left-color: #c58a2b; background: #fffaf0; }
 .md-feed-meta { color: var(--muted); display: block; font-size: .72rem; letter-spacing: .04em; margin: 0; text-transform: uppercase; }
 .md-feed-title { display: block; font-size: .92rem; margin: 3px 0 0; }

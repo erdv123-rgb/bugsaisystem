@@ -520,7 +520,8 @@ class ProjectActivitiesResponse(BaseModel):
 
 
 RevisionStatus = Literal["pending_review", "confirmed_significant", "not_significant"]
-AlertKind = Literal["pert_cpm_uploaded", "plan_change_confirmed"]
+# Stored PERT-CPM alerts, and the current-condition alerts worked out on each load (never stored).
+AlertKind = Literal["pert_cpm_uploaded", "plan_change_confirmed", "slippage_behind", "slippage_critical", "weather_storm", "weather_heat"]
 # New letters are only the memoranda (daily_memorandum, catch_up_plan); the first three are the
 # manual letters sent before Stage 4, still listed and shown to their contractor.
 LetterCategory = Literal["plan_change", "project_concern", "other", "daily_memorandum", "catch_up_plan"]
@@ -560,6 +561,34 @@ class AlertSourceResponse(BaseModel):
     revision_number: int | None
 
 
+class SlippageAlertResponse(BaseModel):
+    """The progress card's figures as of today (Manila). Actual progress counts verified
+    logbooks only, so an old latest_verified_date shows when missing logbooks cause the slippage."""
+
+    as_of: date
+    planned_percent: float
+    actual_percent: float
+    slippage: float
+    latest_verified_date: date | None
+    verified_logbooks: int
+
+
+class WeatherAlertResponse(BaseModel):
+    forecast_date: str
+    conditions: list[str]
+    weather_code: int | None
+    temperature_max: float
+    apparent_temperature_max: float | None
+    precipitation_sum: float | None
+    wind_speed_max: float | None
+    wind_gusts_max: float | None
+    # Outdoor or critical activities planned that day (as in Weather Recommendations).
+    activities: list[ActivityAtRiskResponse]
+    has_schedule: bool
+    fetched_at: datetime
+    stale: bool  # the latest fetch failed: this is the last forecast fetched
+
+
 class ManagerAlertResponse(BaseModel):
     id: str
     kind: AlertKind
@@ -572,6 +601,22 @@ class ManagerAlertResponse(BaseModel):
     status: str
     detail: str | None
     actor: str | None
+    slippage: SlippageAlertResponse | None = None
+    weather: WeatherAlertResponse | None = None
+
+
+class WeatherUnavailableResponse(BaseModel):
+    project_id: str
+    project_name: str
+    project_code: str
+
+
+class AlertsResponse(BaseModel):
+    """The Alerts of the main dashboard. weather_unavailable lists the projects whose forecast
+    could not be loaded (their other alerts are still listed)."""
+
+    alerts: list[ManagerAlertResponse]
+    weather_unavailable: list[WeatherUnavailableResponse] = []
 
 
 class ProjectLetterResponse(BaseModel):

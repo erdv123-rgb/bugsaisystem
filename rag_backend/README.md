@@ -10,7 +10,7 @@ memoranda (the Daily Memo of nine types, the Catch-up Plan) grounded only in the
 
 | Role | What they do |
 |------|--------------|
-| **Manager** | Opens every project. Creates projects with the PERT-CPM file (its schedule is read from an Excel/CSV file at upload, otherwise imported on Schedule setup), uploads and reviews PERT-CPM revisions, sets the site location, is the **only role that manages project members**, deletes projects, sends the memoranda to contractors (the only letters), gets the Alerts. |
+| **Manager** | Opens every project. Creates projects with the PERT-CPM file (its schedule is read from an Excel/CSV file at upload, otherwise imported on Schedule setup), uploads and reviews PERT-CPM revisions, sets the site location, is the **only role that manages project members**, deletes projects, sends the memoranda to contractors (the only letters), gets the Alerts for every project. |
 | **Site engineer** | Works on the projects they are a member of: uploads, reviews and verifies Daily Logbooks, approves, changes or rejects the AI's matches of logbook lines to activities (actual progress), reviews PERT-CPM revisions, sees the members. |
 | **Contractor** | **View only**, on the projects they are a member of: project information, PERT-CPM baseline and revisions, schedule, progress, weather and map, members; receives Notifications (letters, progress status changes, confirmed plan changes). No logbooks. |
 | **Admin** | **Accounts and security only**: approves accounts, assigns roles, activates, deactivates and deletes accounts, sees the system overview. Sees **no project data** and has no project pages. |
@@ -48,9 +48,9 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 |------|-----|---------|
 | `/` | everyone | Sign in (email/username + password), Continue with Google, Create your password |
 | `/dashboard` | signed in | Redirects to the dashboard of the user's role |
-| `/dashboard/manager` | manager | Every project with its progress, Alerts, general weather |
-| `/dashboard/site-engineer` | site engineer | Their projects with progress, general weather |
-| `/dashboard/contractor` | contractor | Their projects with progress, Notifications, general weather |
+| `/dashboard/manager` | manager | Every project with its progress, Alerts for every project |
+| `/dashboard/site-engineer` | site engineer | Their projects with progress, Alerts for their projects |
+| `/dashboard/contractor` | contractor | Their projects with progress, Alerts for their projects, Notifications |
 | `/dashboard/admin` | admin | System overview, user and role management (incl. deleting accounts) |
 | `/dashboard/pending` | pending | "Account pending approval" |
 | `/dashboard/projects/assign` | manager, site engineer | Projects and their members (managers create projects and manage members; site engineers view) |
@@ -780,6 +780,31 @@ revision 2 was confirmed as a significant plan change."), with a link to the pro
 significant** notifies nobody. Uploads by the manager create no alert (the `pert_cpm_uploaded`
 alerts of earlier contractor uploads are still shown). Migration `0012` adds
 `contractor_notifications.revision_id` and the `plan_change` kind.
+
+### Dashboard Alerts
+
+`GET /api/v1/alerts` (manager: every project; site engineer and contractor: their own
+projects; admin and pending: 403) returns `{ "alerts": [...], "weather_unavailable": [...] }`.
+Each alert names its project. Besides the stored PERT-CPM alerts (site engineers and
+contractors see only `plan_change_confirmed`), two kinds are worked out on each load and never
+stored (`services/project_alerts.py`); the contractors' Notifications stay the history:
+
+- **Slippage** (`slippage_behind` at -5 or worse, `slippage_critical` at -15 or worse): the
+  progress card's own calculation as of today, with planned %, actual %, slippage and the
+  latest verified logbook date (a gap of 2 days or more is pointed out, since days without a
+  verified logbook add no actual progress).
+- **Severe weather** from the project's 7-day Open-Meteo forecast (PAGASA categories):
+  `weather_storm` at sustained wind >= 62 km/h, gusts >= 89 km/h, rain >= 50 mm in the day, or a
+  thunderstorm (codes 95/96/99) with >= 20 mm rain or gusts >= 62 km/h; `weather_heat` at a
+  feels-like high (apparent temperature) >= 42 °C, or a high >= 38 °C when the forecast has no
+  feels-like value. Each lists the outdoor or critical activities planned that day, as the
+  Weather Recommendations do.
+
+Completed and cancelled projects get neither, and projects without coordinates no weather
+alerts. Forecasts are fetched by the backend only: one per location (projects at the same place
+share it), at most 4 at once, reused for up to `WEATHER_ALERT_CACHE_MINUTES` (60); a failed fetch
+falls back to the last forecast (marked with its time), else the project is listed in
+`weather_unavailable` and its other alerts still load.
 
 ## Project knowledge index and retriever (Stage 3)
 

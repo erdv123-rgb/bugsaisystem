@@ -50,6 +50,11 @@ from rag_backend.main import app  # noqa: E402
 from rag_backend.services import security  # noqa: E402
 from rag_backend.services.auth_service import hash_password  # noqa: E402
 from rag_backend.services.vector_store_service import QdrantVectorStoreService  # noqa: E402
+from rag_backend.services.weather_service import OpenMeteoClient  # noqa: E402
+
+
+def _offline(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("Tests never call Open-Meteo; use the weather fixture.")
 
 PASSWORDS = {"alice": "alice-password-123", "bob": "bob-password-456"}
 ROLES = {"alice": "site_engineer", "bob": "manager"}
@@ -166,12 +171,15 @@ async def client(session_factory, vector_store):
         async with session_factory() as session:
             yield session
 
+    offline_weather = OpenMeteoClient(transport=httpx.MockTransport(_offline))
     app.dependency_overrides = {
         get_db_session: test_db_session,
         get_session_factory: lambda: session_factory,
         routes.get_embedding_service: FakeEmbeddingService,
         routes.get_vector_store_service: lambda: vector_store,
         routes.get_rerank_service: FakeReranker,
+        # The dashboard Alerts check every project's forecast: offline unless a test mocks it.
+        routes.get_weather_client: lambda: offline_weather,
     }
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as http_client:

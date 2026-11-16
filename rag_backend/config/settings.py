@@ -117,6 +117,8 @@ class Settings(BaseSettings):
         default="ConstructionManagementSystem/1.0 (thesis project)", alias="GEOCODING_USER_AGENT"
     )
     weather_cache_minutes: int = Field(default=10, ge=1, le=180, alias="WEATHER_CACHE_MINUTES")
+    # The dashboard Alerts check every project's forecast, so they accept an older one.
+    weather_alert_cache_minutes: int = Field(default=60, ge=1, le=360, alias="WEATHER_ALERT_CACHE_MINUTES")
 
     @field_validator("app_env")
     @classmethod

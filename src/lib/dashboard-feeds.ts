@@ -1,12 +1,40 @@
 // Main dashboard feeds and the PERT-CPM revision workflow: types, labels, URLs and form
 // rules (type-only imports, so they are unit-tested). The backend decides who may see
-// what: alerts are for managers only, notifications for contractors only.
+// what: alerts are for managers (every project), site engineers and contractors (their own
+// projects); notifications for contractors only.
 
-// --- Manager alerts ---------------------------------------------------------------------
+import type { ActivityAtRisk } from "./weather";
 
-export type AlertKind = "pert_cpm_uploaded" | "plan_change_confirmed";
+// --- Alerts --------------------------------------------------------------------------------
 
-export type ManagerAlert = {
+export type AlertKind = "pert_cpm_uploaded" | "plan_change_confirmed" | "slippage_behind" | "slippage_critical" | "weather_storm" | "weather_heat";
+
+/** The progress card's figures as of today; actual progress counts verified logbooks only. */
+export type SlippageFacts = {
+  as_of: string;
+  planned_percent: number;
+  actual_percent: number;
+  slippage: number;
+  latest_verified_date: string | null;
+  verified_logbooks: number;
+};
+
+export type WeatherFacts = {
+  forecast_date: string;
+  conditions: string[];
+  weather_code: number | null;
+  temperature_max: number;
+  apparent_temperature_max: number | null;
+  precipitation_sum: number | null;
+  wind_speed_max: number | null;
+  wind_gusts_max: number | null;
+  activities: ActivityAtRisk[];
+  has_schedule: boolean;
+  fetched_at: string;
+  stale: boolean;
+};
+
+export type DashboardAlert = {
   id: string;
   kind: AlertKind;
   title: string;
@@ -18,23 +46,63 @@ export type ManagerAlert = {
   status: string;
   detail: string | null;
   actor: string | null;
+  /** Set for the slippage kinds. */
+  slippage: SlippageFacts | null;
+  /** Set for the weather kinds. */
+  weather: WeatherFacts | null;
 };
+
+export type AlertProject = { project_id: string; project_name: string; project_code: string };
+export type DashboardAlerts = { alerts: DashboardAlert[]; weather_unavailable: AlertProject[] };
 
 export const ALERT_KIND_LABELS: Record<AlertKind, string> = {
   pert_cpm_uploaded: "New PERT-CPM file",
   plan_change_confirmed: "Confirmed plan change",
+  slippage_behind: "Slippage",
+  slippage_critical: "Critical slippage",
+  weather_storm: "Severe weather",
+  weather_heat: "Extreme heat",
 };
 
-export function parseAlerts(data: unknown): ManagerAlert[] | null {
-  if (!Array.isArray(data)) return null;
-  return data.filter(
-    (item): item is ManagerAlert =>
-      typeof item?.id === "string" && (item.kind === "pert_cpm_uploaded" || item.kind === "plan_change_confirmed") && typeof item.project_id === "string" && typeof item.event_date === "string",
-  );
+const isAlertKind = (kind: unknown): kind is AlertKind => typeof kind === "string" && Object.prototype.hasOwnProperty.call(ALERT_KIND_LABELS, kind);
+export const isSlippageKind = (kind: AlertKind) => kind === "slippage_behind" || kind === "slippage_critical";
+export const isWeatherKind = (kind: AlertKind) => kind === "weather_storm" || kind === "weather_heat";
+
+function validSlippage(value: unknown): value is SlippageFacts {
+  const facts = value as Partial<SlippageFacts> | null;
+  return !!facts && typeof facts.as_of === "string" && [facts.planned_percent, facts.actual_percent, facts.slippage].every((n) => typeof n === "number");
 }
 
+function validWeather(value: unknown): value is WeatherFacts {
+  const facts = value as Partial<WeatherFacts> | null;
+  return !!facts && typeof facts.forecast_date === "string" && Array.isArray(facts.conditions) && Array.isArray(facts.activities);
+}
+
+/** The Alerts from GET /api/v1/alerts; unknown kinds and alerts missing their facts are left out. */
+export function parseAlerts(data: unknown): DashboardAlerts | null {
+  const body = data as { alerts?: unknown; weather_unavailable?: unknown } | null;
+  if (!body || !Array.isArray(body.alerts)) return null;
+  const alerts: DashboardAlert[] = [];
+  for (const raw of body.alerts as Partial<DashboardAlert>[]) {
+    if (typeof raw?.id !== "string" || !isAlertKind(raw.kind) || typeof raw.project_id !== "string" || typeof raw.event_date !== "string") continue;
+    const slippage = isSlippageKind(raw.kind) ? (validSlippage(raw.slippage) ? raw.slippage : undefined) : null;
+    const weather = isWeatherKind(raw.kind) ? (validWeather(raw.weather) ? raw.weather : undefined) : null;
+    if (slippage === undefined || weather === undefined) continue;
+    alerts.push({ ...(raw as DashboardAlert), slippage, weather });
+  }
+  const unavailable = Array.isArray(body.weather_unavailable)
+    ? (body.weather_unavailable as Partial<AlertProject>[]).filter((item): item is AlertProject => typeof item?.project_id === "string" && typeof item.project_name === "string")
+    : [];
+  return { alerts, weather_unavailable: unavailable };
+}
+
+/** "40%", "22.75%". */
+export const percentLabel = (value: number) => `${Number(value.toFixed(2))}%`;
+/** "+6%", "-17.25%", "0%". */
+export const slippageLabel = (value: number) => `${value > 0 ? "+" : ""}${percentLabel(value)}`;
+
 /** "Revision 2 · plan.pdf", "plan.pdf", or "" when the source is unknown. */
-export function alertSourceLabel(source: ManagerAlert["source"]): string {
+export function alertSourceLabel(source: DashboardAlert["source"]): string {
   return [source.revision_number !== null ? `Revision ${source.revision_number}` : null, source.filename].filter(Boolean).join(" · ");
 }
 
