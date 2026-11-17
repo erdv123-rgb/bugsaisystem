@@ -45,7 +45,7 @@ async def lifespan(_: FastAPI):
         cleanup.cancel()
 
 
-app = FastAPI(title="Document RAG Backend", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Construction System API", version="1.0.0", lifespan=lifespan)
 
 # Browsers never call this API directly: the Next.js server proxies every request
 # server-to-server, where CORS does not apply. CORS is therefore only enabled when
