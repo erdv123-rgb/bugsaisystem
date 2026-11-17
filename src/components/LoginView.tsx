@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
 import { authErrorMessage } from "@/lib/auth-errors";
 import { dashboardPathFor } from "@/lib/roles";
-import BrandLogo from "./BrandLogo";
 import "@/styles/auth/login.css";
 
 type SessionUser = { username: string; role: string };
@@ -115,14 +114,7 @@ export default function LoginView() {
   }
 
   return (
-    <main className="shell">
-      <header className="masthead">
-        <BrandLogo />
-        <p className="kicker">Document intelligence workspace</p>
-        <h1>Ask your documents better questions.</h1>
-        <p className="intro">Index a document, then search its meaning with grounded answers from the RAG backend.</p>
-      </header>
-
+    <main className="shell login-shell">
       {checked && setup && (
         <section className="auth-grid" aria-label="Create your password">
           <div className="panel">

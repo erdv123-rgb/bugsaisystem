@@ -6,7 +6,7 @@ export default function DashboardError({ reset }: { reset: () => void }) {
   return (
     <main className="shell">
       <header className="masthead">
-        <p className="kicker">Document intelligence workspace</p>
+        <p className="kicker">Construction System</p>
         <h1>Dashboard unavailable.</h1>
         <p className="intro">The document service could not be reached. Please try again in a moment.</p>
       </header>

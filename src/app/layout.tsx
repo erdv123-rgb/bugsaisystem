@@ -4,8 +4,8 @@ import "./globals.css";
 import "@/styles/components.css";
 
 export const metadata: Metadata = {
-  title: "Document Intelligence Workspace",
-  description: "Upload documents and ask grounded questions.",
+  title: "Construction System",
+  description: "Construction project monitoring: PERT-CPM schedules, daily logbooks, progress and reports.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
