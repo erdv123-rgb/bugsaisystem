@@ -522,7 +522,7 @@ async def test_nothing_is_saved_when_the_model_fails(client, people, project_id,
     model.answer = model_answer
     response = await upload(client, people["headers"]["juan"], project_id)
     assert response.status_code == 503, response.text
-    assert "AI extraction service is unavailable" in response.json()["detail"]
+    assert "extraction service is unavailable" in response.json()["detail"]
     assert "Gemini" not in response.text  # no internal error text
     assert await counts(session_factory) == (0, 0)
     assert stored_files(storage) == []
@@ -535,7 +535,7 @@ async def test_a_model_that_does_not_answer_in_time_is_cut_off(client, people, p
     response = await upload(client, people["headers"]["juan"], project_id)
     # The slow model would have returned a valid answer: the 503 comes from the timeout.
     assert response.status_code == 503
-    assert "AI extraction service is unavailable" in response.json()["detail"]
+    assert "extraction service is unavailable" in response.json()["detail"]
     assert await counts(session_factory) == (0, 0)
 
 
@@ -608,7 +608,7 @@ async def test_only_an_overload_tries_the_fallback(client, people, project_id, s
     use_reader(error, fallback)
     response = await upload(client, people["headers"]["juan"], project_id)
     assert response.status_code == 503
-    assert "AI extraction service is unavailable" in response.json()["detail"]
+    assert "extraction service is unavailable" in response.json()["detail"]
     assert fallback.calls == []
     assert await counts(session_factory) == (0, 0)
 

@@ -58,10 +58,10 @@ MATCHING_STOPPED = "The matching stopped before it finished (the server may have
 # Why a matching failed (logged in full) and what the site engineer reads (matching_error).
 QUOTA, TIMEOUT, INVALID, UNAVAILABLE = "quota", "timeout", "invalid", "unavailable"
 FAILURE_MESSAGES = {
-    QUOTA: "Gemini daily limit reached, try again tomorrow.",
-    TIMEOUT: "The AI service was too slow. Try again.",
-    INVALID: "The AI gave an answer that could not be read. Try again.",
-    UNAVAILABLE: "The AI matching is unavailable right now. Try again later, or choose each line's activity yourself.",
+    QUOTA: "Today's usage limit has been reached. Try again tomorrow.",
+    TIMEOUT: "The service was too slow. Try again.",
+    INVALID: "The service gave an answer that could not be read. Try again.",
+    UNAVAILABLE: "The matching service is unavailable right now. Try again later, or choose each line's activity yourself.",
 }
 _QUOTA_WORDS = re.compile(r"\b429\b|resource.?exhausted|quota|rate.?limit", re.IGNORECASE)
 # Gemini's own deadline (504 DeadlineExceeded) is shown like our timeout.

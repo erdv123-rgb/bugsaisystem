@@ -753,12 +753,12 @@ async def test_a_catch_up_measure_must_be_for_a_target_and_cite_its_fact(client,
 
 
 @pytest.mark.parametrize(("error", "message"), [
-    (RuntimeError("504 Deadline expired before operation could complete."), "The AI service was too slow. Try again."),
-    (RuntimeError("429 ResourceExhausted: quota exceeded"), "Gemini daily limit reached, try again tomorrow."),
-    (RuntimeError("connection reset"), "The AI service is unavailable right now. Try again later."),
+    (RuntimeError("504 Deadline expired before operation could complete."), "The service was too slow. Try again."),
+    (RuntimeError("429 ResourceExhausted: quota exceeded"), "Today's usage limit has been reached. Try again tomorrow."),
+    (RuntimeError("connection reset"), "The service is unavailable right now. Try again later."),
     # The text Gemini answered on 2026-10-29 (25PlU02).
     (RuntimeError("ServiceUnavailable: 503 This model is currently experiencing high demand. Spikes in demand are usually temporary. "
-                  "Please try again later."), "The AI service is unavailable right now. Try again later."),
+                  "Please try again later."), "The service is unavailable right now. Try again later."),
 ], ids=["504", "429", "unavailable", "503-high-demand"])
 async def test_ai_errors_are_shown_in_plain_language(client, people, project_id, model, embedder, store, writer, error, message) -> None:  # noqa: F811
     await records_setup(client, people, project_id, model)
@@ -773,7 +773,7 @@ async def test_our_own_timeout_is_shown_as_too_slow(client, people, project_id, 
     slow = FakeModel(DAILY_ANSWER, delay=0.5)
     app.dependency_overrides[routes.get_dss_writer] = lambda: DssWriter(slow, model_name="fake-gemini", timeout_seconds=0.05)
     body = await daily(client, people, project_id)
-    assert (body["status"], body["error"]) == ("failed", "The AI service was too slow. Try again.")
+    assert (body["status"], body["error"]) == ("failed", "The service was too slow. Try again.")
 
 
 # --- The memoranda's own model (GEMINI_DSS_MODEL, GEMINI_DSS_THINKING_BUDGET) -------------------------
@@ -826,7 +826,7 @@ async def test_the_memoranda_model_sends_the_thinking_budget_in_one_attempt() ->
     assert len(fake.requests) == 1 and fake.options[0]["retry"] is None
     thinking = fake.requests[0].generation_config.thinking_config
     assert "thinking_budget" in thinking and thinking.thinking_budget == 0
-    assert raised.value.message == "The AI service was too slow. Try again."
+    assert raised.value.message == "The service was too slow. Try again."
 
 
 # --- The answer schema is the one function the model must call -------------------------------------

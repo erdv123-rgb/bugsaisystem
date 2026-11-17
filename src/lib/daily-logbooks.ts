@@ -42,7 +42,7 @@ export type LogbookDetail = LogbookSummary & {
 /** What the site engineer reads after verifying (the AI matching never blocks the verification). */
 export function verifiedMessage(lineMatching: LogbookDetail["line_matching"]): string {
   const verified = "Logbook verified. It is now part of the project's monitoring data.";
-  if (lineMatching === "started") return `${verified} The AI is matching its activity lines to the PERT-CPM below: approve, change or reject each match when it is done.`;
+  if (lineMatching === "started") return `${verified} The service is matching its activity lines to the PERT-CPM below: approve, change or reject each match when it is done.`;
   return verified;
 }
 

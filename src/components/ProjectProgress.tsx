@@ -104,7 +104,7 @@ function Figures({ progress, projectId, recorded }: { progress: Progress; projec
           <strong className="pg-late">▲ Late critical:</strong> {late.map((row) => `${row.code} ${row.description}`).join("; ")}.
         </p>
       )}
-      {!recorded && <p className="pd-card-empty">No work day has been approved yet: approve the AI&apos;s matches of the activity lines on verified daily logbooks.</p>}
+      {!recorded && <p className="pd-card-empty">No work day has been approved yet: approve the service&apos;s matches of the activity lines on verified daily logbooks.</p>}
       {unmatched.length > 0 && (
         <div className="pd-card-note" role="status">
           <strong>

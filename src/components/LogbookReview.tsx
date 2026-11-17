@@ -137,7 +137,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
           <strong className={`lb-badge lb-${status}`}>{LOGBOOK_STATUS_LABELS[status]}</strong>
         </div>
         <p className="pd-card-sub">
-          Uploaded by {logbook.uploaded_by} · {logbook.ocr_text ? "read with OCR (LlamaParse) and " : "read from the scan by "}{logbook.extraction_model || "the AI model"}
+          Uploaded by {logbook.uploaded_by} · {logbook.ocr_text ? "read with OCR (LlamaParse) and " : "read from the scan by "}{logbook.extraction_model || "the reading service"}
           {logbook.reviewed_by ? ` · last reviewed by ${logbook.reviewed_by}` : ""}
           {status === "verified" && logbook.verified_by ? ` · verified by ${logbook.verified_by}` : ""}
         </p>
@@ -155,7 +155,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
         )}
         {logbook.extraction_issues.length > 0 && (
           <details className="pd-ai-details">
-            <summary>{logbook.extraction_issues.length} {logbook.extraction_issues.length === 1 ? "problem" : "problems"} found when the AI reading was checked</summary>
+            <summary>{logbook.extraction_issues.length} {logbook.extraction_issues.length === 1 ? "problem" : "problems"} found when the automatic reading was checked</summary>
             <ul>{logbook.extraction_issues.map((issue, index) => <li key={index}>{issue}</li>)}</ul>
           </details>
         )}

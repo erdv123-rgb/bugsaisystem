@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
 import {
   buildLinkBody,
-  formatConfidence,
   initialChoice,
   lineBody,
   lineKey,
@@ -54,7 +53,6 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const byCode = new Map(links.activities.map((activity) => [activity.code, activity]));
-  const approved = links.lines.filter((line) => line.link).length;
   const batch = proposedBatch(links.lines);
   const editing = canEdit && links.activities.length > 0;
   const matching = matchingView(links);
@@ -131,25 +129,18 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   /** Starts the matching in the background (the backend answers at once); the choices already
    *  made are kept, and lines already decided on are not changed. */
   function matchLines() {
-    void send(MATCHING, [], logbookMatchesUrl(projectId, links.logbook_id), { method: "POST" }, "The AI matching could not be started.");
+    void send(MATCHING, [], logbookMatchesUrl(projectId, links.logbook_id), { method: "POST" }, "The matching service could not be started.");
   }
 
   return (
-    <section id={MATCH_LINES_ANCHOR} className="pd-card no-print" aria-label="Match to PERT-CPM">
-      <h2>Match to PERT-CPM</h2>
-      <p className="pd-card-sub">
-        Each activity line of this verified logbook, matched by the AI to an activity of the PERT-CPM. A match is only a proposal until it is
-        approved; each approved line makes this date a work day of its activity (actual progress is estimated from the work days). Proposals at
-        {" "}{formatConfidence(links.match_threshold)} confidence or more are marked &quot;proposed&quot;, lower ones &quot;needs review&quot;. The logbook itself is not changed.
-      </p>
+    <section id={MATCH_LINES_ANCHOR} className="pd-card no-print" aria-label="Activity Matching">
+      <h2>Activity Matching</h2>
       {links.activities.length === 0 && <p className="pd-card-empty">The manager has not imported the PERT-CPM schedule yet, so lines cannot be matched.</p>}
       {links.lines.length === 0 ? (
         <p className="pd-card-empty">This logbook has no construction activity lines.</p>
       ) : (
         <>
-          <p className="pd-card-note">{approved} of {links.lines.length} {links.lines.length === 1 ? "line" : "lines"} decided.</p>
           {matching.message && <p className="pd-card-note" role="status">{matching.message}</p>}
-          {matching.error && <p className="pd-location-error" role="alert">{matching.error}</p>}
           {editing && (
             <div className="pg-save-all">
               {!links.matched && (
@@ -169,8 +160,8 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                 {links.matched
                   ? "Approve all proposed approves only the proposed matches; check the others line by line. A completion is approved on its own line."
                   : matching.running
-                    ? "You can choose each line's activity yourself while the AI works."
-                    : "These lines have not been matched by the AI yet (it failed, or the logbook is older). Match them, or choose each activity yourself."}
+                    ? "You can choose each line's activity yourself while the service works."
+                    : "These lines have not been matched by the service yet (it failed, or the logbook is older). Match them, or choose each activity yourself."}
               </small>
               {(problems[BATCH] || problems[MATCHING]) && <p className="pd-location-error" role="alert">{problems[BATCH] || problems[MATCHING]}</p>}
               {notice && <p className="pd-card-note" role="status">{notice}</p>}
@@ -192,7 +183,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                   </p>
                   {match && (
                     <p className="pg-match">
-                      <span>AI {match.activity_code ? `proposed ${match.activity_code}${byCode.get(match.activity_code) ? ` (${byCode.get(match.activity_code)?.description})` : ""}` : "found no activity"}:</span>{" "}
+                      <span>Service {match.activity_code ? `proposed ${match.activity_code}${byCode.get(match.activity_code) ? ` (${byCode.get(match.activity_code)?.description})` : ""}` : "found no activity"}:</span>{" "}
                       {match.reason}
                       {match.status_hint && <span> The line says: {match.status_hint}.</span>}
                     </p>

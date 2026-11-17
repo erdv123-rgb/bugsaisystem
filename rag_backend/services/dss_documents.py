@@ -104,10 +104,10 @@ GENERATION_STOPPED = "The generation stopped before it finished (the server may 
 # the reason is logged.
 CHECK_FAILED = "The letter could not be created. Try again."
 FAILURE_MESSAGES = {
-    QUOTA: "Gemini daily limit reached, try again tomorrow.",
-    TIMEOUT: "The AI service was too slow. Try again.",
+    QUOTA: "Today's usage limit has been reached. Try again tomorrow.",
+    TIMEOUT: "The service was too slow. Try again.",
     INVALID: CHECK_FAILED,
-    UNAVAILABLE: "The AI service is unavailable right now. Try again later.",
+    UNAVAILABLE: "The service is unavailable right now. Try again later.",
 }
 NO_WORK_APPROVED = "No logbook line was approved as PERT-CPM work for this date."
 

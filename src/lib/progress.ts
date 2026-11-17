@@ -322,8 +322,8 @@ export const lineBody = (line: Pick<LogbookLine, "category" | "line_index">) => 
 export const MATCHING_POLL_MS = 3000;
 export const MATCHING_RUNNING = "Matching lines with the PERT-CPM…";
 /** Under a line whose batch failed (the reason is in the panel's matching error). */
-export const LINE_MATCH_FAILED = "The AI could not match this line.";
-const MATCHING_FAILED = "The AI matching failed. Try again, or choose each line's activity yourself.";
+export const LINE_MATCH_FAILED = "The service could not match this line.";
+const MATCHING_FAILED = "The matching service failed. Try again, or choose each line's activity yourself.";
 
 /** What the panel shows about the matching: running (with the polling), failed with its reason
  *  and "Match again", or nothing (done: the proposals are on the lines; idle: never run). */

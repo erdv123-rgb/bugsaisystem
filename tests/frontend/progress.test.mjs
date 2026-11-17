@@ -135,7 +135,7 @@ describe("reading the backend's answers", () => {
     assert.deepEqual(progress.unmatched_logbooks, [{ id: LOGBOOK_ID, log_date: "2026-01-07" }]);
     assert.deepEqual(parseProjectProgress({ available: true, as_of: "2026-01-10", status: null, thresholds: {} }).unmatched_logbooks, []);
     assert.equal(matchLinesPath(PROJECT_ID, LOGBOOK_ID), `/dashboard/projects/${PROJECT_ID}/logbooks/${LOGBOOK_ID}#${MATCH_LINES_ANCHOR}`);
-    assert.match(source("src/components/LogbookActivityLinks.tsx"), /<section id=\{MATCH_LINES_ANCHOR\} className="pd-card no-print" aria-label="Match to PERT-CPM">/);
+    assert.match(source("src/components/LogbookActivityLinks.tsx"), /<section id=\{MATCH_LINES_ANCHOR\} className="pd-card no-print" aria-label="Activity Matching">/);
     const section = source("src/components/ProjectProgress.tsx");
     assert.match(section, /<Link href=\{matchLinesPath\(projectId, logbook\.id\)\}>\{formatProjectDate\(logbook\.log_date\)\}: Match lines<\/Link>/);
     assert.match(section, /matching runs only when requested/); // never started from the project page

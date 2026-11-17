@@ -3207,7 +3207,7 @@ async def upload_daily_logbook(
         raise HTTPException(status_code=503, detail=GEMINI_BUSY) from None
     except LogbookExtractionUnavailableError as error:
         logger.warning("Logbook reading unavailable for project %s: %s", project.id, error)
-        raise HTTPException(status_code=503, detail="The AI extraction service is unavailable right now. Nothing was saved; please try again later.") from None
+        raise HTTPException(status_code=503, detail="The extraction service is unavailable right now. Nothing was saved; please try again later.") from None
     data, issues = validate_extraction(answer, log_date=day)
 
     # 2. Store the original scan, then the logbook and its scan's row in one commit.
@@ -3811,7 +3811,7 @@ async def reject_logbook_line_match(
     repository = LogbookLineMatchRepository(db_session)
     match = next((item for item in await repository.list_for_logbook(logbook.id) if (item.category, item.line_index) == key), None)
     if match is None:
-        raise HTTPException(status_code=404, detail="This line has no AI match to reject.")
+        raise HTTPException(status_code=404, detail="This line has no suggested match to reject.")
     repository.decide(match, "rejected", current_user.username)
     await audit.record(
         db_session, audit.LINE_MATCH_REJECTED, current_user, commit=False, target_type="logbook", target_id=logbook.id,

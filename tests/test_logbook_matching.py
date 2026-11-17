@@ -162,8 +162,8 @@ async def test_a_failure_keeps_its_reason_and_a_plain_language_message(failure, 
     with pytest.raises(LogbookMatchingUnavailableError) as raised:
         await run(failure)
     assert raised.value.kind == kind and raised.value.message == FAILURE_MESSAGES[kind]
-    assert FAILURE_MESSAGES["quota"] == "Gemini daily limit reached, try again tomorrow."
-    assert FAILURE_MESSAGES["timeout"] == "The AI service was too slow. Try again."  # Gemini's 504 and our own timeout
+    assert FAILURE_MESSAGES["quota"] == "Today's usage limit has been reached. Try again tomorrow."
+    assert FAILURE_MESSAGES["timeout"] == "The service was too slow. Try again."  # Gemini's 504 and our own timeout
     if isinstance(failure, Exception):
         assert str(failure) in str(raised.value)  # the technical reason, for the log
 
@@ -295,7 +295,7 @@ async def test_the_matching_model_makes_one_attempt_without_thinking_and_a_504_r
     assert (fake.options[0]["retry"], fake.options[0]["timeout"]) == (None, 115)  # Google's retry off, its deadline 115 s
     thinking = fake.requests[0].generation_config.thinking_config
     assert "thinking_budget" in thinking and thinking.thinking_budget == 0
-    assert (raised.value.kind, raised.value.message) == ("timeout", "The AI service was too slow. Try again.")
+    assert (raised.value.kind, raised.value.message) == ("timeout", "The service was too slow. Try again.")
     assert "DeadlineExceeded" in str(raised.value)  # the technical reason, for the log
 
 

@@ -208,7 +208,7 @@ async def test_a_matching_failure_never_blocks_verification_and_can_be_retried(c
     logbook = verified["id"]
     listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
     assert listed["matched"] is False and all(line["match"] is None for line in listed["lines"])
-    assert (listed["matching_status"], listed["matching_error"]) == ("failed", "Gemini daily limit reached, try again tomorrow.")
+    assert (listed["matching_status"], listed["matching_error"]) == ("failed", "Today's usage limit has been reached. Try again tomorrow.")
 
     # "Match again" answers at once (running); the result is read from .../links afterwards.
     matches_url = links_url(project_id, logbook).replace("/links", "/matches")
@@ -305,7 +305,7 @@ async def test_a_failure_to_save_the_matches_is_recorded(client, people, project
 # The form prints 6 lines per category: 4 Architectural Works lines, then 6 Civil (the form's order).
 TEN_LINES = [f"A1 excavation part {number}" for number in range(1, 11)]
 TEN = [("Architectural Works", text) for text in TEN_LINES[:4]] + [(CIVIL, text) for text in TEN_LINES[4:]]
-TOO_SLOW = "The AI service was too slow. Try again."
+TOO_SLOW = "The service was too slow. Try again."
 
 
 def answers_by_text(codes: dict):
@@ -386,7 +386,7 @@ async def test_after_the_daily_limit_the_remaining_batches_are_not_sent(client, 
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", TEN))["id"]
     assert len(model.matching.calls) == 1
     listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
-    assert (listed["matching_status"], listed["matching_error"]) == ("failed", "Gemini daily limit reached, try again tomorrow.")
+    assert (listed["matching_status"], listed["matching_error"]) == ("failed", "Today's usage limit has been reached. Try again tomorrow.")
     assert all(line["match_failed"] for line in listed["lines"])
 
 

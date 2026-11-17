@@ -39,7 +39,7 @@ describe("deleting a project (managers only; the backend checks again)", () => {
     });
     assert.deepEqual(lines, [
       "2 members", "3 PERT-CPM and logbook files", "1 PERT-CPM revision", "12 PERT-CPM activities", "1 daily logbook",
-      "2 logbook links (recorded progress)", "4 logbook link changes", "5 AI line matches", "10 schedule periods",
+      "2 logbook links (recorded progress)", "4 logbook link changes", "5 automatic line matches", "10 schedule periods",
       "1 stored progress status", "2 manager alerts", "1 letter", "3 contractor notifications", "2 memoranda (drafts and sent)",
       "4 Weekly Accomplishment Reports", "2 Monthly Progress Reports", "1 contract change",
     ]);

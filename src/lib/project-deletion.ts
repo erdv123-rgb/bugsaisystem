@@ -44,7 +44,7 @@ const COUNT_LABELS: [string, string, string][] = [
   ["daily logbooks", "daily logbook", "daily logbooks"],
   ["logbook links", "logbook link (recorded progress)", "logbook links (recorded progress)"],
   ["logbook link history", "logbook link change", "logbook link changes"],
-  ["logbook line matches", "AI line match", "AI line matches"],
+  ["logbook line matches", "automatic line match", "automatic line matches"],
   ["schedule periods", "schedule period", "schedule periods"],
   ["progress status", "stored progress status", "stored progress statuses"],
   ["alerts", "manager alert", "manager alerts"],

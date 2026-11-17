@@ -579,7 +579,7 @@ The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Lo
    The matching **runs in the background** (it can take longer than a request may wait):
    verify and **Match lines** / **Match again** (`POST .../matches`) answer at once, and the
    logbook keeps `matching_status` (idle, running, done or failed) with a plain-language
-   `matching_error` (for example "Gemini daily limit reached, try again tomorrow." on a 429,
+   `matching_error` (for example "Today's usage limit has been reached. Try again tomorrow." on a 429,
    "The AI service was too slow. Try again." on a 504 or our own timeout; the technical reason
    is logged). When a batch fails, the other batches are kept: the lines of the failed batch
    are flagged (`match_failed`) and **Match again** redoes only those; after a 429 the
@@ -1033,7 +1033,7 @@ activities, proposed measures, target recovery, limitations.
 
 Error messages:
 - **504 or our 120 s timeout:** "The AI service was too slow. Try again."
-- **429:** "Gemini daily limit reached, try again tomorrow."
+- **429:** "Today's usage limit has been reached. Try again tomorrow."
 - **503 and other errors:** "The AI service is unavailable right now. Try again later."
 - **No result for 5 minutes:** the run counts as stopped and can be tried again.
 

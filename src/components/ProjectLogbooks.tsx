@@ -59,7 +59,7 @@ export default function ProjectLogbooks({ projectId, logbooks, canUpload, today,
     <section className="pd-card" aria-label="Daily logbooks">
       <h2>Daily logbooks</h2>
       <p className="pd-card-sub">
-        Daily Construction Logbook Sheets (SD-ECO-ECO-008) uploaded by the site engineer. Values are read from the scan with OCR and AI, and are monitoring data only after the site engineer checks them and verifies the logbook.
+        Daily Construction Logbook Sheets (SD-ECO-ECO-008) uploaded by the site engineer. Values are read from the scan with OCR and a reading service, and are monitoring data only after the site engineer checks them and verifies the logbook.
       </p>
 
       {canUpload && (
@@ -72,7 +72,7 @@ export default function ProjectLogbooks({ projectId, logbooks, canUpload, today,
           <div>
             <button type="submit" className="pd-small-button" disabled={busy}>{busy ? "Reading the scan…" : "Upload and read the scan"}</button>
           </div>
-          {busy && <p className="pd-card-note" role="status">Reading the scan with AI can take a minute or two. Nothing is saved unless it succeeds.</p>}
+          {busy && <p className="pd-card-note" role="status">Reading the scan with the service can take a minute or two. Nothing is saved unless it succeeds.</p>}
         </form>
       )}
       {problem && <p className="pd-location-error" role="alert">{problem}</p>}
