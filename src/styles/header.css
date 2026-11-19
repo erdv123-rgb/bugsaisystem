@@ -2,16 +2,24 @@
    button (fixed, top-left) slides it in from the left over the page, with a dimmed backdrop. */
 :root {
   --sidebar-width: 240px;
+
+  /* Sidebar colours: dark green with light text. */
+  --sidebar-bg: #073e2d;
+  --sidebar-ink: #ffffff;
+  --sidebar-muted: rgba(255, 255, 255, 0.82);
+  --sidebar-line: rgba(255, 255, 255, 0.22);
+  --sidebar-hover: rgba(255, 255, 255, 0.1);
+  --sidebar-active: #1e5b33;
 }
 
-/* Menu / Close button */
+/* Menu / Close button: the same green as the sidebar it opens. */
 .site-nav-toggle {
   align-items: center;
-  background: var(--header-bg);
-  border: 1px solid var(--header-line);
+  background: var(--sidebar-bg);
+  border: 1px solid var(--sidebar-line);
   border-radius: 8px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-  color: var(--ink);
+  color: var(--sidebar-ink);
   cursor: pointer;
   display: inline-flex;
   font-family: ui-sans-serif, system-ui, sans-serif;
@@ -37,14 +45,14 @@
 }
 
 .site-nav-toggle:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-on-image);
   outline-offset: 2px;
 }
 
 /* The sidebar panel: off-screen until opened. */
 .site-header {
-  background: var(--header-bg);
-  border-right: 1px solid var(--header-line);
+  background: var(--sidebar-bg);
+  border-right: 1px solid var(--sidebar-line);
   box-shadow: 4px 0 20px rgba(0, 0, 0, 0.2);
   display: flex;
   flex-direction: column;
@@ -91,8 +99,20 @@
 
 /* Logo */
 .site-header-brand {
+  align-items: center;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* The system's name, directly below the logo. */
+.site-header-name {
+  color: var(--sidebar-ink);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  margin: 0;
 }
 
 .site-header .brand-logo {
@@ -103,7 +123,7 @@
 
 /* Navigation */
 .site-nav {
-  border-top: 1px solid var(--header-line);
+  border-top: 1px solid var(--sidebar-line);
   min-width: 0;
   padding-top: 14px;
 }
@@ -121,7 +141,7 @@
   align-items: center;
   border-left: 3px solid transparent;
   border-radius: 6px;
-  color: #44514b;
+  color: var(--sidebar-muted);
   display: flex;
   font-family: ui-sans-serif, system-ui, sans-serif;
   font-size: 0.8rem;
@@ -145,12 +165,12 @@
 }
 
 .site-nav-link:hover {
-  background: rgba(0, 0, 0, 0.05);
-  color: var(--ink);
+  background: var(--sidebar-hover);
+  color: var(--sidebar-ink);
 }
 
 .site-nav-link:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-on-image);
   outline-offset: 2px;
 }
 
@@ -158,21 +178,22 @@
 .site-nav-link.is-unavailable,
 .site-nav-link.is-unavailable:hover {
   background: none;
-  color: #44514b;
+  color: var(--sidebar-muted);
   cursor: not-allowed;
   opacity: 0.6;
 }
 
-/* Active link */
-.site-nav-link.is-active {
-  background: rgba(224, 109, 69, 0.12);
-  border-left-color: var(--accent);
-  color: var(--ink);
+/* Active link (the current page) and a link while it is being clicked */
+.site-nav-link.is-active,
+.site-nav-link:not(.is-unavailable):active {
+  background: var(--sidebar-active);
+  border-left-color: var(--accent-on-image);
+  color: var(--sidebar-ink);
 }
 
 /* Sign out, at the bottom of the sidebar */
 .site-sidebar-footer {
-  border-top: 1px solid var(--header-line);
+  border-top: 1px solid var(--sidebar-line);
   margin-top: auto;
   padding-top: 14px;
 }
@@ -188,8 +209,8 @@
 }
 
 .site-signout:hover {
-  background: rgba(162, 59, 29, 0.08);
-  color: #a23b1d;
+  background: var(--sidebar-hover);
+  color: #e2d8d5;
 }
 
 .site-signout:disabled {

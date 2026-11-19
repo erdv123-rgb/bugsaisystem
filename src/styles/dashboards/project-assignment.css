@@ -6,6 +6,9 @@
 .assign-panel h2 { font-size: 1.1rem; }
 .assign-panel h3 { font-size: .8rem; letter-spacing: .06em; margin: 22px 0 10px; text-transform: uppercase; }
 .assign-panel button { border-radius: 6px; }
+/* Action buttons (New project / Close, Create project, Add, Remove) in the size of the
+   "Delete project" button; the selectable project list (aria-pressed) keeps its own. */
+.assign-panel button:not([aria-pressed]) { font-size: .82rem; padding: 6px 12px; }
 .assign-panel input, .assign-panel select { border-radius: 6px; }
 
 .assign-heading { align-items: center; display: flex; gap: 16px; justify-content: space-between; }

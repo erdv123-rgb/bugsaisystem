@@ -3,7 +3,7 @@
 
 .pa-source { background: #eef1ea; border-radius: 8px; color: var(--ink); font-size: .85rem; line-height: 1.45; margin: 12px 0 0; padding: 8px 12px; }
 .pa-warning { background: #fbefe6; border: 1px solid #e3b48f; border-radius: 8px; color: #7a3412; font-size: .88rem; line-height: 1.45; margin: 12px 0 0; padding: 8px 12px; }
-.pd-card .pa-button-link { background: var(--ink); border-radius: 6px; color: white; font-size: .82rem; padding: 7px 12px; text-decoration: none; }
+.pd-card .pa-button-link { font-size: .82rem; padding: 6px 12px; }
 
 .pa-summary { display: grid; gap: 8px 20px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); margin: 14px 0 0; }
 .pa-summary dt { color: var(--muted); font-size: .72rem; letter-spacing: .04em; text-transform: uppercase; }

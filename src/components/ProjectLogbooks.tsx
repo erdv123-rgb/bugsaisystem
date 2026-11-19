@@ -83,9 +83,9 @@ export default function ProjectLogbooks({ projectId, logbooks, canUpload, today,
       ) : (
         <ul className="lb-list">
           {logbooks.map((logbook) => (
-            <li key={logbook.id} className={`lb-item lb-${logbook.status}`}>
+            <li key={logbook.id} className={`lb-item lb-${logbook.status} card-lift`}>
               <p className="lb-item-head">
-                <Link href={logbookPagePath(projectId, logbook.id)}>{formatProjectDate(logbook.log_date)}</Link>
+                <Link className="card-lift-accent" href={logbookPagePath(projectId, logbook.id)}>{formatProjectDate(logbook.log_date)}</Link>
                 <strong>{LOGBOOK_STATUS_LABELS[logbook.status]}</strong>
               </p>
               <p className="lb-meta">

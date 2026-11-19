@@ -54,11 +54,15 @@ describe("progress on the contractor's project cards", () => {
     assert.deepEqual(progressSummary({ error: "x" }), { text: "Progress could not be loaded", status: null });
   });
 
-  it("is loaded per project on the contractor dashboard only", () => {
+  it("is loaded per project on every role's homepage (manager, site engineer, contractor)", () => {
     const home = source("src/components/ProjectHome.tsx");
     assert.match(home, /<ProjectCard project=\{project\} progress=\{progress\?\.\[project\.id\]\} \/>/);
     assert.match(home, /const summary = progress \? progressSummary\(progress\) : \{ text: "Progress not available yet", status: null \};/);
-    assert.match(source("src/app/dashboard/contractor/page.tsx"), /progress=\{progress\}/);
-    for (const page of ["manager", "site-engineer"]) assert.doesNotMatch(source(`src/app/dashboard/${page}/page.tsx`), /progress=\{/, page);
+    for (const page of ["manager", "site-engineer", "contractor"]) {
+      const text = source(`src/app/dashboard/${page}/page.tsx`);
+      assert.match(text, /const progress = await loadProgressByProject\(projects, /, page);
+      assert.match(text, /progress=\{progress\}/, page);
+    }
+    assert.match(source("src/lib/projects.ts"), /loadProjectProgress\(project\.id, asOf\)/);
   });
 });

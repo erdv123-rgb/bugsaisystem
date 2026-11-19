@@ -4,7 +4,8 @@ import DashboardShell from "@/components/DashboardShell";
 import ProjectHome from "@/components/ProjectHome";
 import { loadDashboard } from "@/lib/dashboard";
 import { loadAlerts } from "@/lib/feeds";
-import { loadAllProjects } from "@/lib/projects";
+import { manilaToday } from "@/lib/local-date";
+import { loadAllProjects, loadProgressByProject } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Manager dashboard" };
@@ -13,6 +14,9 @@ export default async function ManagerDashboard() {
   const data = await loadDashboard("manager");
   // Managers open every project, so their homepage lists all of them, not only memberships.
   const [result, alerts] = await Promise.all([loadAllProjects(), loadAlerts()]);
+  const projects = result.ok ? result.projects : [];
+  // Each project's progress as of today (the projects' local date, as the backend uses).
+  const progress = await loadProgressByProject(projects, manilaToday());
 
   return (
     <DashboardShell
@@ -27,7 +31,7 @@ export default async function ManagerDashboard() {
       <div className="md-stack">
         <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
       </div>
-      <ProjectHome access="projects" projects={result.ok ? result.projects : []} loadError={result.ok ? undefined : result.message} />
+      <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} />
     </DashboardShell>
   );
 }

@@ -10,6 +10,11 @@
 .lb-list { display: grid; gap: 10px; list-style: none; margin: 14px 0 0; padding: 0; }
 .lb-item { border: 1px solid var(--line); border-left: 4px solid #c58a2b; border-radius: 8px; padding: 10px 12px; }
 .lb-item.lb-verified { border-left-color: #6b8f7b; }
+/* The shared lift on hover (.card-lift in components.css), exactly as on the home project
+   cards; a background keeps the lifted item opaque; the left border keeps its status colour. */
+.lb-item.card-lift { background: var(--panel); }
+.lb-item.card-lift:hover, .lb-item.card-lift:focus-within { border-left-color: #c58a2b; }
+.lb-item.lb-verified.card-lift:hover, .lb-item.lb-verified.card-lift:focus-within { border-left-color: #6b8f7b; }
 .lb-item p { font-size: .86rem; line-height: 1.45; margin: 0; overflow-wrap: anywhere; }
 .lb-item p + p { margin-top: 4px; }
 .lb-item-head { align-items: baseline; display: flex; flex-wrap: wrap; gap: 6px 14px; justify-content: space-between; }
@@ -43,14 +48,13 @@
 .lb-low input, .lb-low select, .lb-low textarea { background: #fff6e0; border-color: #c58a2b; }
 .lb-low label span, .lb-low em { color: #7a5310; }
 .lb-low em { font-style: normal; font-weight: 600; }
-.lb-confirm { background: none; border: 1px solid #c58a2b; border-radius: 6px; color: #7a5310; cursor: pointer; font-size: .72rem; justify-self: start; padding: 2px 8px; }
+.lb-confirm { font-size: .72rem; justify-self: start; padding: 2px 8px; }
 .lb-issue { color: #a23b1d; font-size: .72rem; }
 /* A suggested correction (spelling, abbreviations) under the value as written. */
 .lb-suggestion { background: #eef4f8; border: 1px solid #9db8cc; border-radius: 6px; display: grid; gap: 4px; padding: 4px 8px; }
 .lb-suggestion p { font-size: .78rem; margin: 0; overflow-wrap: anywhere; }
 .lb-suggestion span { color: #2f5470; font-weight: 600; }
 .lb-suggestion-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.lb-suggestion .lb-confirm { border-color: #6f93ad; color: #2f5470; }
 .lb-add, .lb-remove { font-size: .78rem; margin-top: 6px; }
 .lb-none { color: var(--muted); font-size: .8rem; margin: 0; }
 
@@ -72,7 +76,6 @@
 
 /* The official form on a light panel: the form controls are made for the dark forms page. */
 .lb-form .doc-controls, .lb-form .doc-controls .doc-toggle { color: var(--ink); }
-.lb-form .doc-names-button { border-color: var(--line); color: var(--ink); }
 .lb-form .tpl-page { box-shadow: 0 4px 18px rgba(0, 0, 0, .18); }
 
 @media print {

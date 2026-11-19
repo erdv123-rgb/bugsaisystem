@@ -4,7 +4,8 @@ import DashboardShell from "@/components/DashboardShell";
 import ProjectHome from "@/components/ProjectHome";
 import { loadDashboard } from "@/lib/dashboard";
 import { loadAlerts } from "@/lib/feeds";
-import { loadMyProjects } from "@/lib/projects";
+import { manilaToday } from "@/lib/local-date";
+import { loadMyProjects, loadProgressByProject } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Site engineer dashboard" };
@@ -12,6 +13,9 @@ export const metadata: Metadata = { title: "Site engineer dashboard" };
 export default async function SiteEngineerDashboard() {
   const data = await loadDashboard("site-engineer");
   const [result, alerts] = await Promise.all([loadMyProjects(), loadAlerts()]);
+  const projects = result.ok ? result.projects : [];
+  // Each project's progress as of today (the projects' local date, as the backend uses).
+  const progress = await loadProgressByProject(projects, manilaToday());
 
   return (
     <DashboardShell
@@ -26,7 +30,7 @@ export default async function SiteEngineerDashboard() {
       <div className="md-stack">
         <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
       </div>
-      <ProjectHome access="projects" projects={result.ok ? result.projects : []} loadError={result.ok ? undefined : result.message} logbookUpload />
+      <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} logbookUpload />
     </DashboardShell>
   );
 }

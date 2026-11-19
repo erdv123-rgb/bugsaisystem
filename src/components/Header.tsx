@@ -74,6 +74,7 @@ export default function Header({ role }: { role: string | null }) {
       <header id="site-sidebar" className={open ? "site-header is-open" : "site-header"} inert={!open}>
         <div className="site-header-brand">
           <BrandLogo />
+          <p className="site-header-name">BUGSAI</p>
         </div>
         <nav className="site-nav" aria-label="Main">
           <ul className="site-nav-list">

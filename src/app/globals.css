@@ -12,6 +12,13 @@
   --line: #d8dfd5;
   --accent: #e06d45;
 
+  /* Buttons: one look everywhere, taken from the "Delete project" button
+     (shared rule in src/styles/components.css). */
+  --button-bg: #fff;
+  --button-line: #d03b3b;
+  --button-ink: #8a1f1f;
+  --button-hover: #fbe9e7;
+
   /* Text placed directly on the darkened page background (not inside a card). */
   --on-image: #ffffff;
   --on-image-muted: rgba(255, 255, 255, 0.86);
@@ -113,10 +120,10 @@ textarea {
 }
 
 button {
-  background: var(--ink);
-  border: 0;
-  border-radius: 2px;
-  color: white;
+  background: var(--button-bg);
+  border: 1px solid var(--button-line);
+  border-radius: 6px;
+  color: var(--button-ink);
   cursor: pointer;
   padding: 13px 16px;
 }

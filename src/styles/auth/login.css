@@ -3,3 +3,13 @@
 .login-shell { align-items: center; box-sizing: border-box; display: flex; justify-content: center; min-height: 100vh; min-height: 100dvh; padding-bottom: 64px; padding-top: 64px; }
 .auth-grid { display: grid; width: min(100%, 520px); }
 @media (max-width: 720px) { .login-shell { padding-bottom: 40px; padding-top: 40px; } }
+
+/* Sign in, Continue with Google, Create password, Cancel: the shared button look at rest; on
+   hover, focus, press and while signing in (disabled) a solid green with white text instead of
+   the pale red, which was unreadable here. */
+.login-shell .form-stack button { transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
+.login-shell .form-stack button:hover:not(:disabled),
+.login-shell .form-stack button:focus-visible,
+.login-shell .form-stack button:active,
+.login-shell .form-stack button:disabled { background: #306844; border-color: #306844; color: #fff; }
+.login-shell .form-stack button:disabled { opacity: .85; }

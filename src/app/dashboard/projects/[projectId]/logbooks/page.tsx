@@ -37,7 +37,12 @@ export default async function ProjectLogbooksPage({ params }: { params: Promise<
   return (
     <DashboardShell className="dash-project" kicker="Daily logbooks" title={project.name} intro={`${project.project_code} · ${project.location}`} username={user.username} role={user.role}>
       <div className="pd">
-        <p className="pd-card-note"><Link href={`/dashboard/projects/${project.id}`}>Back to the project</Link></p>
+        <p className="pd-back-row">
+          <Link className="pd-back" href={`/dashboard/projects/${project.id}`}>
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5" /></svg>
+            Back to the project
+          </Link>
+        </p>
         <ProjectLogbooks
           projectId={project.id}
           logbooks={logbooks.ok ? logbooks.logbooks : []}

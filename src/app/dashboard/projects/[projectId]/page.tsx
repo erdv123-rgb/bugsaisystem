@@ -90,6 +90,12 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
   return (
     <DashboardShell className="dash-project" kicker="Project" title={project.name} intro={`${project.project_code} · ${project.location}`} username={user.username} role={user.role}>
       <div className="pd">
+        <p className="pd-back-row">
+          <Link className="pd-back" href="/dashboard">
+            <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5" /></svg>
+            Back to Home
+          </Link>
+        </p>
         <section className="pd-card pd-info" aria-label="Project information">
           <dl>
             <div><dt>Project</dt><dd>{project.name}</dd></div>
@@ -192,7 +198,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
               </p>
             )}
             <p className="pd-card-note">
-              <Link href={logbooksPagePath(project.id)}>{canEditLogbooks(user.role) ? "Upload and review daily logbooks" : "Open the daily logbooks"}</Link> · The blank official forms are available under <Link href="/dashboard/forms">Forms</Link>.
+              <Link href={logbooksPagePath(project.id)}>{canEditLogbooks(user.role) ? "Upload and review daily logbooks" : "Open the daily logbooks"}</Link>
             </p>
           </section>
         )}

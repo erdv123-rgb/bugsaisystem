@@ -74,9 +74,9 @@ export default function ProjectHome(props: Props) {
 function ProjectCard({ project, progress }: { project: ProjectSummary; progress?: ProjectProgress | { error: string } }) {
   const summary = progress ? progressSummary(progress) : { text: "Progress not available yet", status: null };
   return (
-    <Link href={`/dashboard/projects/${project.id}`} className="project-card-link">
+    <Link href={`/dashboard/projects/${project.id}`} className="project-card-link card-lift">
       <article className="project-card">
-        <h3>{project.name}</h3>
+        <h3 className="card-lift-accent">{project.name}</h3>
         <dl>
           <div><dt>Code</dt><dd>{project.project_code}</dd></div>
           <div><dt>Status</dt><dd>{projectStatusLabel(project.status)}</dd></div>

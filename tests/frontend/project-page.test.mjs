@@ -105,6 +105,6 @@ describe("project page", () => {
   });
 
   it("opens from the project cards on the homepage", () => {
-    assert.match(source("src/components/ProjectHome.tsx"), /<Link href=\{`\/dashboard\/projects\/\$\{project\.id\}`\} className="project-card-link">/);
+    assert.match(source("src/components/ProjectHome.tsx"), /<Link href=\{`\/dashboard\/projects\/\$\{project\.id\}`\} className="project-card-link card-lift">/);
   });
 });

@@ -138,6 +138,11 @@ export async function loadProjectProgress(projectId: string, asOf: string): Prom
   }
 }
 
+/** Each project's progress as of a date, keyed by project id (the homepage project cards). */
+export async function loadProgressByProject(projects: { id: string }[], asOf: string): Promise<Record<string, ProjectProgress | { error: string }>> {
+  return Object.fromEntries(await Promise.all(projects.map(async (project) => [project.id, await loadProjectProgress(project.id, asOf)] as const)));
+}
+
 /**
  * The project's 7-day forecast (GET /api/v1/projects/{id}/weather). The backend calls
  * Open-Meteo at the project's stored coordinates and caches the result; without coordinates

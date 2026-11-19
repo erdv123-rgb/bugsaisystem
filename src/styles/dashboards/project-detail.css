@@ -13,6 +13,16 @@
 .pd-card-note { color: var(--muted); font-size: .78rem; line-height: 1.4; margin: 10px 0 0; }
 .pd-card a { color: var(--ink); }
 
+/* "Back to the project" above a sub-page, sitting on the dark background. */
+.pd-back-row { margin: 0; }
+.pd-back { align-items: center; border-radius: 6px; color: var(--on-image-muted); display: inline-flex; font-size: .9rem; gap: 6px; margin-left: -6px; padding: 4px 6px; text-decoration: none; transition: background-color .15s ease, color .15s ease; }
+.pd-back svg { flex: none; transition: transform .15s ease; }
+.pd-back:hover, .pd-back:focus-visible { background: rgba(255, 255, 255, .12); color: var(--on-image); }
+.pd-back:hover svg, .pd-back:focus-visible svg { transform: translateX(-3px); }
+/* The same link inside a light card (Schedule setup): dark text, grey highlight. */
+.pd-card .pd-back { color: var(--muted); margin-left: 0; }
+.pd-card .pd-back:hover, .pd-card .pd-back:focus-visible { background: rgba(0, 0, 0, .05); color: var(--ink); }
+
 /* Project information. */
 .pd-info dl { display: grid; gap: 10px 24px; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); margin: 0; }
 .pd-info dt { color: var(--muted); font-size: .75rem; letter-spacing: .04em; text-transform: uppercase; }
@@ -62,7 +72,7 @@
 
 /* Map (Leaflet). The stacking context keeps Leaflet's own layers below the sticky header. */
 .pd-card-head { align-items: center; display: flex; gap: 12px; justify-content: space-between; }
-.pd-small-button { border-radius: 6px; font-family: ui-sans-serif, system-ui, sans-serif; font-size: .82rem; padding: 7px 12px; }
+.pd-small-button { font-family: ui-sans-serif, system-ui, sans-serif; font-size: .82rem; padding: 6px 12px; }
 .pd-leaflet { border: 1px solid var(--line); border-radius: 8px; height: 260px; isolation: isolate; margin-top: 12px; position: relative; width: 100%; z-index: 0; }
 .pd-leaflet-loading { align-items: center; background: #eef1ea; color: var(--muted); display: flex; font-size: .85rem; justify-content: center; }
 .pd-location-edit { display: grid; gap: 8px; margin-top: 12px; }

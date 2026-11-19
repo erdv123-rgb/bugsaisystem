@@ -21,12 +21,13 @@
 .project-card dl div { display: flex; gap: 8px; justify-content: space-between; }
 .project-card dt { color: var(--muted); font-size: .8rem; }
 .project-card dd { font-size: .85rem; margin: 0; text-align: right; }
-.project-card-link { color: inherit; display: block; height: 100%; text-decoration: none; }
+/* The link carries the shared .card-lift (scale + shadow); its radius matches the card's. */
+.project-card-link { border-radius: 10px; color: inherit; display: block; height: 100%; text-decoration: none; }
+.project-card-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .project-card-link:hover .project-card, .project-card-link:focus-visible .project-card { border-color: var(--accent); }
 .project-grid-item { display: grid; gap: 6px; grid-template-rows: 1fr auto; }
 /* Shortcut under a card (site engineers: upload the project's daily logbook). */
-.project-card-action { background: #fff; border: 1px solid var(--line); border-radius: 8px; font-size: .85rem; padding: 7px 12px; text-align: center; }
-.project-card-action:hover, .project-card-action:focus-visible { border-color: var(--accent); }
+.project-card-action { font-size: .82rem; padding: 6px 12px; text-align: center; }
 .project-card-progress { border-top: 1px solid var(--line); color: var(--muted); font-size: .8rem; margin: 14px 0 0; padding-top: 10px; }
 /* The progress status words carry the meaning; the colour only repeats it. */
 .project-card-progress--far_ahead, .project-card-progress--ahead { color: #1f6f43; }

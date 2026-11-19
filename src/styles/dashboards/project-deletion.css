@@ -1,7 +1,7 @@
 /* "Delete project" (managers): the button and its confirmation dialog. */
 
-.pdel-button { background: #fff; border: 1px solid #d03b3b; border-radius: 6px; color: #8a1f1f; cursor: pointer; font-size: .82rem; padding: 6px 12px; }
-.pdel-button:hover, .pdel-button:focus-visible { background: #fbe9e7; }
+/* Colours: the shared button look (src/styles/components.css), which this button defines. */
+.pdel-button { font-size: .82rem; padding: 6px 12px; }
 
 .pdel-dialog { border: 1px solid var(--line); border-radius: 10px; color: var(--ink); max-width: min(520px, calc(100vw - 32px)); padding: 20px 22px; }
 .pdel-dialog::backdrop { background: rgba(0, 0, 0, .45); }

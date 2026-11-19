@@ -3,7 +3,7 @@
 .dash-admin .stat-value.is-alert { color: var(--accent); }
 .dash-admin .row-muted td { color: var(--muted); }
 .dash-admin .self-note { color: var(--muted); font-size: .8rem; }
-.dash-admin .admin-delete-user { color: #a23b1d; margin-left: 8px; }
+.dash-admin .admin-delete-user { margin-left: 8px; }
 
 /* Security panel (Stage 7): failed sign-ins, locked accounts, sessions and the audit log. */
 .dash-admin .admin-security { margin-top: 20px; }

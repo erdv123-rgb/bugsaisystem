@@ -137,9 +137,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
           <strong className={`lb-badge lb-${status}`}>{LOGBOOK_STATUS_LABELS[status]}</strong>
         </div>
         <p className="pd-card-sub">
-          Uploaded by {logbook.uploaded_by} · {logbook.ocr_text ? "read with OCR (LlamaParse) and " : "read from the scan by "}{logbook.extraction_model || "the reading service"}
-          {logbook.reviewed_by ? ` · last reviewed by ${logbook.reviewed_by}` : ""}
-          {status === "verified" && logbook.verified_by ? ` · verified by ${logbook.verified_by}` : ""}
+          Uploaded by {logbook.uploaded_by}
         </p>
         {status === "needs_review" && (
           <p className="pd-card-note">

@@ -90,8 +90,33 @@
 .session button { border: 1px solid rgba(255, 255, 255, .55); padding: 8px 12px; }
 
 /* Small outlined button in tables (Delete, Activate / Deactivate). */
-.button-quiet { background: transparent; border: 1px solid var(--line); color: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; padding: 6px 10px; text-align: left; width: auto; }
-.button-quiet:hover { border-color: var(--ink); }
+.button-quiet { font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; padding: 6px 10px; text-align: left; width: auto; }
+
+/* Every action button has the look of the "Delete project" button: white, red outline,
+   dark-red text, 6px corners, pale red on hover. Plain <button>s get it from globals.css;
+   the classes below (and links shown as buttons) get it here, so their own files set only
+   size and spacing. Viewer toolbars, toggles, selectable lists, the sidebar and the solid
+   final "Delete" in the confirmation dialog keep their own styles. */
+.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pd-card .pa-button-link, .pdel-button {
+  background: var(--button-bg); border: 1px solid var(--button-line); border-radius: 6px; color: var(--button-ink); cursor: pointer; text-decoration: none;
+}
+button:not([class]):hover:not(:disabled), button:not([class]):focus-visible,
+:is(.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pa-button-link, .pdel-button):is(:hover, :focus-visible):not(:disabled) {
+  background: var(--button-hover);
+}
+
+/* "Lift on hover" for the home project cards and the daily logbook items: the card grows
+   slightly, casts a soft wide shadow and sits above its neighbours. Also on keyboard focus.
+   Without motion (prefers-reduced-motion) only the shadow appears. --lift-scale lets a very
+   wide card grow less. An element marked .card-lift-accent inside (its title) takes the accent. */
+.card-lift { position: relative; transition: transform .22s ease-out, box-shadow .22s ease-out, border-color .22s ease-out; }
+.card-lift:hover, .card-lift:focus-within { border-color: var(--accent); box-shadow: 0 18px 40px -12px rgba(23, 33, 28, .28), 0 6px 14px -6px rgba(23, 33, 28, .14); transform: scale(var(--lift-scale, 1.04)); z-index: 2; }
+.card-lift .card-lift-accent { transition: color .22s ease-out; }
+.card-lift:hover .card-lift-accent, .card-lift:focus-within .card-lift-accent { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) {
+  .card-lift, .card-lift .card-lift-accent { transition: none; }
+  .card-lift:hover, .card-lift:focus-within { transform: none; }
+}
 
 
 /* =========================================================
@@ -140,8 +165,7 @@
 
 /* Role-specific question shortcuts on the dashboards. */
 .insights { display: grid; gap: 10px; list-style: none; margin: 24px 0 0; padding: 0; }
-.insight-button { background: transparent; border: 1px solid var(--line); color: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; padding: 10px 14px; text-align: left; width: 100%; }
-.insight-button:hover { border-color: var(--ink); }
+.insight-button { font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; padding: 10px 14px; text-align: left; width: 100%; }
 
 
 /* =========================================================

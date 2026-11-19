@@ -6,7 +6,7 @@ import ProjectHome from "@/components/ProjectHome";
 import { loadDashboard } from "@/lib/dashboard";
 import { loadAlerts, loadContractorNotifications } from "@/lib/feeds";
 import { manilaToday } from "@/lib/local-date";
-import { loadMyProjects, loadProjectProgress } from "@/lib/projects";
+import { loadMyProjects, loadProgressByProject } from "@/lib/projects";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Contractor dashboard" };
@@ -20,9 +20,7 @@ export default async function ContractorDashboard() {
   // Each project's progress as of today (the projects' local date, as the backend uses).
   const today = manilaToday();
   const projects = result.ok ? result.projects : [];
-  const progress = Object.fromEntries(
-    await Promise.all(projects.map(async (project) => [project.id, await loadProjectProgress(project.id, today)] as const)),
-  );
+  const progress = await loadProgressByProject(projects, today);
 
   return (
     <DashboardShell
