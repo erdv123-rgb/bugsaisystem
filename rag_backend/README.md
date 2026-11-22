@@ -67,7 +67,7 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 
 ### Backend (`rag_backend/`)
 
-FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
+FastAPI app with Alembic migrations (`migrations/`, head `0025_security_monitoring`) for PostgreSQL.
 
 ## Folder structure
 
@@ -79,7 +79,7 @@ FastAPI app with Alembic migrations (`migrations/`, head `0015`) for PostgreSQL.
 ├── requirements.txt          Backend production dependencies (incl. openpyxl for the schedule import)
 ├── requirements-dev.txt      Test dependencies
 ├── pytest.ini
-├── migrations/               Alembic migrations 0001-0017
+├── migrations/               Alembic migrations 0001-0025 (there is no 0024; 0025 follows 0023)
 ├── rag_backend/
 │   ├── main.py               App setup, startup security checks, error handlers, /health
 │   ├── manage_users.py       Command-line tool to manage accounts and roles
@@ -421,8 +421,15 @@ Each upload is checked on the backend:
 - File names are sanitized: folders such as `../` are removed, along with control and
   unsafe characters, and the name may be at most 255 characters.
 
-Uploaded files are not stored or served. They are parsed from a temporary file that is
-deleted immediately afterwards.
+Every upload is first validated from a randomly named temporary file (`file_validation.py`).
+Project files (the PERT-CPM baseline and revisions, Daily Logbook scans) are then stored
+unchanged by `services/document_storage.py` under `DOCUMENT_STORAGE_DIR`, named by keys the
+backend builds (`<document type>/<file id>.<extension>`), never by the uploaded name. Each file
+is written to a temporary file and then renamed, so a partial file is never kept. In Docker the
+folder is the persistent `document_files` volume (`/app/storage/documents`). Outside Docker it
+is `storage/documents` by default. The files are served only through the project endpoints,
+to the roles allowed to open them, and are removed only with their project (or an unverified
+logbook's scan with that logbook).
 
 ## API endpoints (backend, all under `/api/v1`, all require `X-API-Key` when set)
 
@@ -469,11 +476,12 @@ project's monitoring data for that date. Verified logbooks feed the progress, th
 
 `ocr` (`services/logbook_ocr.py`):
 
-1. The engines of `LOGBOOK_OCR_ENGINES` read the scan, in order, until one returns text:
-   **Gemini** (`GEMINI_OCR_MODEL`, transcription only; the default) and **Mistral OCR**
-   (`MISTRAL_API_KEY`).
-2. The OCR text goes to **`openai/gpt-oss-120b` on Groq** (`GROQ_API_KEY`, `GROQ_MODEL`), forced to the
-   form's schema: the values as read with a confidence, and the suggested corrections.
+1. **Gemini** (`GEMINI_OCR_MODEL`, `LOGBOOK_OCR_ENGINES=gemini`) transcribes the scan only.
+2. **Gemini** (`LOGBOOK_LLM_PROVIDER=gemini`, `LOGBOOK_GEMINI_LLM_MODEL`) places the text into
+   the form's schema: the values as read, each with a confidence, plus the suggested corrections.
+
+The system uses Gemini for every AI task: logbook reading, line matching, memoranda and
+embeddings (`GEMINI_CHAT_MODEL=gemini-flash-latest`). DeepSeek and Groq are no longer used.
 
 OCR text has no colours, so the weather clock is never filled in automatically: the Site Engineer
 fills in the weather on review.

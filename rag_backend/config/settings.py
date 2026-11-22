@@ -25,10 +25,9 @@ class Settings(BaseSettings):
 
     qdrant_url: str = Field(alias="QDRANT_URL")
     qdrant_api_key: str | None = Field(default=None, alias="QDRANT_API_KEY")
-    # The project knowledge index (Stage 3): the project records (the only Qdrant collection).
+    # The Qdrant collection holding the project records (the only one).
     qdrant_project_collection: str = Field(default="project_records", alias="QDRANT_PROJECT_COLLECTION")
-    # Pause between batches of 100 embedded project records (the Gemini free tier allows 100
-    # embedded texts per minute); 0 for a provider without such a limit.
+    # Seconds between batches of 100 embedded records (Gemini free tier: 100 per minute); 0 = no pause.
     project_index_batch_pause_seconds: float = Field(default=60, ge=0, alias="PROJECT_INDEX_BATCH_PAUSE_SECONDS")
 
     google_api_key: str = Field(alias="GOOGLE_API_KEY")
@@ -38,22 +37,18 @@ class Settings(BaseSettings):
         default="models/gemini-embedding-001", alias="GEMINI_EMBEDDING_MODEL"
     )
     gemini_chat_model: str = Field(default="gemini-flash-latest", alias="GEMINI_CHAT_MODEL")
-    # Thinking tokens for the logbook line matching only (0: no thinking, which keeps the call
-    # fast; -1: the model decides). Raise it if the model refuses 0.
+    # Thinking tokens for logbook line matching (0 = no thinking, faster; -1 = the model decides).
     gemini_matching_thinking_budget: int = Field(default=0, ge=-1, alias="GEMINI_MATCHING_THINKING_BUDGET")
-    # The model writing the memoranda (Daily Memorandum, Catch-up Plan); empty: GEMINI_CHAT_MODEL.
-    # Its thinking tokens; empty: the model's default (0: no thinking, faster; -1: the model decides).
+    # The memoranda model (empty = GEMINI_CHAT_MODEL) and its thinking tokens
+    # (empty = the model's default; 0 = no thinking; -1 = the model decides).
     gemini_dss_model: str | None = Field(default=None, alias="GEMINI_DSS_MODEL")
     gemini_dss_thinking_budget: int | None = Field(default=None, ge=-1, alias="GEMINI_DSS_THINKING_BUDGET")
-    # The sender of every memorandum letter (its signature block): the office, not the manager
-    # who sent it (the manager's username is kept in the database only).
+    # The sender in every memorandum's signature block: the office, not the manager.
     eco_office_name: str = Field(default="Engineering and Construction Office", alias="ECO_OFFICE_NAME")
     eco_official_email: str = Field(default="", alias="ECO_OFFICIAL_EMAIL")
 
-    # Daily Logbook reading. "gemini" (the default): Gemini reads the scan image itself
-    # (services/logbook_extraction.py). "ocr": the scan is read by the OCR engines of
-    # LOGBOOK_OCR_ENGINES, and the OCR text is placed into the form's fields (with the suggested
-    # corrections) by the LLM of LOGBOOK_LLM_PROVIDER (services/logbook_ocr.py).
+    # Daily Logbook reading: "gemini" (default) reads the scan image itself; "ocr" transcribes it,
+    # then the LLM of LOGBOOK_LLM_PROVIDER fills in the form.
     logbook_reader: str = Field(default="gemini", pattern="^(ocr|gemini)$", alias="LOGBOOK_READER")
     # LOGBOOK_READER=gemini: when GEMINI_CHAT_MODEL answers 503 (overloaded), this model reads the
     # scan once instead, with this thinking level (minimal, low, medium, high). Empty: no fallback.
@@ -61,15 +56,12 @@ class Settings(BaseSettings):
     logbook_fallback_thinking_level: str = Field(
         default="low", pattern="^(minimal|low|medium|high)$", alias="LOGBOOK_FALLBACK_THINKING_LEVEL"
     )
-    # The OCR engines, tried in this order until one reads the scan: gemini, mistral.
+    # OCR engines, tried in order until one reads the scan (gemini, mistral).
     logbook_ocr_engines: str = Field(default="gemini", alias="LOGBOOK_OCR_ENGINES")
-    # Gemini as an OCR engine only (it transcribes the scan; GOOGLE_API_KEY). Several models,
-    # comma-separated: the next is tried when one is overloaded, refuses or is too slow.
+    # Gemini OCR models, comma-separated: the next is tried when one is overloaded, refuses or is too slow.
     gemini_ocr_model: str = Field(default="gemini-3.8-flash,gemini-3.5-flash", alias="GEMINI_OCR_MODEL")
-    # The LLM that places the OCR text into the form's fields: openai (OPENAI_API_KEY,
-    # OPENAI_MODEL), groq (GROQ_API_KEY, GROQ_MODEL) or gemini (GOOGLE_API_KEY,
-    # LOGBOOK_GEMINI_LLM_MODEL, through Gemini's OpenAI-compatible API).
-    logbook_llm_provider: str = Field(default="openai", pattern="^(openai|groq|gemini)$", alias="LOGBOOK_LLM_PROVIDER")
+    # The LLM that places the OCR text into the form's fields (default: gemini; openai and groq remain supported in code).
+    logbook_llm_provider: str = Field(default="gemini", pattern="^(openai|groq|gemini)$", alias="LOGBOOK_LLM_PROVIDER")
     logbook_gemini_llm_model: str = Field(default="gemini-3.5-flash", alias="LOGBOOK_GEMINI_LLM_MODEL")
     openai_api_key: str | None = Field(default=None, alias="OPENAI_API_KEY")
     openai_model: str = Field(default="gpt-5.4-mini", alias="OPENAI_MODEL")
@@ -89,10 +81,9 @@ class Settings(BaseSettings):
     auth_secret_key: str | None = Field(default=None, alias="AUTH_SECRET_KEY")
     session_ttl_hours: int = Field(default=12, ge=1, le=168, alias="SESSION_TTL_HOURS")
 
-    # Security monitoring (Stage 7). After LOCKOUT_MAX_ATTEMPTS wrong passwords in a row an account
-    # is locked for LOCKOUT_SECONDS (an admin can unlock it earlier). Sign-in attempts are limited
-    # per client IP and API requests per signed-in user (per minute; 429 above the limit). Audit
-    # log entries older than AUDIT_RETENTION_DAYS are deleted automatically.
+    # Security monitoring: lockout after LOCKOUT_MAX_ATTEMPTS wrong passwords for LOCKOUT_SECONDS;
+    # per-minute limits per client IP (sign-in) and per user (API), 429 above them; audit entries
+    # older than AUDIT_RETENTION_DAYS are deleted automatically.
     lockout_max_attempts: int = Field(default=5, ge=1, le=100, alias="LOCKOUT_MAX_ATTEMPTS")
     lockout_seconds: int = Field(default=30, ge=1, le=86400, alias="LOCKOUT_SECONDS")
     login_rate_limit_per_minute: int = Field(default=10, ge=1, le=10000, alias="LOGIN_RATE_LIMIT_PER_MINUTE")
@@ -112,13 +103,11 @@ class Settings(BaseSettings):
     allowed_file_types: str = Field(
         default="pdf,docx,doc,txt,pptx,xlsx,csv,jpg,jpeg,png", alias="ALLOWED_FILE_TYPES"
     )
-    # Where original project files (for example PERT-CPM uploads) are kept. In Docker this
-    # is the persistent document_files volume (/app/storage/documents).
+    # Where uploaded project files are stored; in Docker, the document_files volume (/app/storage/documents).
     document_storage_dir: str = Field(default="storage/documents", alias="DOCUMENT_STORAGE_DIR")
 
-    # Project map and weather. Open-Meteo and OpenStreetMap Nominatim need no API key.
-    # Nominatim's usage policy asks every application to identify itself in the User-Agent;
-    # add a contact (website or e-mail) here for a deployed system.
+    # Project map and weather (Open-Meteo, Nominatim; no API keys). Nominatim requires an identifying
+    # User-Agent: add a website or e-mail here for a deployed system.
     geocoding_user_agent: str = Field(
         default="ConstructionManagementSystem/1.0 (thesis project)", alias="GEOCODING_USER_AGENT"
     )
