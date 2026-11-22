@@ -14,7 +14,7 @@ export async function GET(_: Request, { params }: Context) {
   return proxyToBackend(`/api/v1/projects/${projectId}/logbooks/${logbookId}/links`);
 }
 
-// Approve a line's match, choose another activity, or mark the line as not a PERT-CPM activity.
+// Approve a line's match or choose another activity (other lines are rejected via matches/reject).
 // The backend allows only the project's member site engineers, only on verified logbooks.
 export async function PUT(request: Request, { params }: Context) {
   const { projectId, logbookId } = await params;

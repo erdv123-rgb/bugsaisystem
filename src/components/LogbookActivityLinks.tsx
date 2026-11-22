@@ -18,7 +18,6 @@ import {
   MATCH_LINES_ANCHOR,
   MATCHING_POLL_MS,
   matchingView,
-  NOT_ACTIVITY,
   parseLogbookLinks,
   proposedBatch,
 } from "@/lib/progress";
@@ -39,8 +38,8 @@ const json = (method: string, body: unknown): RequestInit => ({ method, headers:
 // The activity lines of a VERIFIED logbook, each with the AI's match to a PERT-CPM activity
 // (Gemini, run in the background after the logbook was verified; while it runs, the lines are
 // read again every few seconds). A match is only a proposal: the site engineer
-// approves it, chooses another activity, rejects it, or marks the line as not a PERT-CPM
-// activity. Only an approved match counts: the logbook date becomes a work day of the activity.
+// approves it, chooses another activity, or rejects it (also for a line that is not PERT-CPM
+// work, e.g. housekeeping). Only an approved match counts: the logbook date becomes a work day of the activity.
 // Nothing is typed in, and the logbook itself never changes.
 export default function LogbookActivityLinks({ projectId, initial, canEdit }: Props) {
   const router = useRouter();
@@ -103,10 +102,8 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   function approve(line: LogbookLine) {
     const key = lineKey(line);
     const choice = choiceOf(line);
-    if (!choice) return setProblems((current) => ({ ...current, [key]: "Choose the PERT-CPM activity of this line, or mark it as not a PERT-CPM activity." }));
-    const body = choice === NOT_ACTIVITY
-      ? buildLinkBody(line, { kind: "not_activity" })
-      : buildLinkBody(line, { kind: "activity", code: choice, completed: line.states_completion && completedOf(line) });
+    if (!choice) return setProblems((current) => ({ ...current, [key]: "Choose the PERT-CPM activity of this line, or reject the match." }));
+    const body = buildLinkBody(line, { code: choice, completed: line.states_completion && completedOf(line) });
     void send(key, [key], logbookLinksUrl(projectId, links.logbook_id), json("PUT", body), "The line could not be saved.");
   }
 
@@ -196,10 +193,9 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                         <select value={choice} onChange={(event) => { setChoices((current) => ({ ...current, [key]: event.target.value })); clearProblem(key); }} disabled={busy !== ""}>
                           <option value="">Choose…</option>
                           {links.activities.map((item) => <option key={item.code} value={item.code}>{item.code} — {item.description}</option>)}
-                          <option value={NOT_ACTIVITY}>Not a PERT-CPM activity (e.g. housekeeping)</option>
                         </select>
                       </label>
-                      {line.states_completion && choice !== "" && choice !== NOT_ACTIVITY && (
+                      {line.states_completion && choice !== "" && (
                         <label className="pg-check">
                           <input type="checkbox" checked={completedOf(line)} onChange={(event) => setCompletions((current) => ({ ...current, [key]: event.target.checked }))} disabled={busy !== ""} />
                           <span>The line says the activity was completed: count it as 100% from this date</span>

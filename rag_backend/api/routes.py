@@ -3667,8 +3667,9 @@ async def _prepare_line_links(
 ) -> list[tuple[LogbookLineLink, dict | None]]:
     """Check every line link before anything changes, and return the links to save with their
     previous values (None for a new link). The lines' AI matches get the site engineer's decision
-    (approved, changed or not an activity), committed with the links. With name_lines, an error
-    names its line (several lines saved together)."""
+    (approved or changed), committed with the links. "not_activity" is refused for new decisions
+    (such lines are rejected instead); older links of that type stay readable. With name_lines, an
+    error names its line (several lines saved together)."""
     if logbook.status != "verified":
         raise _not_verified()
     lines = {(category, index): text for category, index, text in _logbook_lines(logbook)}
@@ -3688,18 +3689,17 @@ async def _prepare_line_links(
             raise refuse(404, "This activity line is not on the verified logbook.")
         if any(key == done for done, _ in checked):
             raise refuse(422, "This line is listed more than once.")
-        values: dict = {"link_type": payload.link_type, "activity_code": None, "quantity": None, "unit": None, "percent": None, "completed": False}
-        if payload.link_type == "not_activity":
-            if payload.activity_code or payload.completed:
-                raise refuse(422, "A line that is not a PERT-CPM activity has no activity code or completion.")
-        else:
-            code = (payload.activity_code or "").strip()
-            activity = next((a for a in activities if a.code == code), None) or next((a for a in activities if a.code.lower() == code.lower()), None)
-            if activity is None:
-                raise refuse(422, f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
-            if payload.completed and not states_hint("completed", lines[key]):
-                raise refuse(422, "The line does not say that the activity was completed, so it cannot be approved as completed.")
-            values.update(activity_code=activity.code, completed=payload.completed)
+        if payload.link_type != "activity":
+            raise refuse(422, "Lines that are not PERT-CPM activities are rejected instead.")
+        code = (payload.activity_code or "").strip()
+        activity = next((a for a in activities if a.code == code), None) or next((a for a in activities if a.code.lower() == code.lower()), None)
+        if activity is None:
+            raise refuse(422, f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
+        if payload.completed and not states_hint("completed", lines[key]):
+            raise refuse(422, "The line does not say that the activity was completed, so it cannot be approved as completed.")
+        values: dict = {
+            "link_type": "activity", "activity_code": activity.code, "quantity": None, "unit": None, "percent": None, "completed": payload.completed,
+        }
         checked.append((key, values))
 
     # Everything is valid: only now are links created or changed.
@@ -3721,10 +3721,7 @@ async def _prepare_line_links(
         match = matches.get(key)
         decision = None
         if match is not None:
-            if values["link_type"] == "not_activity":
-                decision = "not_activity"
-            else:
-                decision = "approved" if values["activity_code"] == match.activity_code else "changed"
+            decision = "approved" if values["activity_code"] == match.activity_code else "changed"
             match_repository.decide(match, decision, current_user.username)
         await audit.record(
             db_session, audit.LINE_MATCH_APPROVED if decision == "approved" else audit.LINE_MATCH_CHANGED, current_user, commit=False,
@@ -3756,8 +3753,8 @@ async def save_logbook_line_link(
     db_session: AsyncSession = Depends(get_db_session),
     index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> LogbookLinksResponse:
-    """Approve a line's match, choose another activity, or mark the line as not a PERT-CPM
-    activity (member site engineer)."""
+    """Approve a line's match or choose another activity (member site engineer). A line that is
+    not PERT-CPM work is rejected instead (POST .../matches/reject)."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
     [(link, before)] = await _prepare_line_links(logbook, [payload], current_user, db_session, name_lines=False)
     try:

@@ -108,14 +108,15 @@ def texts(store, project, record_type) -> list[str]:
 
 
 async def records_setup(client, people, project, model):  # noqa: F811
-    """Schedule; logbook 01-10 verified (line 0 approved as A1, line 1 "not a PERT-CPM activity");
+    """Schedule; logbook 01-10 verified (line 0 approved as A1, line 1 matched to no activity, rejected);
     logbook 01-12 verified (line 0 pending, line 1 rejected); logbook 01-13 not verified."""
     juan = people["headers"]["juan"]
     await save_activities(client, people, project)
     model.matching.answer = proposals(("L1", "A1", 0.92), ("L2", "", 0.9))
     first = (await logbook_with_lines(client, people, project, model, "2026-01-10", ["A1 excavation of footings", "Housekeeping"]))["id"]
     assert (await link(client, juan, project, first, 0, link_type="activity", activity_code="A1")).status_code == 200
-    assert (await link(client, juan, project, first, 1, link_type="not_activity")).status_code == 200
+    housekeeping = await client.post(links_url(project, first).replace("/links", "/matches/reject"), headers=juan, json={"category": CIVIL, "line_index": 1})
+    assert housekeeping.status_code == 200
     model.matching.answer = proposals(("L1", "B2", 0.8), ("L2", "A1", 0.9))
     second = (await logbook_with_lines(client, people, project, model, "2026-01-12", ["Pouring of footing concrete", "Rebar cutting near A1"]))["id"]
     rejected = await client.post(links_url(project, second).replace("/links", "/matches/reject"), headers=juan, json={"category": CIVIL, "line_index": 1})
@@ -173,7 +174,7 @@ async def test_each_record_type_is_indexed_and_unapproved_data_never_is(client, 
     (concerns,) = [p for p in payloads(store, project_id, "logbook_concerns") if p["date"] == "2026-01-10"]
     assert concerns["rows"] == [["Issues/ Risk:", "Afternoon rain."]]
 
-    # Only the approved link to an activity: not "not a PERT-CPM activity", pending or rejected.
+    # Only the approved link to an activity: not pending or rejected.
     (match,) = payloads(store, project_id, "line_match")
     assert match["text"] == (
         'On 2026-01-10 (verified Daily Logbook, Civil/ Structural Works), the line "A1 excavation of footings" was approved as work on '

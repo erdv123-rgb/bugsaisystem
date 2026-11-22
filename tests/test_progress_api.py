@@ -123,8 +123,14 @@ async def test_verifying_matches_the_lines_and_the_site_engineer_approves(client
     line = approved.json()["lines"][0]
     assert (line["link"]["activity_code"], line["link"]["completed"], line["link"]["entered_by"]) == ("A1", False, "juan")
     assert (line["match"]["decision"], line["match"]["decided_by"]) == ("approved", "juan")
-    other = await link(client, juan, project_id, logbook, 1, link_type="not_activity")
-    assert other.status_code == 200 and other.json()["lines"][1]["match"]["decision"] == "not_activity"
+    # A line the AI matched to no activity (housekeeping) is rejected: it is decided, no longer pending.
+    other = await client.post(links_url(project_id, logbook).replace("/links", "/matches/reject"), headers=juan, json={"category": CIVIL, "line_index": 1})
+    assert other.status_code == 200, other.text
+    rejected_line = other.json()["lines"][1]
+    assert (rejected_line["link"], rejected_line["match"]["activity_code"], rejected_line["match"]["decision"]) == (None, None, "rejected")
+    # Matching again sends nothing: both lines are decided.
+    assert (await client.post(links_url(project_id, logbook).replace("/links", "/matches"), headers=juan)).status_code == 200
+    assert len(model.matching.calls) == 1
 
     progress = (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()
     assert progress["available"] is True and progress["weighting"] == "duration"
@@ -441,20 +447,48 @@ async def test_lines_linked_before_with_a_quantity_still_count_as_work_days(clie
     [
         ({"link_type": "activity", "activity_code": "Z9"}, 422, '"Z9" is not one of its codes'),
         ({"link_type": "activity"}, 422, "Choose the PERT-CPM activity of this line."),
-        ({"link_type": "not_activity", "activity_code": "A1"}, 422, "not a PERT-CPM activity has no activity code or completion"),
-        ({"link_type": "not_activity", "completed": True}, 422, "not a PERT-CPM activity has no activity code or completion"),
+        ({"link_type": "not_activity"}, 422, "Lines that are not PERT-CPM activities are rejected instead."),
+        ({"link_type": "not_activity", "activity_code": "A1"}, 422, "Lines that are not PERT-CPM activities are rejected instead."),
         ({"link_type": "activity", "activity_code": "A1", "quantity": 20}, 422, "Extra inputs are not permitted"),
         ({"link_type": "activity", "activity_code": "A1", "percent": 10}, 422, "Extra inputs are not permitted"),
         ({"link_type": "activity", "activity_code": "A1", "line_index": 7}, 404, "not on the verified logbook"),
         ({"link_type": "activity", "activity_code": "A1", "category": "Electrical Works"}, 404, "not on the verified logbook"),
     ],
-    ids=["unknown-code", "no-code", "code-on-a-non-activity", "completion-on-a-non-activity", "quantity", "percent", "no-such-line", "other-category"],
+    ids=["unknown-code", "no-code", "not-an-activity", "not-an-activity-with-code", "quantity", "percent", "no-such-line", "other-category"],
 )
 async def test_links_are_checked(client, people, setup, body, status, message) -> None:  # noqa: F811
     project, logbook = setup
     response = await client.put(links_url(project, logbook), headers=people["headers"]["juan"], json={"category": CIVIL, "line_index": 0, **body})
     assert response.status_code == status, response.text
     assert message in str(response.json()["detail"])
+
+
+async def test_not_an_activity_is_refused_and_nothing_is_saved(client, people, setup, session_factory) -> None:  # noqa: F811
+    """New "not a PERT-CPM activity" decisions are refused: such lines are rejected instead."""
+    project, logbook = setup
+    juan = people["headers"]["juan"]
+    refused = await link(client, juan, project, logbook, 1, link_type="not_activity")
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "Lines that are not PERT-CPM activities are rejected instead."
+    async with session_factory() as session:
+        assert (await session.execute(select(LogbookLineLink))).scalars().all() == []
+    housekeeping = (await client.get(links_url(project, logbook), headers=juan)).json()["lines"][1]
+    assert housekeeping["link"] is None and housekeeping["match"]["decision"] == "pending"
+
+
+async def test_an_older_not_activity_link_still_loads(client, people, setup, session_factory) -> None:  # noqa: F811
+    """Links saved as "not a PERT-CPM activity" before it was removed are kept and still read."""
+    project, logbook = setup
+    async with session_factory() as session:
+        session.add(LogbookLineLink(
+            project_id=uuid.UUID(project), logbook_id=uuid.UUID(logbook), category=CIVIL, line_index=1, line_text="Housekeeping",
+            link_type="not_activity", activity_code=None, log_date=date(2026, 1, 10), entered_by="juan", updated_by="juan",
+        ))
+        await session.commit()
+    juan = people["headers"]["juan"]
+    listed = await client.get(links_url(project, logbook), headers=juan)
+    assert listed.status_code == 200 and listed.json()["lines"][1]["link"]["link_type"] == "not_activity"
+    assert (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["actual_percent"] == 0  # never counted
 
 
 async def test_a_lowercase_code_is_matched_to_the_activity(client, people, setup) -> None:  # noqa: F811

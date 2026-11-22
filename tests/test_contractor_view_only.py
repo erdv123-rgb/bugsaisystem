@@ -86,7 +86,7 @@ async def test_every_write_endpoint_refuses_a_contractor_member(client, people, 
         ("PUT", f"{base}/logbooks/{logbook}", {"json": {"data": {}}}),
         ("POST", f"{base}/logbooks/{logbook}/verify", {"json": {"data": {}}}),
         ("DELETE", f"{base}/logbooks/{logbook}", {}),
-        ("PUT", f"{base}/logbooks/{logbook}/links", {"json": {"line_index": 0, "link_type": "not_activity"}}),
+        ("PUT", f"{base}/logbooks/{logbook}/links", {"json": {"category": "Civil/ Structural Works", "line_index": 0, "link_type": "activity", "activity_code": "A1"}}),
     ]
     for method, path, kwargs in refused:
         response = await client.request(method, path, headers=pedro, **kwargs)

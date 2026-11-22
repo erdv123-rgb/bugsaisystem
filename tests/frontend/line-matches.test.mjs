@@ -14,7 +14,6 @@ import {
   logbookRejectUrl,
   MATCHING_POLL_MS,
   matchingView,
-  NOT_ACTIVITY,
   parseLogbookLinks,
   proposedBatch,
 } from "../../src/lib/progress.ts";
@@ -37,7 +36,7 @@ const line = (index, changes = {}) => ({ category: CIVIL, line_index: index, tex
 describe("the AI's matches and the site engineer's decisions", () => {
   it("pre-selects the approved activity, else a proposal still waiting, else nothing", () => {
     assert.equal(initialChoice(line(0, { link: link({ activity_code: "B2" }), match: match() })), "B2");
-    assert.equal(initialChoice(line(0, { link: link({ link_type: "not_activity", activity_code: null }) })), NOT_ACTIVITY);
+    assert.equal(initialChoice(line(0, { link: link({ link_type: "not_activity", activity_code: null }) })), ""); // an older link: no activity chosen
     assert.equal(initialChoice(line(0, { match: match() })), "A1");
     assert.equal(initialChoice(line(0, { match: match({ category: "needs_review", confidence: 0.6 }) })), "A1"); // shown, still to be checked
     assert.equal(initialChoice(line(0, { match: match({ decision: "rejected" }) })), "");
@@ -51,15 +50,14 @@ describe("the AI's matches and the site engineer's decisions", () => {
     assert.equal(lineState(line(0, { match: match({ activity_code: null, category: "unmatched" }) })), "No matching PERT-CPM activity found");
     assert.equal(lineState(line(0, { match: match({ decision: "rejected" }) })), "Match rejected: not counted");
     assert.equal(lineState(line(0, { link: link({ completed: true }) })), "Approved: A1, completed");
-    assert.equal(lineState(line(0, { link: link({ link_type: "not_activity", activity_code: null }) })), "Not a PERT-CPM activity");
+    assert.equal(lineState(line(0, { link: link({ link_type: "not_activity", activity_code: null }) })), "Not a PERT-CPM activity"); // older links still read
     assert.equal(lineState(line(0)), "Not matched yet");
     assert.equal(formatConfidence(0.745), "75%");
   });
 
   it("builds request bodies without any quantity or percent", () => {
     const target = { category: CIVIL, line_index: 2 };
-    assert.deepEqual(buildLinkBody(target, { kind: "activity", code: "A1", completed: true }), { ...target, link_type: "activity", activity_code: "A1", completed: true });
-    assert.deepEqual(buildLinkBody(target, { kind: "not_activity" }), { ...target, link_type: "not_activity" });
+    assert.deepEqual(buildLinkBody(target, { code: "A1", completed: true }), { ...target, link_type: "activity", activity_code: "A1", completed: true });
     assert.deepEqual(lineBody({ ...target, text: "x" }), target);
   });
 
@@ -75,6 +73,15 @@ describe("the AI's matches and the site engineer's decisions", () => {
     assert.deepEqual(proposedBatch(lines), [
       { category: CIVIL, line_index: 0, link_type: "activity", activity_code: "A1", completed: false },
       { category: CIVIL, line_index: 5, link_type: "activity", activity_code: "B2", completed: false },
+    ]);
+  });
+
+  it("treats an older not_activity line as decided: not pending and never in Approve all", () => {
+    const old = line(0, { match: match({ decision: "not_activity" }), link: link({ link_type: "not_activity", activity_code: null }) });
+    assert.equal(lineState(old), "Not a PERT-CPM activity");
+    assert.equal(!old.link && old.match?.decision === "pending", false); // the panel's "pending" test
+    assert.deepEqual(proposedBatch([old, line(1, { match: match() })]), [
+      { category: CIVIL, line_index: 1, link_type: "activity", activity_code: "A1", completed: false },
     ]);
   });
 
@@ -151,7 +158,8 @@ describe("routes and the panel", () => {
     assert.doesNotMatch(panel, /inputMode|type="number"|Done that day|quantity|percent/i);
     assert.equal((panel.match(/<input /g) ?? []).length, 1); // only the completion checkbox
     assert.match(panel, /<input type="checkbox"/);
-    assert.match(panel, /line\.states_completion && choice !== "" && choice !== NOT_ACTIVITY/); // only when the line says so
+    assert.match(panel, /line\.states_completion && choice !== "" && \(/); // only when the line says so
+    assert.doesNotMatch(panel, /NOT_ACTIVITY|not_activity|Not a PERT-CPM activity/); // such lines are rejected instead
     const lib = source("src/lib/progress.ts");
     assert.doesNotMatch(lib, /checkAccomplishment|uses_quantity|recorded_percent|suggestMatches|autoMatch/);
   });

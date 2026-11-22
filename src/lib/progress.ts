@@ -272,14 +272,13 @@ export function progressSummary(progress: ProjectProgress | { error: string }): 
 
 // --- The site engineer's decisions on the AI's matches (checked again by the backend) -----------------
 
-export const NOT_ACTIVITY = "__not_activity";
-
 export const lineKey = (line: Pick<LogbookLine, "category" | "line_index">) => `${line.category}#${line.line_index}`;
 
 /** The activity chosen for a line before anything is saved: its approved link, else the AI's
- *  proposal still waiting for a decision (pre-selected, never saved by itself), else nothing. */
+ *  proposal still waiting for a decision (pre-selected, never saved by itself), else nothing.
+ *  An older "not a PERT-CPM activity" link has no activity, so nothing is chosen. */
 export function initialChoice(line: Pick<LogbookLine, "link" | "match">): string {
-  if (line.link) return line.link.link_type === "not_activity" ? NOT_ACTIVITY : line.link.activity_code ?? "";
+  if (line.link) return line.link.link_type === "activity" ? line.link.activity_code ?? "" : "";
   const match = line.match;
   return match && match.decision === "pending" && match.activity_code ? match.activity_code : "";
 }
@@ -298,10 +297,9 @@ export function lineState(line: Pick<LogbookLine, "link" | "match">): string {
   return `${match.category === "proposed" ? "Proposed" : "Needs review"}: ${match.activity_code} (${formatConfidence(match.confidence)} confidence)`;
 }
 
-/** The request body approving a line as work on an activity (optionally its stated completion),
- *  or marking it as not a PERT-CPM activity. */
-export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { kind: "activity"; code: string; completed: boolean } | { kind: "not_activity" }) {
-  if (choice.kind === "not_activity") return { category: line.category, line_index: line.line_index, link_type: "not_activity" };
+/** The request body approving a line as work on an activity (optionally its stated completion).
+ *  A line that is not PERT-CPM work is rejected instead. */
+export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { code: string; completed: boolean }) {
   return { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
 }
 
@@ -310,7 +308,7 @@ export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">
 export function proposedBatch(lines: LogbookLine[]) {
   return lines
     .filter((line) => !line.link && line.match?.category === "proposed" && line.match.decision === "pending" && line.match.activity_code)
-    .map((line) => buildLinkBody(line, { kind: "activity", code: line.match?.activity_code ?? "", completed: false }));
+    .map((line) => buildLinkBody(line, { code: line.match?.activity_code ?? "", completed: false }));
 }
 
 /** The request body of a line (reject its match). */

@@ -36,7 +36,7 @@ from test_daily_logbooks import model, project_id, stored_files, storage  # noqa
 from test_dashboard_feeds import existing_letter, review, upload_revision
 from test_project_documents import assign
 from test_project_members import create_project, people  # noqa: F401
-from test_progress_api import link, logbook_with_lines, save_activities
+from test_progress_api import CIVIL, link, links_url, logbook_with_lines, save_activities
 
 # Every table that holds project data, with how to find a project's rows in it.
 PROJECT_TABLES = {
@@ -89,7 +89,8 @@ async def full_project(client, people, project, model, session_factory) -> None:
     juan = people["headers"]["juan"]
     await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")
     await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")
-    await link(client, juan, project, logbook, 1, link_type="not_activity")
+    rejected = await client.post(links_url(project, logbook).replace("/links", "/matches/reject"), headers=juan, json={"category": CIVIL, "line_index": 1})
+    assert rejected.status_code == 200, rejected.text
     await existing_letter(session_factory, project, people["ids"]["pedro"], category="project_concern", subject="Slippage", body="Catch-up plan, please.")
 
 
@@ -138,7 +139,7 @@ async def test_a_manager_deletes_the_project_and_all_its_data(client, people, tw
     assert summary.status_code == 200, summary.text
     assert summary.json()["project_code"] == "PRJ-LOG"
     expected = summary.json()["counts"]
-    assert expected["members"] == 2 and expected["documents"] == 3 and expected["daily logbooks"] == 1 and expected["logbook links"] == 2
+    assert expected["members"] == 2 and expected["documents"] == 3 and expected["daily logbooks"] == 1 and expected["logbook links"] == 1
 
     with caplog.at_level(logging.INFO, logger="rag_backend.api.routes"):
         response = await client.delete(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])

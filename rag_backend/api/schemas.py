@@ -1003,8 +1003,9 @@ class LogbookLinksResponse(BaseModel):
 
 
 class SaveLineLinkRequest(BaseModel):
-    """Approve the AI's match, choose another activity, or mark the line as not a PERT-CPM
-    activity. Nothing is typed in: a quantity or percent is refused."""
+    """Approve the AI's match or choose another activity. link_type "not_activity" still parses
+    (older links have it) but the routes refuse it with 422: such lines are rejected instead.
+    Nothing is typed in: a quantity or percent is refused."""
 
     model_config = ConfigDict(extra="forbid")
 

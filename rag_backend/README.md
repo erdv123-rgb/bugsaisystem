@@ -597,13 +597,14 @@ The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Lo
    activity dropdowns keep working. A matching failure never blocks the verification: the page
    offers **Match again**, which also serves logbooks verified before matching existed
    (they are not re-matched automatically). Lines already decided on (approved, changed,
-   rejected, not an activity) are never sent again.
+   rejected, or an older "not a PERT-CPM activity") are never sent again.
    The project's Progress section lists the verified logbooks whose lines were never matched
    (no match and no link), each with a link to its **Match lines** button; listing them never
    runs the matching.
 2. **The Site Engineer decides.** On the logbook's **Match to PERT-CPM** panel each line is
-   approved, changed to another activity, rejected, or marked "not a PERT-CPM activity" (for
-   example housekeeping). **Approve all proposed** approves only the proposed lines still
+   approved, changed to another activity, or rejected. A line that is not PERT-CPM work (for
+   example housekeeping) is rejected. "Not a PERT-CPM activity" decisions recorded before this
+   change are kept and still never counted. **Approve all proposed** approves only the proposed lines still
    waiting. A stated completion is approved on its own line (a checkbox shown only when the
    line says so). Only an approved match (a link) counts; the matches record each decision and
    the link history keeps every change. The verified logbook itself is never changed.
@@ -698,7 +699,7 @@ schedule was read; it fills in from the schedule and the verified logbooks.
 |-----------------|-----|---------|
 | `GET /projects/{id}/logbooks/{logbook_id}/links` | manager, member site engineer | The verified logbook's activity lines with the AI's matches and the approved links, the threshold, whether the lines were matched, `matching_status` / `matching_error`, each line's `match_failed`, and the PERT-CPM activities |
 | `POST /projects/{id}/logbooks/{logbook_id}/matches` | member Site Engineer | Start the AI matching in the background (one Gemini call per batch of 4 lines; after a failure only the failed lines) and answer at once with `matching_status` "running"; while a run is active nothing new starts. Lines already decided keep theirs |
-| `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity" \| "not_activity", "activity_code", "completed" }`: approve or change a line (a quantity or percent is refused with 422; `completed` only when the line says so; 409 for a logbook still under review) |
+| `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity", "activity_code", "completed" }`: approve or change a line (a quantity or percent is refused with 422; `link_type` "not_activity" is refused with 422, such lines are rejected instead; `completed` only when the line says so; 409 for a logbook still under review) |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines together ("Approve all proposed"): all are checked first and saved in one commit or none, and the progress status is updated once |
 | `POST /projects/{id}/logbooks/{logbook_id}/matches/reject` | member Site Engineer | `{ "category", "line_index" }`: reject the line's match (a link it had is removed) |
 | `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Undo an approval; the line's match waits for a decision again |
@@ -723,8 +724,9 @@ the same 404 as the other project routes. The editor role is `PROGRESS_EDITOR_RO
 - `logbook_line_link_history`: every creation, change and removal, with the values before and
   after, who and when (kept when a link is removed).
 - `logbook_line_matches` (`0015`): the AI's match of each line (code or none, confidence,
-  reason, status hint, model) and the Site Engineer's decision (pending, approved, changed,
-  rejected, not_activity) with who and when.
+  reason, status hint, model) and the Site Engineer's decision (pending, approved, changed or
+  rejected) with who and when. `not_activity` (links and decisions) remains allowed by the
+  database for rows recorded before that option was removed; it is never counted.
 - `project_schedule_periods` (`0015`): the bar chart's period headers (label, start, end),
   saved and replaced with the activities. Schedules saved before have none until imported again
   on Schedule setup.
@@ -835,8 +837,8 @@ Each record is a short text with metadata `project_id`, `project_code`, `record_
 | `project_progress` | project | as of a date: planned %, actual %, slippage, status, work days, late critical and behind activities |
 | `activity_progress` | activity | as of a date: planned %, actual %, slippage, status, work days, dates, days late; remaining work days `ceil(No. of Days × (100 − actual %) / 100)` and amount `amount × (100 − actual %) / 100` (estimates) |
 
-Unverified logbooks and pending, rejected or "not a PERT-CPM activity" matches are never
-indexed. Before the first approved logbook match, progress records give the planned % only
+Unverified logbooks and pending or rejected matches (and older "not a PERT-CPM activity"
+decisions) are never indexed. Before the first approved logbook match, progress records give the planned % only
 and mark nothing as behind (as the progress page shows "—").
 
 **Keeping it up to date** (`services/project_index.py`). A sync builds all of a project's
@@ -915,8 +917,8 @@ Run from the project folder; `25PlU02` is stored with a lowercase L.
    line_match …, project_progress 1, activity_progress 85); N embedded, 0 removed`, then the
    deleted projects' line.
 2. **Check the counts against the database.** `activity` = the activities on the Schedule page;
-   `logbook` = the verified logbooks; `line_match` = the approved lines (the "decided" lines that
-   are not "Not a PERT-CPM activity"). For example:
+   `logbook` = the verified logbooks; `line_match` = the approved lines (links of type `activity`;
+   older "Not a PERT-CPM activity" links are not counted). For example:
    `docker exec rag_postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT p.project_code, (SELECT count(*) FROM daily_logbooks l WHERE l.project_id = p.id AND l.status = '"'"'verified'"'"') AS verified, (SELECT count(*) FROM logbook_line_links k WHERE k.project_id = p.id AND k.link_type = '"'"'activity'"'"') AS approved FROM projects p"'`
 3. **Run it again:** every line ends with `0 embedded, 0 removed` (nothing changed, no quota used).
 4. **Report for 25PlU02:**

@@ -44,19 +44,19 @@ async def test_the_proposed_lines_are_approved_together_and_notify_once(client, 
     response = await client.put(batch_url(project_id, logbook), headers=juan, json={"links": [
         line(0, link_type="activity", activity_code="A1"),
         line(1, link_type="activity", activity_code="B2"),
-        line(2, link_type="not_activity"),
     ]})
     assert response.status_code == 200, response.text
     body = response.json()
-    assert [(item["link"]["link_type"], item["link"]["activity_code"], item["match"]["decision"]) for item in body["lines"]] == [
-        ("activity", "A1", "approved"), ("activity", "B2", "approved"), ("not_activity", None, "not_activity"),
+    assert [(item["link"]["link_type"], item["link"]["activity_code"], item["match"]["decision"]) for item in body["lines"][:2]] == [
+        ("activity", "A1", "approved"), ("activity", "B2", "approved"),
     ]
-    assert await saved(session_factory) == (3, 3)  # three links, three "created" history rows
+    # The housekeeping line (no activity) is not in the batch: it waits to be rejected.
+    assert (body["lines"][2]["link"], body["lines"][2]["match"]["decision"]) == (None, "pending")
+    assert await saved(session_factory) == (2, 2)  # two links, two "created" history rows
     recorded = await audit_log(session_factory, "line_match_approved", "line_match_changed")
     assert [(action, actor, target, details["line"], details["activity_code"]) for action, actor, target, details in recorded] == [
         ("line_match_approved", "juan", logbook, f"{CIVIL} 1", "A1"),
         ("line_match_approved", "juan", logbook, f"{CIVIL} 2", "B2"),
-        ("line_match_changed", "juan", logbook, f"{CIVIL} 3", None),  # marked "not an activity"
     ]
 
     # The progress follows right away: one work day each, A1 10% x 2/3 + B2 20% x 1/3.
@@ -77,6 +77,23 @@ async def test_nothing_is_saved_when_one_line_is_refused(client, people, project
     ]})
     assert response.status_code == 422
     assert response.json()["detail"] == f"{CIVIL}, line 2: The line does not say that the activity was completed, so it cannot be approved as completed."
+    assert await saved(session_factory) == (0, 0)
+    listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
+    assert [item["link"] for item in listed["lines"]] == [None, None]
+    assert await contractor_notices(client, people) == []
+
+
+async def test_a_batch_with_not_an_activity_is_refused_and_nothing_is_saved(client, people, project_id, model, session_factory) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-08", ["A1 digging", "Housekeeping"]))["id"]
+    juan = people["headers"]["juan"]
+
+    response = await client.put(batch_url(project_id, logbook), headers=juan, json={"links": [
+        line(0, link_type="activity", activity_code="A1"),  # valid, but the batch is all or nothing
+        line(1, link_type="not_activity"),
+    ]})
+    assert response.status_code == 422
+    assert response.json()["detail"] == f"{CIVIL}, line 2: Lines that are not PERT-CPM activities are rejected instead."
     assert await saved(session_factory) == (0, 0)
     listed = (await client.get(links_url(project_id, logbook), headers=juan)).json()
     assert [item["link"] for item in listed["lines"]] == [None, None]
@@ -106,9 +123,10 @@ async def test_bad_batches_are_refused(client, people, project_id, model) -> Non
     juan = people["headers"]["juan"]
     put = lambda links, headers=juan: client.put(batch_url(project_id, logbook), headers=headers, json={"links": links})  # noqa: E731
 
-    missing = await put([line(5, link_type="not_activity")])
+    a1 = {"link_type": "activity", "activity_code": "A1"}
+    missing = await put([line(5, **a1)])
     assert missing.status_code == 404 and missing.json()["detail"] == f"{CIVIL}, line 6: This activity line is not on the verified logbook."
-    twice = await put([line(0, link_type="not_activity"), line(0, link_type="not_activity")])
+    twice = await put([line(0, **a1), line(0, **a1)])
     assert twice.status_code == 422 and "listed more than once" in twice.json()["detail"]
     unknown = await put([line(0, link_type="activity", activity_code="Z9")])
     assert unknown.status_code == 422 and '"Z9" is not one of its codes' in unknown.json()["detail"]
@@ -116,11 +134,11 @@ async def test_bad_batches_are_refused(client, people, project_id, model) -> Non
     assert typed.status_code == 422  # nothing is typed in any more
     assert (await put([])).status_code == 422
     for username in ("ana", "pedro"):  # only the project's site engineer approves matches
-        assert (await put([line(0, link_type="not_activity")], people["headers"][username])).status_code == 403, username
+        assert (await put([line(0, **a1)], people["headers"][username])).status_code == 403, username
 
 
 async def test_an_unverified_logbook_cannot_be_linked_in_a_batch(client, people, project_id, model) -> None:  # noqa: F811
     await save_activities(client, people, project_id)
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"], verify=False))["id"]
-    response = await client.put(batch_url(project_id, logbook), headers=people["headers"]["juan"], json={"links": [line(0, link_type="not_activity")]})
+    response = await client.put(batch_url(project_id, logbook), headers=people["headers"]["juan"], json={"links": [line(0, link_type="activity", activity_code="A1")]})
     assert response.status_code == 409
