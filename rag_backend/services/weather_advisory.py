@@ -7,7 +7,10 @@ imported PERT-CPM activities planned for that day that are outdoor (or mixed) or
 An activity's work setting comes from its PERT-CPM file when the file has one; otherwise
 outdoor work is recognised from words in its description and marked as such, never stated
 as fact. Activities already complete are left out. missing_project_data says what the notes
-do not consider. The daily memorandum (Stage 4) uses activities_at_risk for its weather risks.
+do not consider. The at-risk list is shown on the project page with the weather notes (and
+with the dashboard's severe-weather alerts); no memorandum uses it. The Daily Weather Report
+memo uses the Open-Meteo forecast instead, as facts F1-F3 built in routes.py (_memo_forecast)
+and daily_memos.py (memo_facts).
 """
 
 import re
