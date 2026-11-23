@@ -14,7 +14,7 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -33,6 +33,13 @@ DAILY_FIELDS = (
     "wind_gusts_10m_max",
     "apparent_temperature_max",
 )
+# For the "Heavy rain" weather note (PAGASA's hourly rainfall classification). Open-Meteo's hourly
+# precipitation is the total of the PRECEDING hour, so the hour 07:00-08:00 is the value at 08:00.
+HOURLY_FIELDS = ("precipitation",)
+# The working hours 07:00-17:00 Asia/Manila (as in progress.WORK_HOUR_SLOTS): the hours starting
+# 07:00 to 16:00, i.e. the hourly values stamped 08:00 to 17:00.
+WORK_HOUR_STARTS = tuple(range(7, 17))
+MANILA_UTC_OFFSET_SECONDS = 8 * 3600
 _MAX_CACHED_LOCATIONS = 256
 MAX_CONCURRENT_FETCHES = 4
 
@@ -62,6 +69,11 @@ class DailyForecast:
     wind_speed_max: float | None
     wind_gusts_max: float | None = None
     apparent_temperature_max: float | None = None
+    # The wettest forecast hour of the working hours 07:00-17:00 Asia/Manila (mm in that hour),
+    # None when the forecast has no hourly value for any of them; work_hours_complete is True only
+    # when all ten working hours have a value.
+    work_hours_max_precipitation: float | None = None
+    work_hours_complete: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,6 +110,37 @@ def _unit(units: object, field: str, default: str) -> str:
     return value if isinstance(value, str) and value else default
 
 
+def _work_hours_rain(data: dict) -> dict[str, list[float]]:
+    """Per Manila date, the hourly precipitation of the working hours 07:00-17:00 found in the
+    response. Hourly times are in the response's time zone (timezone=auto); utc_offset_seconds
+    converts them to Manila time. Without hourly data, or without a known offset, nothing."""
+    hourly = data.get("hourly")
+    if not isinstance(hourly, dict):
+        return {}
+    times, amounts = hourly.get("time"), hourly.get("precipitation")
+    if not isinstance(times, list) or not isinstance(amounts, list) or len(times) != len(amounts):
+        return {}
+    offset = _number(data.get("utc_offset_seconds"))
+    if offset is None:
+        if data.get("timezone") != "Asia/Manila":
+            return {}
+        offset = MANILA_UTC_OFFSET_SECONDS
+    shift = timedelta(seconds=MANILA_UTC_OFFSET_SECONDS - offset)
+    found: dict[str, list[float]] = {}
+    for stamp, amount in zip(times, amounts):
+        mm = _number(amount)
+        if not isinstance(stamp, str) or mm is None:
+            continue
+        try:
+            end = datetime.fromisoformat(stamp) + shift  # the end of the hour, in Manila time
+        except ValueError:
+            continue
+        start = end - timedelta(hours=1)
+        if start.hour in WORK_HOUR_STARTS and start.minute == 0:
+            found.setdefault(start.date().isoformat(), []).append(mm)
+    return found
+
+
 def parse_forecast(data: object) -> Forecast:
     """The forecast from an Open-Meteo response, or WeatherUnavailableError if it is invalid."""
     if not isinstance(data, dict) or not isinstance(data.get("daily"), dict):
@@ -114,11 +157,13 @@ def parse_forecast(data: object) -> Forecast:
     codes, highs, lows = column("weather_code"), column("temperature_2m_max"), column("temperature_2m_min")
     rain, chance, wind = column("precipitation_sum"), column("precipitation_probability_max"), column("wind_speed_10m_max")
     gusts, feels_like = column("wind_gusts_10m_max"), column("apparent_temperature_max")
+    work_rain = _work_hours_rain(data)
     days: list[DailyForecast] = []
     for index, day in enumerate(dates):
         high, low = _number(highs[index]), _number(lows[index])
         if not isinstance(day, str) or high is None or low is None:
             continue  # a day without temperatures is left out rather than guessed
+        hours = work_rain.get(day, [])
         days.append(
             DailyForecast(
                 date=day,
@@ -130,6 +175,8 @@ def parse_forecast(data: object) -> Forecast:
                 wind_speed_max=_number(wind[index]),
                 wind_gusts_max=_number(gusts[index]),
                 apparent_temperature_max=_number(feels_like[index]),
+                work_hours_max_precipitation=max(hours) if hours else None,
+                work_hours_complete=len(hours) == len(WORK_HOUR_STARTS),
             )
         )
     if not days:
@@ -196,6 +243,7 @@ class OpenMeteoClient:
             "longitude": f"{longitude:.4f}",
             "current": ",".join(CURRENT_FIELDS),
             "daily": ",".join(DAILY_FIELDS),
+            "hourly": ",".join(HOURLY_FIELDS),
             "forecast_days": str(FORECAST_DAYS),
             "timezone": "auto",
             "wind_speed_unit": "kmh",

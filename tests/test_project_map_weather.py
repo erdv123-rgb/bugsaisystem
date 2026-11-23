@@ -148,6 +148,7 @@ async def test_weather_uses_the_project_coordinates_and_returns_seven_days(clien
     assert params["timezone"] == "auto"
     for field in ("temperature_2m_max", "temperature_2m_min", "precipitation_sum", "precipitation_probability_max", "wind_speed_10m_max", "weather_code"):
         assert field in params["daily"]
+    assert params["hourly"] == "precipitation"  # for the PAGASA heavy-rain note
 
 
 async def test_no_coordinates_means_no_weather_request(client, people, weather) -> None:  # noqa: F811
@@ -400,6 +401,71 @@ def test_advisories_follow_the_forecast_only() -> None:
     assert [note.kind for note in weather_advisories([day(precipitation_probability_max=80.0, precipitation_sum=4.0)])] == ["rain-likely"]
     assert [note.kind for note in weather_advisories([day(wind_speed_max=45.0, temperature_max=36.0)])] == ["strong-wind", "heat"]
     assert [note.kind for note in weather_advisories([day(precipitation_probability_max=None, precipitation_sum=None)])] == []
+
+
+def hourly_body(amounts_by_hour: dict[str, float | None], *, utc_offset_seconds: int | None = 28800) -> dict:
+    """An Open-Meteo answer with hourly precipitation; hours not given are 0 mm (2026-10-10 local)."""
+    body = open_meteo_body(days=1)
+    times = [f"2026-10-10T{hour:02d}:00" for hour in range(24)]
+    body["hourly"] = {"time": times, "precipitation": [amounts_by_hour.get(stamp[-5:], 0.0) for stamp in times]}
+    if utc_offset_seconds is None:
+        body.pop("utc_offset_seconds", None)
+    else:
+        body["utc_offset_seconds"] = utc_offset_seconds
+    return body
+
+
+def test_parse_forecast_takes_the_wettest_working_hour() -> None:
+    # Open-Meteo's hourly value is the PRECEDING hour: 07:00-08:00 is stamped 08:00, 16:00-17:00 is 17:00.
+    (day_,) = parse_forecast(hourly_body({"07:00": 30.0, "08:00": 2.0, "12:00": 5.5, "17:00": 6.0, "18:00": 40.0})).daily
+    assert day_.work_hours_max_precipitation == 6.0  # 06:00-07:00 and 17:00-18:00 are outside 07:00-17:00
+    assert day_.work_hours_complete is True
+
+
+def test_parse_forecast_converts_hourly_times_to_manila() -> None:
+    # The same hours given in UTC (offset 0): 08:00 Manila is 00:00 UTC, 17:00 Manila is 09:00 UTC.
+    (day_,) = parse_forecast(hourly_body({"00:00": 8.0, "10:00": 50.0}, utc_offset_seconds=0)).daily
+    assert day_.work_hours_max_precipitation == 8.0 and day_.work_hours_complete is True
+    # No offset: Manila time is assumed only when the answer says Asia/Manila.
+    assert parse_forecast(hourly_body({"12:00": 9.0}, utc_offset_seconds=None)).daily[0].work_hours_max_precipitation == 9.0
+    body = hourly_body({"12:00": 9.0}, utc_offset_seconds=None)
+    body["timezone"] = "Asia/Tokyo"
+    assert parse_forecast(body).daily[0].work_hours_max_precipitation is None
+
+
+def test_parse_forecast_without_hourly_data() -> None:
+    (first, *_) = parse_forecast(open_meteo_body()).daily
+    assert first.work_hours_max_precipitation is None and first.work_hours_complete is False
+    # Some working hours missing: the hours found count, but the day is not complete.
+    (day_,) = parse_forecast(hourly_body({"09:00": 3.0, "10:00": None, "11:00": None})).daily
+    assert day_.work_hours_max_precipitation == 3.0 and day_.work_hours_complete is False
+
+
+def test_heavy_rain_follows_pagasa_hourly_rule() -> None:
+    hourly = dict(work_hours_complete=True, precipitation_probability_max=10.0)
+    (note,) = weather_advisories([day(work_hours_max_precipitation=7.5, precipitation_sum=9.0, **hourly)])
+    assert note.kind == "heavy-rain" and note.title == "Heavy rain (PAGASA: 7.5 mm or more in an hour)"
+    assert note.detail.startswith("Consider") and "7.5 mm" in note.detail
+    # Just under 7.5 mm in every working hour: no heavy-rain note, even with a large daily total.
+    assert weather_advisories([day(work_hours_max_precipitation=7.4, precipitation_sum=60.0, **hourly)]) == []
+    # A thunderstorm still takes the place of the rain note.
+    assert [n.kind for n in weather_advisories([day(weather_code=95, work_hours_max_precipitation=12.0, **hourly)])] == ["thunderstorm"]
+    # 7.5 mm in an hour flags the day even when other working hours have no value.
+    assert [n.kind for n in weather_advisories([day(work_hours_max_precipitation=8.0, work_hours_complete=False)])] == ["heavy-rain"]
+
+
+def test_heavy_rain_falls_back_to_daily_total_without_hourly_data() -> None:
+    (note,) = weather_advisories([day(precipitation_sum=20.0)])  # no hourly values at all
+    assert note.kind == "heavy-rain" and note.title == "Heavy rain forecast (20 mm forecast)"
+    assert "No hourly forecast" in note.detail
+    assert weather_advisories([day(precipitation_sum=19.9)]) == []
+    # Hourly values for only some working hours, none of them 7.5 mm: the daily rule still applies.
+    assert [n.kind for n in weather_advisories([day(precipitation_sum=25.0, work_hours_max_precipitation=3.0)])] == ["heavy-rain"]
+
+
+def test_heavy_rain_from_an_open_meteo_answer() -> None:
+    forecast = parse_forecast(hourly_body({"15:00": 7.6}))
+    assert [note.title for note in weather_advisories(forecast.daily)] == ["Heavy rain (PAGASA: 7.5 mm or more in an hour)"]
 
 
 def test_advisories_are_suggestions_not_orders() -> None:

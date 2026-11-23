@@ -17,9 +17,14 @@ from datetime import date
 from rag_backend.services.project_context import MISSING_DATA
 from rag_backend.services.weather_service import DailyForecast
 
-# Thresholds (forecast daily values).
+# Thresholds (forecast daily values, except the hourly heavy-rain rule).
 RAIN_PROBABILITY_PERCENT = 70  # rain likely
-HEAVY_RAIN_MM = 20.0  # a wet day for outdoor work
+# Heavy rain follows PAGASA's hourly rainfall classification: 7.5 mm or more in one hour, in any
+# working hour 07:00-17:00 Asia/Manila. The daily total is used only when the forecast has no
+# hourly value for some working hour of the day.
+HEAVY_RAIN_MM_PER_HOUR = 7.5
+HEAVY_RAIN_TITLE = "Heavy rain (PAGASA: 7.5 mm or more in an hour)"
+HEAVY_RAIN_MM = 20.0  # fallback: a wet day for outdoor work (daily total)
 STRONG_WIND_KMH = 40.0  # check crane, lifting and work-at-height limits
 HOT_DAY_C = 35.0  # heat stress and fresh concrete
 THUNDERSTORM_CODES = frozenset({95, 96, 99})
@@ -46,24 +51,44 @@ def _rain_amount(day: DailyForecast) -> str:
     return f" ({day.precipitation_sum:g} mm forecast)" if day.precipitation_sum is not None else ""
 
 
+HEAVY_RAIN_DETAIL = (
+    "Consider reviewing concrete pouring, earthworks and other outdoor work, "
+    "and whether suitable indoor tasks can be done instead."
+)
+
+
+def _heavy_rain(day: DailyForecast) -> WeatherAdvisory | None:
+    """The heavy-rain note: any working hour (07:00-17:00 Manila) with >= 7.5 mm; when some
+    working hour has no hourly value, a daily total >= 20 mm instead."""
+    wettest = day.work_hours_max_precipitation
+    if wettest is not None and wettest >= HEAVY_RAIN_MM_PER_HOUR:
+        return WeatherAdvisory(
+            day.date, "heavy-rain", HEAVY_RAIN_TITLE,
+            f"{HEAVY_RAIN_DETAIL} Wettest working hour (07:00-17:00): {wettest:g} mm forecast.",
+        )
+    if not day.work_hours_complete and (day.precipitation_sum or 0.0) >= HEAVY_RAIN_MM:
+        # No hourly forecast to classify: the daily total, and the title says so.
+        return WeatherAdvisory(
+            day.date, "heavy-rain", f"Heavy rain forecast{_rain_amount(day)}",
+            f"{HEAVY_RAIN_DETAIL} No hourly forecast was available, so the day's total was used.",
+        )
+    return None
+
+
 def weather_advisories(days: list[DailyForecast]) -> list[WeatherAdvisory]:
     """At most one rain/storm note and one note each for wind and heat per day."""
     notes: list[WeatherAdvisory] = []
     for day in days:
-        rain = day.precipitation_sum or 0.0
         chance = day.precipitation_probability_max
+        heavy_rain = _heavy_rain(day)
         if day.weather_code in THUNDERSTORM_CODES:
             notes.append(WeatherAdvisory(
                 day.date, "thunderstorm", "Thunderstorm forecast",
                 "Consider reviewing outdoor work, work at height, crane use and electrical work for this day, "
                 "and keep materials and open excavations protected.",
             ))
-        elif rain >= HEAVY_RAIN_MM:
-            notes.append(WeatherAdvisory(
-                day.date, "heavy-rain", f"Heavy rain forecast{_rain_amount(day)}",
-                "Consider reviewing concrete pouring, earthworks and other outdoor work, "
-                "and whether suitable indoor tasks can be done instead.",
-            ))
+        elif heavy_rain is not None:
+            notes.append(heavy_rain)
         elif chance is not None and chance >= RAIN_PROBABILITY_PERCENT:
             notes.append(WeatherAdvisory(
                 day.date, "rain-likely", f"Rain likely ({chance:g}% chance){_rain_amount(day)}",
