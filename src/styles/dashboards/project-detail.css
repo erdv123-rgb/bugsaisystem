@@ -156,3 +156,12 @@
 @media (max-width: 720px) {
   .pd-memo-choices { grid-template-columns: 1fr; }
 }
+
+/* Edit schedule (Schedule setup, managers only): the activity table with inputs, scrolling sideways. */
+.ae-table-wrap { margin-top: 12px; max-height: 70vh; overflow: auto; }
+.ae-table { border-collapse: collapse; font-size: .8rem; min-width: 100%; }
+.ae-table th { background: #f1efe9; color: var(--muted); font-size: .72rem; font-weight: 600; letter-spacing: .03em; padding: 6px; position: sticky; text-align: left; text-transform: uppercase; top: 0; white-space: nowrap; z-index: 1; }
+.ae-table td { border-bottom: 1px solid var(--line); padding: 4px; vertical-align: middle; }
+.ae-table input, .ae-table select { box-sizing: border-box; font-size: .8rem; padding: 5px 6px; width: auto; }
+.ae-row-actions { white-space: nowrap; }
+.ae-row-actions .pd-small-button { font-size: .74rem; margin-right: 4px; padding: 4px 8px; }

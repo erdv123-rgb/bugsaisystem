@@ -78,7 +78,7 @@ export default function ScheduleImport({ projectId, baselineFilename, originalFi
   return (
     <div className="pa-editor">
       <p className="pa-source">
-        The schedule is imported from the item table of the contractor&apos;s PERT-CPM Excel or CSV file and cannot be typed in or edited. To change it, correct the file and import it again.
+        The schedule is imported from the item table of the contractor&apos;s PERT-CPM Excel or CSV file. Once saved, you can edit its activities below under Edit schedule, or correct the file and import it again.
         The uploaded file stays unchanged. <a href={originalFileUrl} target="_blank" rel="noopener">Open the original PERT-CPM file</a>.
       </p>
       <p className="pd-card-note">

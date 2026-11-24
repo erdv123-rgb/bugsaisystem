@@ -41,8 +41,9 @@ export type MonthlyStatement = {
   contract_time_elapsed: number;
   calendar_days_elapsed: number;
   percent_time_elapsed: number;
+  /** From the PERT-CPM: the "Planning Accomplishment" row. */
   planned_percent: number;
-  /** The SWA's total "% To Date" (null before any work is recorded): the "Planning Accomplishment" row. */
+  /** The SWA's total "% To Date" (null before any work is recorded); the slippage is actual - planned. */
   actual_percent: number | null;
   slippage: number | null;
   status: string | null;
@@ -198,8 +199,7 @@ export function statementTexts(statement: MonthlyStatement, formatDate: (isoDate
       `${statement.contract_time_elapsed} C.D.`,
       `${statement.calendar_days_elapsed} C.D.`,
       percent(statement.percent_time_elapsed),
-      // "Planning Accomplishment": the SWA's total "% To Date" only (0 before any work is recorded).
-      percent(statement.actual_percent ?? 0),
+      percent(statement.planned_percent),
       statement.slippage === null ? "—" : `${statement.slippage > 0 ? "+" : ""}${percent(statement.slippage)}`,
     ],
     remarks: statement.remarks,

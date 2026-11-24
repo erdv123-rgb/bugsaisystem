@@ -264,7 +264,7 @@ export function headerBlocks(header: string): DocBlock[] {
   const lines = letterhead.split("\n").map((line) => line.trim()).filter(Boolean);
   const blocks: DocBlock[] = lines.map((line, index) => (index === 1 ? { type: "title", text: line } : { type: "subtitle", text: line }));
   for (const part of rest) {
-    const subject = /^Subject:\s*(.*)$/s.exec(part);
+    const subject = /^Subject:\s*([\s\S]*)$/.exec(part);
     blocks.push(subject ? { type: "paragraph", text: `SUBJECT: ${subject[1].replace(/\s+/g, " ")}`, bold: true } : { type: "paragraph", text: part.split("\n").map((line) => line.trim()).join("\n") });
   }
   return blocks;

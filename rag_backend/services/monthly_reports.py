@@ -12,10 +12,10 @@ page. Built by code, no AI:
   (revise_contract); later reports start from the latest values. Revised Contract Time = original duration + extensions + suspension; Revised
   Expiry Date = original expiry + extensions + suspension; Calendar Days Elapsed = as of - start
   + 1; Contract Time Elapsed = calendar days elapsed - suspension; Percent Time Elapsed =
-  contract time elapsed / revised contract time. "Planning Accomplishment" (actual_percent) is
-  ONLY the SWA's total "% To Date" (below); the planned % as of the "as of" date comes from the
-  progress code (services/progress.py); Slippage = SWA accomplishment - planned %; Remarks = the
-  slippage status (progress.status_for).
+  contract time elapsed / revised contract time. Planned % ("Planning Accomplishment") as of the
+  "as of" date from the PERT-CPM (the progress code, services/progress.py); ACTUAL % = the SWA's
+  total "% To Date" (below), as on the official report; Slippage = SWA actual - planned; Remarks =
+  the slippage status (progress.status_for).
 - Project concerns: the month's logbook concerns, merged as on the weekly report.
 - SWA: one row per BOQ item (boq_items()). The item's accomplishment is its activity's actual %
   (share) at the end of the previous month and on the "as of" date: quantity done = quantity x
@@ -114,8 +114,8 @@ def contract_time(project_cost: float, start: date, completion: date, contract: 
 
 def statement(project: ReportProject, contract: ContractValues, as_of: date, progress: ProjectProgress, swa_percent: float) -> dict:
     """The Statement of Time Elapsed and Work Accomplished (numbers; the form writes "None" for 0
-    days). The accomplishment is ONLY the SWA's total "% To Date" (swa_percent); the slippage and
-    the remarks follow from it against the planned %."""
+    days). Planned % from the PERT-CPM; actual % = the SWA's total "% To Date" (swa_percent); the
+    slippage and the remarks follow from the two."""
     has_actual = progress.work_days_counted > 0
     actual = round(swa_percent + 0.0, 2)
     slippage = round(actual - progress.planned_percent + 0.0, 2)
@@ -123,7 +123,7 @@ def statement(project: ReportProject, contract: ContractValues, as_of: date, pro
     return contract_time(project.project_cost, project.start_date, project.completion_date, contract, as_of) | {
         "planned_percent": progress.planned_percent,
         "actual_percent": actual if has_actual else None,
-        "accomplishment_source": "swa",
+        "actual_source": "swa",
         "slippage": slippage if has_actual else None,
         "status": status if has_actual else None,
         "remarks": REMARKS[status] if has_actual else NO_ACTUAL,

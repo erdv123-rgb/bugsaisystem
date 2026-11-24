@@ -50,6 +50,7 @@ export const ACTION_LABELS: Record<string, string> = {
   members_changed: "Members changed",
   pert_cpm_uploaded: "PERT-CPM uploaded",
   pert_cpm_reimported: "PERT-CPM re-imported",
+  pert_cpm_edited: "PERT-CPM edited",
   logbook_verified: "Logbook verified",
   line_match_approved: "Line match approved",
   line_match_changed: "Line match changed",

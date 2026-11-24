@@ -97,8 +97,8 @@ def test_the_statement_without_and_with_contract_changes() -> None:
     assert (plain["original_contract_days"], plain["revised_contract_days"]) == (300, 300)
     assert (plain["original_expiry_date"], plain["revised_expiry_date"]) == ("2027-01-21", "2027-01-21")
     assert (plain["calendar_days_elapsed"], plain["contract_time_elapsed"], plain["percent_time_elapsed"]) == (34, 34, 11.33)
-    # "Planning Accomplishment" is the SWA's % To Date only; the slippage is against the planned %.
-    assert (plain["planned_percent"], plain["actual_percent"], plain["accomplishment_source"]) == (progress.planned_percent, 7.5, "swa")
+    # Planned from the PERT-CPM, actual from the SWA, slippage = actual - planned.
+    assert (plain["planned_percent"], plain["actual_percent"], plain["actual_source"]) == (progress.planned_percent, 7.5, "swa")
     assert plain["slippage"] == round(7.5 - progress.planned_percent, 2)
     assert plain["remarks"] == "Critically behind schedule" and plain["status"] == "critical"
 
@@ -208,7 +208,7 @@ async def test_the_manager_generates_the_month_and_each_generation_is_saved(clie
     assert (st["revised_contract_amount"], st["suspension_days"], st["extension_days"]) == (16500.5, 0, 0)
     assert (st["calendar_days_elapsed"], st["original_contract_days"]) == (27, 350)
     progress = (await client.get(f"/api/v1/projects/{reported}/progress?as_of=2026-01-31", headers=ana)).json()
-    swa_to_date = round(content["swa"]["totals"]["percent"]["to_date"], 2)  # "Planning Accomplishment": the SWA only
+    swa_to_date = round(content["swa"]["totals"]["percent"]["to_date"], 2)  # the actual: the SWA's total
     assert (st["planned_percent"], st["actual_percent"]) == (progress["planned_percent"], swa_to_date)
     assert st["slippage"] == round(swa_to_date - progress["planned_percent"], 2)
     assert content["concerns"]["Issues/ Risk:"] == [{"text": "Afternoon rain. (on 2 days)", "days": 2}]

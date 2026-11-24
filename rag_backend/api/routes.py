@@ -79,6 +79,7 @@ from rag_backend.api.schemas import (
     NotificationProgressResponse,
     PertCpmBaseline,
     PertCpmRevisionResponse,
+    EditActivitiesRequest,
     ProjectActivitiesResponse,
     ProjectActivityResponse,
     ProjectDetailResponse,
@@ -331,6 +332,7 @@ from rag_backend.services.project_index import ProjectIndexer, ProjectRecordStor
 from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, blank_periods, build_sheet, logbook_counts
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
+from rag_backend.services.schedule_edit import NO_SCHEDULE_YET, EditedActivity, ScheduleEditError, rebuild as rebuild_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
 from rag_backend.services.project_alerts import SLIPPAGE_TITLES, SevereWeather, severe_weather, slippage_alert_kind
 from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk, missing_project_data, weather_advisories
@@ -2849,10 +2851,11 @@ async def geocode_general_location(
 # --- PERT-CPM activities -----------------------------------------------------------------
 # A manager imports the schedule from the item table of the contractor's PERT-CPM Excel/CSV
 # file on Schedule setup: POST .../activities/import previews it (nothing is saved, the stored
-# file is unchanged) and PUT .../activities saves it, reading the same file again. There is no
-# editing and activities cannot be typed in. Planned dates come from the file (CPM from its
-# predecessors, its Start/Finish columns or its bar chart). The whole list is replaced in one
-# transaction. Everyone who can open the project may view the activities.
+# file is unchanged) and PUT .../activities saves it, reading the same file again. Planned dates
+# come from the file (CPM from its predecessors, its Start/Finish columns or its bar chart). Once
+# imported, the manager may edit the schedule in the system (PUT .../activities/edit,
+# services/schedule_edit.py); the planned dates are rebuilt the same way. The whole list is
+# replaced in one transaction. Everyone who can open the project may view the activities.
 
 require_activity_editor = require_roles(*PROJECT_ACTIVITY_EDITOR_ROLES)
 
@@ -2925,6 +2928,63 @@ async def replace_project_activities(
     await audit.record(
         db_session, audit.PERT_CPM_REIMPORTED, current_user, target_type="project", target_id=project.id,
         details={"project_code": project.project_code, "filename": filename, "activities": len(schedule.activities)},
+    )
+    response = await _activities_response(project, db_session)
+    # A changed plan changes the planned % and so the progress status.
+    await update_progress_status(project.id, db_session)
+    index.changed(project.id)
+    return response
+
+
+@router.put("/projects/{project_id}/activities/edit", response_model=ProjectActivitiesResponse)
+async def edit_project_activities(
+    project_id: uuid.UUID,
+    payload: EditActivitiesRequest,
+    current_user: CurrentUser = Depends(require_activity_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
+) -> ProjectActivitiesResponse:
+    """Save the schedule the manager edited (managers only): the whole list, its planned dates
+    rebuilt as on import (CPM again, or the typed dates), the source and the bar chart's period
+    headers kept. Progress, the SWA and the reports follow the edited schedule."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    repository = ProjectActivityRepository(db_session)
+    saved = await repository.list_for_project(project.id)
+    if not saved:
+        raise HTTPException(status_code=409, detail=NO_SCHEDULE_YET)
+    source = saved[0].source
+    previous = {a.code: (a.planned_start, a.planned_finish, a.bar_segments) for a in saved}
+    edited = [
+        EditedActivity(
+            code=a.code, item_no=a.item_no, work_group=a.work_group, description=a.description, unit=a.unit, quantity=a.quantity,
+            unit_cost=a.unit_cost, amount=a.amount, duration_days=a.duration_days, predecessors=tuple(a.predecessors),
+            work_setting=a.work_setting, planned_start=a.planned_start, planned_finish=a.planned_finish,
+        )
+        for a in payload.activities
+    ]
+    try:
+        rebuilt = rebuild_schedule(edited, source, project.start_date, previous)
+    except ScheduleEditError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    user = await _signed_in_account(current_user, db_session)
+    periods = [
+        ProjectSchedulePeriod(project_id=project.id, sort_order=p.sort_order, label=p.label, start_date=p.start_date, end_date=p.end_date)
+        for p in await repository.list_periods(project.id)
+    ]
+    rows = [
+        ProjectActivity(
+            project_id=project.id, code=a.code, item_no=a.item_no, work_group=a.work_group, description=a.description,
+            duration_days=a.duration_days, predecessors=a.predecessors, unit=a.unit, quantity=a.quantity, unit_cost=a.unit_cost,
+            amount=a.amount, work_setting=a.work_setting, planned_start=a.planned_start, planned_finish=a.planned_finish,
+            total_float=a.total_float, is_critical=a.is_critical, sort_order=position, bar_segments=a.bar_segments,
+            source=source, entered_by=user.username,
+        )
+        for position, a in enumerate(rebuilt)
+    ]
+    await repository.replace(project.id, rows, periods)
+    await audit.record(
+        db_session, audit.PERT_CPM_EDITED, current_user, target_type="project", target_id=project.id,
+        details={"project_code": project.project_code, "activities": len(rows)},
     )
     response = await _activities_response(project, db_session)
     # A changed plan changes the planned % and so the progress status.

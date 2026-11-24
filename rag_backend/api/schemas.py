@@ -473,6 +473,33 @@ class ScheduleImportResponse(BaseModel):
     warnings: list[str]
 
 
+class EditActivityRequest(BaseModel):
+    """One activity of the schedule the manager edited on Schedule setup. The planned dates are
+    used only when the schedule's dates do not come from CPM (services/schedule_edit.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=20)
+    item_no: str | None = Field(default=None, max_length=50)
+    work_group: str | None = Field(default=None, max_length=255)
+    description: str = Field(min_length=1, max_length=500)
+    unit: str | None = Field(default=None, max_length=30)
+    quantity: float | None = Field(default=None, ge=0, le=1e12)
+    unit_cost: float | None = Field(default=None, ge=0, le=1e13)
+    amount: float | None = Field(default=None, ge=0, le=1e15)
+    duration_days: int = Field(ge=0, le=10000)
+    predecessors: list[str] = Field(default_factory=list, max_length=200)
+    work_setting: WorkSetting | None = None
+    planned_start: date | None = None
+    planned_finish: date | None = None
+
+
+class EditActivitiesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    activities: list[EditActivityRequest] = Field(min_length=1, max_length=2000)
+
+
 class ProjectActivityResponse(BaseModel):
     code: str
     item_no: str | None

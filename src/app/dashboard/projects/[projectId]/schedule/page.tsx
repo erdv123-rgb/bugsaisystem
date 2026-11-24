@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import ActivityEditor from "@/components/ActivityEditor";
 import DashboardShell from "@/components/DashboardShell";
 import ScheduleImport from "@/components/ScheduleImport";
 import { getSignedInUser } from "@/lib/dashboard";
@@ -14,10 +15,10 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Schedule setup" };
 
 // Schedule setup: a manager imports the project's schedule from the item table of the
-// contractor's PERT-CPM Excel/CSV file, checks the read-only preview and saves it. Nothing is
-// typed in or edited. The project page itself only shows the schedule. Only managers are offered
-// this page; the backend also requires the original PERT-CPM file to be uploaded and reads the
-// file again on every save.
+// contractor's PERT-CPM Excel/CSV file, checks the read-only preview and saves it; once saved,
+// the manager can edit the activities here (ActivityEditor). The project page itself only shows
+// the schedule. Only managers are offered this page (others are sent back to the project) and the
+// backend allows only managers to import or edit.
 export default async function ScheduleSetupPage({ params }: { params: Promise<{ projectId: string }> }) {
   const user = await getSignedInUser();
   if (!user) redirect("/");
@@ -55,6 +56,7 @@ export default async function ScheduleSetupPage({ params }: { params: Promise<{ 
             <p className="pd-card-empty">Upload the original PERT-CPM file for this project before importing its schedule.</p>
           )}
         </section>
+        {saved.activities.length > 0 && <ActivityEditor projectId={project.id} activities={saved.activities} source={saved.source} />}
       </div>
     </DashboardShell>
   );
