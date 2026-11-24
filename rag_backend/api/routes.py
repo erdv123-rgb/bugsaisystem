@@ -247,6 +247,7 @@ from rag_backend.services.dss_documents import (
     generate_daily,
     letter_closing,
     letter_header,
+    long_date,
     letter_text,
     subject_for,
     without_citations,
@@ -254,6 +255,7 @@ from rag_backend.services.dss_documents import (
 from rag_backend.services.project_retriever import ProjectRecordRetriever, RecordScope, scope_for_account
 from rag_backend.services.project_records import concern_rows
 from rag_backend.services.boq import BOQ_SOURCE, boq_items, project_cost
+from rag_backend.services.executive_report import BEFORE_START as EXECUTIVE_BEFORE_START, FUTURE_DATE as EXECUTIVE_FUTURE_DATE, build_executive_report
 from rag_backend.services.monthly_reports import (
     BEFORE_START_MONTH,
     FUTURE_MONTH,
@@ -2418,6 +2420,50 @@ async def send_dss_document(
         details={"project_code": project.project_code, "kind": document.kind, "recipient": recipient.username},
     )
     return await _dss_response(document, project, current_user, db_session)
+
+
+# --- Executive Report (Memoranda) ------------------------------------------------------------
+# Built by code (services/executive_report.py), no AI, on request and not saved: the project's
+# planned % as of the date with the ACTUAL % taken from the SWA (the same SWA as the Monthly
+# Progress Report), the contract time, the SWA's cost columns, the work groups and the activities
+# needing attention. Only the manager (like the memoranda); the page downloads it as DOCX or PDF.
+
+
+@router.get("/projects/{project_id}/executive-report")
+async def get_executive_report(
+    project_id: uuid.UUID,
+    as_of: str | None = None,
+    recipient_id: uuid.UUID | None = None,
+    current_user: CurrentUser = Depends(require_dss_viewer),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """The report as of a date (default today), with the same letter head and closing as the
+    memoranda: addressed to the chosen contractor member (else the only one, else none yet)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    today = local_time.today()
+    try:
+        day = date.fromisoformat(as_of.strip()) if as_of else today
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter the report date as YYYY-MM-DD.") from None
+    if day > today:
+        raise HTTPException(status_code=422, detail=EXECUTIVE_FUTURE_DATE)
+    if day < project.start_date:
+        raise HTTPException(status_code=422, detail=EXECUTIVE_BEFORE_START)
+    progress, _, _ = await load_project_progress(project, db_session, day)
+    if progress is None:
+        raise HTTPException(status_code=422, detail=NO_SCHEDULE)
+    latest = await ContractChangeRepository(db_session).latest(project.id)
+    report = build_executive_report(
+        await _report_project(project, db_session), day, await boq_items(project, db_session), progress,
+        _contract_values(latest) if latest else ContractValues(),
+    )
+    recipient = await _contractor_member(project, recipient_id, db_session) if recipient_id else await _default_recipient(project, db_session)
+    subject = f"Executive Report as of {long_date(day)}"
+    header = letter_header(
+        project_name=project.name, project_code=project.project_code, recipient_name=recipient.name if recipient else None,
+        has_recipient=False, issued=today, subject=subject,
+    )
+    return report | {"subject": subject, "header": header, "closing": _memorandum_closing()}
 
 
 # --- Weekly Accomplishment Report (SD-ECO-ECO-009, Stage 6) ---------------------------------

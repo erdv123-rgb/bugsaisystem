@@ -91,16 +91,18 @@ def progress_on(as_of: date, matches: list[ApprovedMatch]):
 
 def test_the_statement_without_and_with_contract_changes() -> None:
     progress = progress_on(date(2026, 4, 30), [ApprovedMatch("A1", date(2026, 3, 30))])
-    plain = statement(PROJECT, ContractValues(), date(2026, 4, 30), progress)
+    plain = statement(PROJECT, ContractValues(), date(2026, 4, 30), progress, 7.5)  # the SWA's total "% To Date"
     assert (plain["original_contract_amount"], plain["revised_contract_amount"], plain["change_order"]) == (98064906.95, 98064906.95, False)
     assert (plain["suspension_days"], plain["extension_days"]) == (0, 0)
     assert (plain["original_contract_days"], plain["revised_contract_days"]) == (300, 300)
     assert (plain["original_expiry_date"], plain["revised_expiry_date"]) == ("2027-01-21", "2027-01-21")
     assert (plain["calendar_days_elapsed"], plain["contract_time_elapsed"], plain["percent_time_elapsed"]) == (34, 34, 11.33)
-    assert (plain["planned_percent"], plain["actual_percent"], plain["slippage"]) == (progress.planned_percent, progress.actual_percent, progress.slippage)
+    # "Planning Accomplishment" is the SWA's % To Date only; the slippage is against the planned %.
+    assert (plain["planned_percent"], plain["actual_percent"], plain["accomplishment_source"]) == (progress.planned_percent, 7.5, "swa")
+    assert plain["slippage"] == round(7.5 - progress.planned_percent, 2)
     assert plain["remarks"] == "Critically behind schedule" and plain["status"] == "critical"
 
-    changed = statement(PROJECT, ContractValues(revised_contract_amount=99000000, suspension_days=5, extension_days=10), date(2026, 4, 30), progress)
+    changed = statement(PROJECT, ContractValues(revised_contract_amount=99000000, suspension_days=5, extension_days=10), date(2026, 4, 30), progress, 7.5)
     assert (changed["revised_contract_amount"], changed["change_order"]) == (99000000, True)
     assert changed["revised_contract_days"] == 315  # 300 + 10 + 5
     assert changed["revised_expiry_date"] == "2027-02-05"  # 2027-01-21 + 15 days
@@ -112,12 +114,12 @@ def test_a_saved_report_is_revised_with_the_contract_values_entered_on_it() -> N
     progress = progress_on(date(2026, 4, 30), [ApprovedMatch("A1", date(2026, 3, 30))])
     content = {
         "as_of": "2026-04-30", "project": {"start_date": "2026-03-28", "completion_date": "2027-01-21"},
-        "statement": statement(PROJECT, ContractValues(), date(2026, 4, 30), progress), "contract_change": None, "swa": {"rows": []},
+        "statement": statement(PROJECT, ContractValues(), date(2026, 4, 30), progress, 7.5), "contract_change": None, "swa": {"rows": []},
     }
     ref = {"id": "x", "created_by": "ana", "created_at": "t"}
     changed = ContractValues(revised_contract_amount=99000000, suspension_days=5, extension_days=10)
     revised = revise_contract(content, changed, ref)
-    assert revised["statement"] == statement(PROJECT, changed, date(2026, 4, 30), progress)
+    assert revised["statement"] == statement(PROJECT, changed, date(2026, 4, 30), progress, 7.5)
     assert revised["contract_change"] == ref and revised["swa"] == content["swa"]
     assert (revised["statement"]["revised_contract_days"], revised["statement"]["revised_expiry_date"]) == (315, "2027-02-05")
     back = revise_contract(revised, ContractValues(), ref)  # blank amount = the original amount; 0 days
@@ -125,7 +127,7 @@ def test_a_saved_report_is_revised_with_the_contract_values_entered_on_it() -> N
 
 
 def test_without_an_approved_line_there_is_no_actual_progress() -> None:
-    result = statement(PROJECT, ContractValues(), date(2026, 3, 31), progress_on(date(2026, 3, 31), []))
+    result = statement(PROJECT, ContractValues(), date(2026, 3, 31), progress_on(date(2026, 3, 31), []), 0.0)
     assert (result["actual_percent"], result["slippage"], result["status"], result["remarks"]) == (None, None, None, NO_ACTUAL)
 
 
@@ -206,7 +208,9 @@ async def test_the_manager_generates_the_month_and_each_generation_is_saved(clie
     assert (st["revised_contract_amount"], st["suspension_days"], st["extension_days"]) == (16500.5, 0, 0)
     assert (st["calendar_days_elapsed"], st["original_contract_days"]) == (27, 350)
     progress = (await client.get(f"/api/v1/projects/{reported}/progress?as_of=2026-01-31", headers=ana)).json()
-    assert (st["planned_percent"], st["actual_percent"], st["slippage"]) == (progress["planned_percent"], progress["actual_percent"], progress["slippage"])
+    swa_to_date = round(content["swa"]["totals"]["percent"]["to_date"], 2)  # "Planning Accomplishment": the SWA only
+    assert (st["planned_percent"], st["actual_percent"]) == (progress["planned_percent"], swa_to_date)
+    assert st["slippage"] == round(swa_to_date - progress["planned_percent"], 2)
     assert content["concerns"]["Issues/ Risk:"] == [{"text": "Afternoon rain. (on 2 days)", "days": 2}]
     rows = {row["item_no"]: row for row in content["swa"]["rows"]}
     assert rows["A1"]["qty"] == pytest.approx({"previous": 0, "this_period": 5, "to_date": 5})  # 50 cu.m. x 10%

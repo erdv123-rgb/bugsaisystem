@@ -12,8 +12,10 @@ page. Built by code, no AI:
   (revise_contract); later reports start from the latest values. Revised Contract Time = original duration + extensions + suspension; Revised
   Expiry Date = original expiry + extensions + suspension; Calendar Days Elapsed = as of - start
   + 1; Contract Time Elapsed = calendar days elapsed - suspension; Percent Time Elapsed =
-  contract time elapsed / revised contract time. Planned %, actual % and slippage as of the "as
-  of" date from the progress code (services/progress.py); Remarks = the slippage status.
+  contract time elapsed / revised contract time. "Planning Accomplishment" (actual_percent) is
+  ONLY the SWA's total "% To Date" (below); the planned % as of the "as of" date comes from the
+  progress code (services/progress.py); Slippage = SWA accomplishment - planned %; Remarks = the
+  slippage status (progress.status_for).
 - Project concerns: the month's logbook concerns, merged as on the weekly report.
 - SWA: one row per BOQ item (boq_items()). The item's accomplishment is its activity's actual %
   (share) at the end of the previous month and on the "as of" date: quantity done = quantity x
@@ -29,7 +31,7 @@ from datetime import date, timedelta
 from langchain_core.documents import Document
 
 from rag_backend.services.boq import BoqItem
-from rag_backend.services.progress import ProjectProgress, actual_percent_on
+from rag_backend.services.progress import ProjectProgress, actual_percent_on, status_for
 from rag_backend.services.project_records import LINE_MATCH, LOGBOOK
 from rag_backend.services.weekly_reports import ReportProject, concerns, project_values
 
@@ -110,15 +112,21 @@ def contract_time(project_cost: float, start: date, completion: date, contract: 
     }
 
 
-def statement(project: ReportProject, contract: ContractValues, as_of: date, progress: ProjectProgress) -> dict:
-    """The Statement of Time Elapsed and Work Accomplished (numbers; the form writes "None" for 0 days)."""
+def statement(project: ReportProject, contract: ContractValues, as_of: date, progress: ProjectProgress, swa_percent: float) -> dict:
+    """The Statement of Time Elapsed and Work Accomplished (numbers; the form writes "None" for 0
+    days). The accomplishment is ONLY the SWA's total "% To Date" (swa_percent); the slippage and
+    the remarks follow from it against the planned %."""
     has_actual = progress.work_days_counted > 0
+    actual = round(swa_percent + 0.0, 2)
+    slippage = round(actual - progress.planned_percent + 0.0, 2)
+    status = status_for(slippage)
     return contract_time(project.project_cost, project.start_date, project.completion_date, contract, as_of) | {
         "planned_percent": progress.planned_percent,
-        "actual_percent": progress.actual_percent if has_actual else None,
-        "slippage": progress.slippage if has_actual else None,
-        "status": progress.status if has_actual else None,
-        "remarks": REMARKS[progress.status] if has_actual else NO_ACTUAL,
+        "actual_percent": actual if has_actual else None,
+        "accomplishment_source": "swa",
+        "slippage": slippage if has_actual else None,
+        "status": status if has_actual else None,
+        "remarks": REMARKS[status] if has_actual else NO_ACTUAL,
     }
 
 
@@ -165,6 +173,7 @@ def build_monthly_report(
     contract: ContractValues, contract_change: dict | None = None,
 ) -> dict:
     """The values of the three pages for the month (first day to the "as of" date)."""
+    statement_of_work = swa(items, progress, first, as_of)
     return {
         "mpr_no": mpr_no(project.start_date, first),
         "month": first.strftime("%Y-%m"),
@@ -172,10 +181,10 @@ def build_monthly_report(
         "as_of": as_of.isoformat(),
         "project": project_values(project),
         "contract_change": contract_change,
-        "statement": statement(project, contract, as_of, progress),
+        "statement": statement(project, contract, as_of, progress, statement_of_work["totals"]["percent"]["to_date"]),
         "logbook_days": len({d.metadata["date"] for d in documents if d.metadata.get("record_type") == LOGBOOK}),
         "concerns": concerns(documents),
-        "swa": swa(items, progress, first, as_of),
+        "swa": statement_of_work,
         "sources": sorted({d.metadata["source_id"] for d in documents if d.metadata.get("record_type") in (LOGBOOK, LINE_MATCH)}),
     }
 

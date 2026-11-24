@@ -157,6 +157,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ projec
             contractors={members?.ok ? members.data.filter((member) => member.role === "contractor") : []}
             dates={logbooks?.ok ? memorandumDates(logbooks.logbooks) : []}
             catchUpPossible={catchUpNeeded(progress)}
+            today={today}
           />
         )}
 

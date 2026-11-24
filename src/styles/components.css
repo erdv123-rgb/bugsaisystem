@@ -95,13 +95,13 @@
 /* Every action button has the look of the "Delete project" button: white, red outline,
    dark-red text, 6px corners, pale red on hover. Plain <button>s get it from globals.css;
    the classes below (and links shown as buttons) get it here, so their own files set only
-   size and spacing. Viewer toolbars, toggles, selectable lists, the sidebar and the solid
+   size and spacing. The back links (.pd-back, .form-back) look the same. Viewer toolbars, toggles, selectable lists, the sidebar and the solid
    final "Delete" in the confirmation dialog keep their own styles. */
-.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pd-card .pa-button-link, .pdel-button {
+.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pd-card .pa-button-link, .pdel-button, .pd-back, .form-back a {
   background: var(--button-bg); border: 1px solid var(--button-line); border-radius: 6px; color: var(--button-ink); cursor: pointer; text-decoration: none;
 }
 button:not([class]):hover:not(:disabled), button:not([class]):focus-visible,
-:is(.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pa-button-link, .pdel-button):is(:hover, :focus-visible):not(:disabled) {
+:is(.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pa-button-link, .pdel-button, .pd-back, .form-back a):is(:hover, :focus-visible):not(:disabled) {
   background: var(--button-hover);
 }
 

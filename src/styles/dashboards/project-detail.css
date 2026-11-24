@@ -15,13 +15,11 @@
 
 /* "Back to the project" above a sub-page, sitting on the dark background. */
 .pd-back-row { margin: 0; }
-.pd-back { align-items: center; border-radius: 6px; color: var(--on-image-muted); display: inline-flex; font-size: .9rem; gap: 6px; margin-left: -6px; padding: 4px 6px; text-decoration: none; transition: background-color .15s ease, color .15s ease; }
+/* The look (white, red outline, dark-red text, pale red on hover) is the shared button rule in
+   src/styles/components.css; only the size and the arrow's nudge are set here. */
+.pd-back { align-items: center; display: inline-flex; font-size: .9rem; font-weight: 500; gap: 6px; padding: 8px 14px; transition: background-color .15s ease; }
 .pd-back svg { flex: none; transition: transform .15s ease; }
-.pd-back:hover, .pd-back:focus-visible { background: rgba(255, 255, 255, .12); color: var(--on-image); }
 .pd-back:hover svg, .pd-back:focus-visible svg { transform: translateX(-3px); }
-/* The same link inside a light card (Schedule setup): dark text, grey highlight. */
-.pd-card .pd-back { color: var(--muted); margin-left: 0; }
-.pd-card .pd-back:hover, .pd-card .pd-back:focus-visible { background: rgba(0, 0, 0, .05); color: var(--ink); }
 
 /* Project information. */
 .pd-info dl { display: grid; gap: 10px 24px; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); margin: 0; }
@@ -124,6 +122,14 @@
 .pd-memo-choice .pd-small-button { justify-self: start; }
 .pd-memo-notes textarea { min-height: 72px; width: 100%; }
 .pd-memo-recipient { grid-column: 1 / -1; max-width: 420px; }
+.pd-exec { grid-column: 1 / -1; }
+.pd-exec input[type="date"] { max-width: 220px; }
+.pd-exec-preview { border-top: 1px solid var(--line); display: grid; gap: 8px; margin-top: 4px; padding-top: 10px; }
+.pd-exec-figures { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 0; }
+.pd-exec-figures div { background: #fbfaf7; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.pd-exec-figures dt { color: var(--muted); font-size: .72rem; letter-spacing: .04em; text-transform: uppercase; }
+.pd-exec-figures dd { font-size: .98rem; font-weight: 600; margin: 2px 0 0; }
+.pd-exec-downloads { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 .pd-memo-history { margin-top: 8px; overflow-x: auto; }
 .pd-memo-history table { border-collapse: collapse; font-size: .84rem; width: 100%; }
 .pd-memo-history th, .pd-memo-history td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }

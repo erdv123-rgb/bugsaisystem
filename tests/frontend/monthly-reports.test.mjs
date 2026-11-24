@@ -104,12 +104,13 @@ describe("monthly report values on the form", () => {
     const { rows, remarks } = statementTexts(STATEMENT, (iso) => `long ${iso}`);
     assert.deepEqual(rows, [
       "98,064,906.95", "98,064,906.95", "long 2026-03-28", "None", "None", "300 C.D.", "long 2027-01-21", "long 2027-01-21",
-      "34 C.D.", "34 C.D.", "11.33%", "6.50%", "-5.25%",
+      "34 C.D.", "34 C.D.", "11.33%", "1.25%", "-5.25%", // Planning Accomplishment: the SWA's % To Date
     ]);
     assert.equal(remarks, "Behind schedule");
     const changed = statementTexts({ ...STATEMENT, suspension_days: 5, extension_days: 10, slippage: 2, revised_contract_days: 315 }, (iso) => iso);
     assert.deepEqual([changed.rows[3], changed.rows[4], changed.rows[5], changed.rows[12]], ["5 C.D.", "10 C.D.", "315 C.D.", "+2.00%"]);
     assert.equal(statementTexts({ ...STATEMENT, slippage: null }, (iso) => iso).rows[12], "—");
+    assert.equal(statementTexts({ ...STATEMENT, actual_percent: null, slippage: null }, (iso) => iso).rows[11], "0.00%");
   });
 
   it("draws the saved SWA columns and totals as computed by the backend", () => {
