@@ -81,3 +81,8 @@
 @media (max-width: 700px) {
   .pg-figures { grid-template-columns: 1fr; }
 }
+
+/* The quantity done on an approved site-log line (measured progress). */
+.pg-quantity { display: grid; font-size: .82rem; gap: 4px; }
+.pg-quantity input { max-width: 220px; }
+.pg-quantity small { color: var(--muted); }

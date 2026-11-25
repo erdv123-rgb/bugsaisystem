@@ -20,7 +20,10 @@ Definitions:
   for the same activity on the same date count once.
 - Weather factor of a work day: the share of the working hours 7:00-17:00 on that logbook's
   weather clock NOT marked heavy rain (10 hour slots). No weather data counts as 1.0.
-- Day credit: weather factor / D (No. of Days) x 100 percentage points of the activity.
+- Day credit: MEASURED when the site engineer entered the quantity done on the approved lines of
+  that date: the quantities (in the activity's unit) / the activity's PERT-CPM quantity x 100
+  percentage points (a percent typed on older links counts as that percent). Otherwise ESTIMATED:
+  weather factor / D (No. of Days) x 100 percentage points of the activity.
 - Actual % of an activity on day d: the sum of its day credits up to d, never above 100. An
   approved "completed" hint makes it 100 from that date. A milestone (D = 0) earns no credit:
   it reaches 100 only with an approved completion.
@@ -99,6 +102,8 @@ class ApprovedMatch:
     log_date: date
     line_text: str = ""
     completed: bool = False  # the line says the activity was completed, and that was approved
+    quantity: float | None = None  # the quantity done that day, in the activity's unit (measured)
+    percent: float | None = None  # a percent typed on links saved before quantities (measured)
 
 
 @dataclass(frozen=True)
@@ -111,6 +116,8 @@ class WorkDay:
     credit: float  # percentage points of the activity earned that day (0 for a milestone)
     lines: tuple[str, ...]  # the approved logbook lines of that date
     completed: bool  # an approved completion: the activity is 100% from this date
+    measured: bool = False  # the credit comes from the quantity entered (not the work-day estimate)
+    quantity: float | None = None  # the quantity done that day (measured days)
 
 
 @dataclass(frozen=True)
@@ -267,14 +274,25 @@ def work_days(
         weather = logbooks.get(log_date)
         factor = weather_factor(weather)
         lines = tuple(dict.fromkeys(match.line_text for match in by_date[log_date] if match.line_text))
+        quantities = [match.quantity for match in by_date[log_date] if match.quantity is not None]
+        percents = [match.percent for match in by_date[log_date] if match.percent is not None]
+        quantity = sum(quantities) if quantities else None
+        if quantity is not None and activity.quantity:
+            credit, measured = quantity / activity.quantity * 100, True
+        elif percents:
+            credit, measured = sum(percents), True
+        else:
+            credit, measured = (factor / activity.duration_days * 100 if activity.duration_days > 0 else 0.0), False
         days.append(
             WorkDay(
                 log_date=log_date,
                 weather_factor=factor,
                 heavy_rain_hours=heavy_rain_hours(weather),
-                credit=factor / activity.duration_days * 100 if activity.duration_days > 0 else 0.0,
+                credit=credit,
                 lines=lines,
                 completed=any(match.completed for match in by_date[log_date]),
+                measured=measured,
+                quantity=quantity if measured and quantities else None,
             )
         )
     return days

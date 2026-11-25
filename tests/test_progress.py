@@ -311,3 +311,25 @@ def test_no_activities_means_no_progress_and_no_work_days_means_zero_actual() ->
     assert result is not None
     assert result.actual_percent == 0 and result.planned_percent == 50 and result.work_days_counted == 0
     assert all(point.actual is None for point in result.curve)
+
+
+# --- Measured progress: the quantity done entered on the approved lines ------------------------------------
+
+
+def test_a_quantity_done_entered_on_the_lines_is_measured_progress() -> None:
+    excavation = PlannedActivity("A", "Excavation", 10, day(0), day(9), False, quantity=50, unit="cu.m.")
+    matches = [
+        ApprovedMatch("A", day(0), "A excavation, east", quantity=20),
+        ApprovedMatch("A", day(0), "A excavation, west", quantity=5),  # two lines of one day add up
+        ApprovedMatch("A", day(1), "A excavation"),  # no quantity entered: the work-day estimate
+    ]
+    measured, estimated = work_days(excavation, matches, {})
+    assert (measured.measured, measured.quantity, measured.credit) == (True, 25, 50)  # 25 of 50 cu.m.
+    assert (estimated.measured, estimated.quantity, estimated.credit) == (False, None, 10)  # 1 of 10 days
+    assert actual_percent_on([measured, estimated], day(1)) == 60
+    # A typed percent (links saved before quantities) counts as that percent.
+    [day_with_percent] = work_days(excavation, [ApprovedMatch("A", day(0), "A excavation", percent=30)], {})
+    assert (day_with_percent.measured, day_with_percent.credit) == (True, 30)
+    # Without a PERT-CPM quantity, a quantity cannot be measured: the day is an estimate.
+    [lump_sum] = work_days(act("A", 0, 10), [ApprovedMatch("A", day(0), "A", quantity=3)], {})
+    assert (lump_sum.measured, lump_sum.credit) == (False, 10)

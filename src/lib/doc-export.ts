@@ -1,4 +1,4 @@
-// DOCX and PDF downloads of the memoranda and the Executive Report, built in the browser from a
+// DOCX and PDF downloads of the memoranda (Daily Memos and the Catch-up Plan), built in the browser from a
 // small document model (title, headings, paragraphs, bullets, field lists, tables and
 // fixed-width text). No libraries: the DOCX is a minimal WordprocessingML package in a stored
 // (uncompressed) ZIP and the PDF uses the standard Helvetica and Courier fonts (A4). No framework

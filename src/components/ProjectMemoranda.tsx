@@ -24,8 +24,8 @@ import {
   splitMemoranda,
 } from "@/lib/memoranda";
 import type { Memorandum, MemoType } from "@/lib/memoranda";
-import { letterDocument, letterFileName } from "@/lib/executive-report";
-import ProjectExecutiveReport, { DownloadButtons } from "./ProjectExecutiveReport";
+import { letterDocument, letterFileName } from "@/lib/letter-export";
+import DownloadButtons from "./DownloadButtons";
 
 type Props = {
   projectId: string;
@@ -37,8 +37,6 @@ type Props = {
   /** Verified logbook dates (YYYY-MM-DD), newest first. */
   dates: string[];
   catchUpPossible: boolean;
-  /** Today in Manila (YYYY-MM-DD), for the Executive Report. */
-  today: string;
 };
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -49,7 +47,7 @@ const JSON_HEADERS = { "Content-Type": "application/json" };
 // the letter itself as a preview to edit, send or delete. The data check runs on the server and
 // is never shown; a letter that fails it is simply not created. Sent letters stay as history until
 // the manager deletes one (with the contractor's copy and notification).
-export default function ProjectMemoranda({ projectId, initial, initialError = "", canEdit, contractors, dates, catchUpPossible, today }: Props) {
+export default function ProjectMemoranda({ projectId, initial, initialError = "", canEdit, contractors, dates, catchUpPossible }: Props) {
   const router = useRouter();
   const [items, setItems] = useState<Memorandum[]>(initial ?? []);
   const [error, setError] = useState(initialError);
@@ -158,7 +156,6 @@ export default function ProjectMemoranda({ projectId, initial, initialError = ""
               Generate
             </button>
           </div>
-          <ProjectExecutiveReport projectId={projectId} today={today} recipientId={recipient} />
           <label className="pd-memo-recipient">
             Contractor
             <select value={recipient} onChange={(event) => setRecipient(event.target.value)} disabled={busy}>

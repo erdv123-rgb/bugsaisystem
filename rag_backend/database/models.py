@@ -680,9 +680,8 @@ LINE_LINK_CHECKS = (
     CheckConstraint("line_index >= 0", name="ck_logbook_line_links_line_index"),
     CheckConstraint("quantity IS NULL OR quantity >= 0", name="ck_logbook_line_links_quantity"),
     CheckConstraint("percent IS NULL OR (percent >= 0 AND percent <= 100)", name="ck_logbook_line_links_percent"),
-    # An activity link has a code. Links saved before progress was computed from work days may
-    # also carry one of quantity or percent (kept, no longer counted); new links carry neither.
-    # A line that is not a PERT-CPM activity has none of them.
+    # An activity link has a code and may carry the quantity done (or, on links saved before, a
+    # percent), never both. A line that is not a PERT-CPM activity has none of them.
     CheckConstraint(LINE_LINK_FIELDS_CHECK_SQL, name="ck_logbook_line_links_fields"),
     CheckConstraint("completed = false OR link_type = 'activity'", name="ck_logbook_line_links_completed"),
 )
@@ -691,7 +690,8 @@ LINE_LINK_CHECKS = (
 class LogbookLineLink(Base):
     """One activity line of a VERIFIED Daily Logbook, linked to a PERT-CPM activity: the site
     engineer's approved match (actual progress). Each logbook date with an approved match is a
-    work day of that activity (services/progress.py); nothing is typed in.
+    work day of that activity (services/progress.py), measured when the site engineer entered the
+    quantity done (quantity, in the activity's unit), else estimated from the work day.
 
     The logbook itself is never changed: the line is identified by its category and its index
     in the verified values, and its text is kept as it was. The activity is referenced by its
@@ -719,8 +719,8 @@ class LogbookLineLink(Base):
     activity_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # The logbook's date (copied, so progress can be summed by date without the logbook).
     log_date: Mapped[date] = mapped_column(Date, nullable=False)
-    # The day's accomplishment typed in before progress was computed from work days (a quantity
-    # in the activity's unit, or a percent). Kept as history, no longer counted; new links have none.
+    # The quantity done that day in the activity's unit (unit), entered by the site engineer when
+    # approving the line: measured progress. percent: typed on links saved before (also counted).
     quantity: Mapped[float | None] = mapped_column(Numeric(16, 3, asdecimal=False), nullable=True)
     unit: Mapped[str | None] = mapped_column(String(30), nullable=True)
     percent: Mapped[float | None] = mapped_column(Numeric(6, 3, asdecimal=False), nullable=True)

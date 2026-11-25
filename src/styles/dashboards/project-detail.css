@@ -122,13 +122,7 @@
 .pd-memo-choice .pd-small-button { justify-self: start; }
 .pd-memo-notes textarea { min-height: 72px; width: 100%; }
 .pd-memo-recipient { grid-column: 1 / -1; max-width: 420px; }
-.pd-exec { grid-column: 1 / -1; }
-.pd-exec input[type="date"] { max-width: 220px; }
-.pd-exec-preview { border-top: 1px solid var(--line); display: grid; gap: 8px; margin-top: 4px; padding-top: 10px; }
-.pd-exec-figures { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 0; }
-.pd-exec-figures div { background: #fbfaf7; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
-.pd-exec-figures dt { color: var(--muted); font-size: .72rem; letter-spacing: .04em; text-transform: uppercase; }
-.pd-exec-figures dd { font-size: .98rem; font-weight: 600; margin: 2px 0 0; }
+/* The DOCX / PDF download buttons of a memorandum letter. */
 .pd-exec-downloads { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 .pd-memo-history { margin-top: 8px; overflow-x: auto; }
 .pd-memo-history table { border-collapse: collapse; font-size: .84rem; width: 100%; }

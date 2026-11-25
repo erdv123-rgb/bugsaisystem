@@ -62,10 +62,26 @@ export type MonthlyReportContent = {
   statement: MonthlyStatement;
   logbook_days: number;
   concerns: Record<string, { text: string }[]>;
-  swa: { rows: SwaContentRow[]; totals: { total_contract_cost: number; weight: number; percent: Columns & { balance: number }; cost: Columns & { balance: number } } };
+  swa: {
+    rows: SwaContentRow[]; totals: { total_contract_cost: number; weight: number; percent: Columns & { balance: number }; cost: Columns & { balance: number } };
+    /** How many items' progress is measured (quantities entered on the site logs), estimated or mixed (reports generated before: absent). */
+    basis?: SwaBasis;
+  };
 };
 
 export type MonthlyReport = MonthlyReportSummary & { content: MonthlyReportContent };
+
+export type SwaBasis = { measured: number; estimated: number; mixed: number };
+
+/** "Actual from measured quantities on 12 items, estimated from work days on 3." (null: nothing recorded yet). */
+export function basisText(basis: SwaBasis | undefined): string | null {
+  if (!basis) return null;
+  const { measured, estimated, mixed } = basis;
+  if (measured + estimated + mixed === 0) return null;
+  const part = (count: number, text: string) => (count ? `${count} ${count === 1 ? "item" : "items"} ${text}` : "");
+  const parts = [part(measured, "from quantities measured on the site logs"), part(mixed, "partly measured"), part(estimated, "estimated from work days (no quantity entered)")].filter(Boolean);
+  return `SWA accomplishment: ${parts.join("; ")}.`;
+}
 
 /** Only the manager generates reports and enters contract changes (the backend checks again). */
 export function canGenerateMonthlyReports(role: string): boolean {

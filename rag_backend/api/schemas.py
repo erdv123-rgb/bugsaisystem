@@ -966,6 +966,9 @@ class LineLinkResponse(BaseModel):
     completed: bool
     # The code is no longer in the PERT-CPM (the work day is kept, not counted).
     activity_missing: bool
+    # The quantity done that day (in unit, the activity's PERT-CPM unit); None: estimated.
+    quantity: float | None = None
+    unit: str | None = None
     entered_by: str
     entered_at: datetime
     updated_by: str
@@ -1007,6 +1010,9 @@ class LinkableActivityResponse(BaseModel):
     work_group: str | None
     planned_start: date
     planned_finish: date
+    # The PERT-CPM quantity and unit: the quantity done on a line is entered in this unit.
+    unit: str | None = None
+    quantity: float | None = None
 
 
 MatchingStatus = Literal["idle", "running", "done", "failed"]
@@ -1032,7 +1038,8 @@ class LogbookLinksResponse(BaseModel):
 class SaveLineLinkRequest(BaseModel):
     """Approve the AI's match or choose another activity. link_type "not_activity" still parses
     (older links have it) but the routes refuse it with 422: such lines are rejected instead.
-    Nothing is typed in: a quantity or percent is refused."""
+    quantity: the quantity done on that day's line, in the activity's PERT-CPM unit (measured
+    progress; blank = estimated from the work day). A percent is refused."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1042,6 +1049,7 @@ class SaveLineLinkRequest(BaseModel):
     activity_code: str | None = Field(default=None, max_length=20)
     # Approve the line's "completed": allowed only when the line's text says so.
     completed: bool = False
+    quantity: float | None = Field(default=None, ge=0, le=1e12)
 
 
 class LineRequest(BaseModel):

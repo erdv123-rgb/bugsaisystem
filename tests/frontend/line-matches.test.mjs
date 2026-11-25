@@ -153,11 +153,13 @@ describe("routes and the panel", () => {
     assert.match(reject, /\/matches\/reject`/);
   });
 
-  it("has no quantity or percent inputs: nothing is typed in", () => {
+  it("takes the quantity done that day (measured progress) and no percent", () => {
     const panel = source("src/components/LogbookActivityLinks.tsx");
-    assert.doesNotMatch(panel, /inputMode|type="number"|Done that day|quantity|percent/i);
-    assert.equal((panel.match(/<input /g) ?? []).length, 1); // only the completion checkbox
+    assert.doesNotMatch(panel, /percent/i);
+    assert.equal((panel.match(/<input/g) ?? []).length, 2); // the quantity done and the completion checkbox
     assert.match(panel, /<input type="checkbox"/);
+    assert.match(panel, /\{choice !== "" && \(\s*<label className="pg-quantity">/); // once an activity is chosen
+    assert.match(panel, /quantityInput\(quantityOf\(line\)\)/); // checked before it is sent
     assert.match(panel, /line\.states_completion && choice !== "" && \(/); // only when the line says so
     assert.doesNotMatch(panel, /NOT_ACTIVITY|not_activity|Not a PERT-CPM activity/); // such lines are rejected instead
     const lib = source("src/lib/progress.ts");
@@ -200,5 +202,20 @@ describe("routes and the panel", () => {
     // Choices the site engineer made are kept when new proposals arrive.
     assert.match(panel, /useState<Record<string, string>>\(\{\}\)/);
     assert.match(panel, /send\(MATCHING, \[\], logbookMatchesUrl/);
+  });
+});
+
+describe("the quantity done on an approved line", () => {
+  it("is sent only when entered, and checked first", async () => {
+    const { buildLinkBody, quantityInput, quantityLabel } = await import("../../src/lib/progress.ts");
+    const line = { category: "Civil/ Structural Works", line_index: 0 };
+    assert.deepEqual(buildLinkBody(line, { code: "A1", completed: false, quantity: 45.5 }), { ...line, link_type: "activity", activity_code: "A1", completed: false, quantity: 45.5 });
+    assert.equal("quantity" in buildLinkBody(line, { code: "A1", completed: false, quantity: null }), false); // blank: estimated
+    assert.deepEqual(quantityInput("1,250.5"), { ok: true, value: 1250.5 });
+    assert.deepEqual(quantityInput(" "), { ok: true, value: null });
+    assert.equal(quantityInput("-3").ok, false);
+    assert.equal(quantityInput("abc").ok, false);
+    assert.equal(quantityLabel({ quantity: 45, unit: "sq.m." }), "45 sq.m. done (measured)");
+    assert.match(quantityLabel({ quantity: null, unit: null }), /estimated/);
   });
 });

@@ -17,9 +17,11 @@ page. Built by code, no AI:
   total "% To Date" (below), as on the official report; Slippage = SWA actual - planned; Remarks =
   the slippage status (progress.status_for).
 - Project concerns: the month's logbook concerns, merged as on the weekly report.
-- SWA: one row per BOQ item (boq_items()). The item's accomplishment is its activity's actual %
-  (share) at the end of the previous month and on the "as of" date: quantity done = quantity x
-  share; % columns = share x Wt.% (the item's part of the project, as on the official SWA), the
+- SWA: one row per BOQ item (boq_items()), generated from the verified site logs and the PERT-CPM.
+  The item's accomplishment is its activity's actual % (share) at the end of the previous month
+  and on the "as of" date (services/progress.py: the quantities the site engineer entered on the
+  approved site-log lines, else the work-day estimate; each row's basis says which): quantity
+  done = quantity x share; % columns = share x Wt.% (the item's part of the project, as on the official SWA), the
   balance = Wt.% - % to date; cost = amount x share, the balance = amount - cost to date.
 """
 
@@ -141,12 +143,17 @@ def swa(items: list[BoqItem], progress: ProjectProgress, first: date, as_of: dat
     previous_end = first - timedelta(days=1)
     rows: list[dict] = []
     totals = {"total_contract_cost": round(total, 2), "weight": 0.0, "percent": {**_columns(), "balance": 0.0}, "cost": {**_columns(), "balance": 0.0}}
+    basis_counts = {"measured": 0, "estimated": 0, "mixed": 0}
     group = None
     for item in items:
         if item.work_group and item.work_group != group:
             rows.append({"kind": "group", "label": item.work_group})
         group = item.work_group or group
         work_days = days.get(item.activity_code, [])
+        counted = [day for day in work_days if day.log_date <= as_of]
+        basis = None if not counted else "measured" if all(d.measured for d in counted) else "estimated" if not any(d.measured for d in counted) else "mixed"
+        if basis:
+            basis_counts[basis] += 1
         previous = actual_percent_on(work_days, previous_end) / 100
         now = actual_percent_on(work_days, as_of) / 100
         shares = {"previous": previous, "this_period": now - previous, "to_date": now}
@@ -159,13 +166,13 @@ def swa(items: list[BoqItem], progress: ProjectProgress, first: date, as_of: dat
             "kind": "item", "item_no": item.item_no, "activity_code": item.activity_code, "description": item.description,
             "unit": item.unit or "", "quantity": item.quantity or 0.0, "unit_cost": unit_cost, "amount": amount, "weight": weight,
             "qty": {key: (item.quantity or 0.0) * share for key, share in shares.items()},
-            "percent": percent, "cost": cost,
+            "percent": percent, "cost": cost, "basis": basis,
         })
         totals["weight"] += weight
         for key in ("previous", "this_period", "to_date", "balance"):
             totals["percent"][key] += percent[key]
             totals["cost"][key] += cost[key]
-    return {"rows": rows, "totals": totals}
+    return {"rows": rows, "totals": totals, "basis": basis_counts}
 
 
 def build_monthly_report(

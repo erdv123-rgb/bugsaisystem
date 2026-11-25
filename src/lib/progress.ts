@@ -14,6 +14,9 @@ export type LineLink = {
   completed: boolean;
   /** The code is no longer in the PERT-CPM (kept, not counted). */
   activity_missing: boolean;
+  /** The quantity done that day, in unit (the activity's PERT-CPM unit); null: estimated from the work day. */
+  quantity?: number | null;
+  unit?: string | null;
   entered_by: string;
   entered_at: string;
   updated_by: string;
@@ -49,7 +52,11 @@ export type LogbookLine = {
   match_failed: boolean;
 };
 
-export type LinkableActivity = { code: string; description: string; work_group: string | null; planned_start: string; planned_finish: string };
+export type LinkableActivity = {
+  code: string; description: string; work_group: string | null; planned_start: string; planned_finish: string;
+  /** The PERT-CPM quantity and unit (the quantity done on a line is entered in this unit). */
+  unit?: string | null; quantity?: number | null;
+};
 
 export type LogbookLinks = {
   logbook_id: string;
@@ -299,8 +306,24 @@ export function lineState(line: Pick<LogbookLine, "link" | "match">): string {
 
 /** The request body approving a line as work on an activity (optionally its stated completion).
  *  A line that is not PERT-CPM work is rejected instead. */
-export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { code: string; completed: boolean }) {
-  return { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
+export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { code: string; completed: boolean; quantity?: number | null }) {
+  const body = { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
+  // The quantity done that day (measured progress); left out: estimated from the work day.
+  return choice.quantity === undefined || choice.quantity === null ? body : { ...body, quantity: choice.quantity };
+}
+
+/** The typed quantity done: null when blank, or a message when it is not a number of 0 or more. */
+export function quantityInput(text: string): { ok: true; value: number | null } | { ok: false; message: string } {
+  const cleaned = text.replace(/,/g, "").trim();
+  if (cleaned === "") return { ok: true, value: null };
+  const value = Number(cleaned);
+  return Number.isFinite(value) && value >= 0 ? { ok: true, value } : { ok: false, message: "Enter the quantity done as a number (0 or more), or leave it blank." };
+}
+
+/** "45 sq.m. done" / "estimated from the work day" for an approved line. */
+export function quantityLabel(link: Pick<LineLink, "quantity" | "unit"> | null): string {
+  if (!link || link.quantity === null || link.quantity === undefined) return "estimated from the work day (no quantity entered)";
+  return `${link.quantity.toLocaleString("en-US", { maximumFractionDigits: 3 })}${link.unit ? ` ${link.unit}` : ""} done (measured)`;
 }
 
 /** "Approve all proposed": the lines whose AI match is at or above the threshold and still waits

@@ -248,7 +248,6 @@ from rag_backend.services.dss_documents import (
     generate_daily,
     letter_closing,
     letter_header,
-    long_date,
     letter_text,
     subject_for,
     without_citations,
@@ -256,7 +255,6 @@ from rag_backend.services.dss_documents import (
 from rag_backend.services.project_retriever import ProjectRecordRetriever, RecordScope, scope_for_account
 from rag_backend.services.project_records import concern_rows
 from rag_backend.services.boq import BOQ_SOURCE, boq_items, project_cost
-from rag_backend.services.executive_report import BEFORE_START as EXECUTIVE_BEFORE_START, FUTURE_DATE as EXECUTIVE_FUTURE_DATE, build_executive_report
 from rag_backend.services.monthly_reports import (
     BEFORE_START_MONTH,
     FUTURE_MONTH,
@@ -2424,50 +2422,6 @@ async def send_dss_document(
     return await _dss_response(document, project, current_user, db_session)
 
 
-# --- Executive Report (Memoranda) ------------------------------------------------------------
-# Built by code (services/executive_report.py), no AI, on request and not saved: the project's
-# planned % as of the date with the ACTUAL % taken from the SWA (the same SWA as the Monthly
-# Progress Report), the contract time, the SWA's cost columns, the work groups and the activities
-# needing attention. Only the manager (like the memoranda); the page downloads it as DOCX or PDF.
-
-
-@router.get("/projects/{project_id}/executive-report")
-async def get_executive_report(
-    project_id: uuid.UUID,
-    as_of: str | None = None,
-    recipient_id: uuid.UUID | None = None,
-    current_user: CurrentUser = Depends(require_dss_viewer),
-    db_session: AsyncSession = Depends(get_db_session),
-) -> dict:
-    """The report as of a date (default today), with the same letter head and closing as the
-    memoranda: addressed to the chosen contractor member (else the only one, else none yet)."""
-    project = await _accessible_project(project_id, current_user, db_session)
-    today = local_time.today()
-    try:
-        day = date.fromisoformat(as_of.strip()) if as_of else today
-    except ValueError:
-        raise HTTPException(status_code=422, detail="Enter the report date as YYYY-MM-DD.") from None
-    if day > today:
-        raise HTTPException(status_code=422, detail=EXECUTIVE_FUTURE_DATE)
-    if day < project.start_date:
-        raise HTTPException(status_code=422, detail=EXECUTIVE_BEFORE_START)
-    progress, _, _ = await load_project_progress(project, db_session, day)
-    if progress is None:
-        raise HTTPException(status_code=422, detail=NO_SCHEDULE)
-    latest = await ContractChangeRepository(db_session).latest(project.id)
-    report = build_executive_report(
-        await _report_project(project, db_session), day, await boq_items(project, db_session), progress,
-        _contract_values(latest) if latest else ContractValues(),
-    )
-    recipient = await _contractor_member(project, recipient_id, db_session) if recipient_id else await _default_recipient(project, db_session)
-    subject = f"Executive Report as of {long_date(day)}"
-    header = letter_header(
-        project_name=project.name, project_code=project.project_code, recipient_name=recipient.name if recipient else None,
-        has_recipient=False, issued=today, subject=subject,
-    )
-    return report | {"subject": subject, "header": header, "closing": _memorandum_closing()}
-
-
 # --- Weekly Accomplishment Report (SD-ECO-ECO-009, Stage 6) ---------------------------------
 # Built by code (services/weekly_reports.py), no AI: the week's verified logbook data comes from
 # the project records through the retriever's exact filters (for_weekly_report), the project
@@ -3530,6 +3484,7 @@ def _link_response(link: LogbookLineLink, codes: set[str]) -> LineLinkResponse:
     return LineLinkResponse(
         id=str(link.id), link_type=link.link_type, activity_code=link.activity_code, completed=bool(link.completed),
         activity_missing=link.link_type == "activity" and link.activity_code not in codes,
+        quantity=link.quantity, unit=link.unit,
         entered_by=link.entered_by, entered_at=link.entered_at, updated_by=link.updated_by, updated_at=link.updated_at,
     )
 
@@ -3573,6 +3528,7 @@ async def _links_response(logbook: DailyLogbook, db_session: AsyncSession) -> Lo
             LinkableActivityResponse(
                 code=activity.code, description=activity.description, work_group=activity.work_group,
                 planned_start=activity.planned_start, planned_finish=activity.planned_finish,
+                unit=activity.unit, quantity=activity.quantity,
             )
             for activity in activities
         ],
@@ -3803,8 +3759,11 @@ async def _prepare_line_links(
             raise refuse(422, f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
         if payload.completed and not states_hint("completed", lines[key]):
             raise refuse(422, "The line does not say that the activity was completed, so it cannot be approved as completed.")
+        if payload.quantity is not None and not activity.quantity:
+            raise refuse(422, f"Activity {activity.code} has no quantity in the PERT-CPM, so a quantity done cannot be counted. Leave it blank.")
         values: dict = {
-            "link_type": "activity", "activity_code": activity.code, "quantity": None, "unit": None, "percent": None, "completed": payload.completed,
+            "link_type": "activity", "activity_code": activity.code, "quantity": payload.quantity,
+            "unit": activity.unit if payload.quantity is not None else None, "percent": None, "completed": payload.completed,
         }
         checked.append((key, values))
 
@@ -4005,9 +3964,12 @@ async def refresh_progress_statuses(project_ids: list[uuid.UUID], db_session: As
 
 
 def _approved(link: LogbookLineLink) -> ApprovedMatch:
-    """An activity link is an approved match: its logbook date is a work day of the activity. A
-    quantity or percent typed on links saved before is kept but not counted."""
-    return ApprovedMatch(activity_code=link.activity_code or "", log_date=link.log_date, line_text=link.line_text, completed=bool(link.completed))
+    """An activity link is an approved match: its logbook date is a work day of the activity, with
+    the quantity done that day when the site engineer entered it (measured progress)."""
+    return ApprovedMatch(
+        activity_code=link.activity_code or "", log_date=link.log_date, line_text=link.line_text, completed=bool(link.completed),
+        quantity=link.quantity, percent=link.percent,
+    )
 
 
 async def load_project_progress(project: Project, db_session: AsyncSession, as_of: date) -> tuple[ProjectProgress | None, int, date | None]:

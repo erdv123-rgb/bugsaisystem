@@ -130,8 +130,10 @@ async def test_bad_batches_are_refused(client, people, project_id, model) -> Non
     assert twice.status_code == 422 and "listed more than once" in twice.json()["detail"]
     unknown = await put([line(0, link_type="activity", activity_code="Z9")])
     assert unknown.status_code == 422 and '"Z9" is not one of its codes' in unknown.json()["detail"]
-    typed = await put([line(0, link_type="activity", activity_code="A1", quantity=20)])
-    assert typed.status_code == 422  # nothing is typed in any more
+    negative = await put([line(0, link_type="activity", activity_code="A1", quantity=-1)])
+    assert negative.status_code == 422  # the quantity done is 0 or more
+    typed_percent = await put([line(0, link_type="activity", activity_code="A1", percent=10)])
+    assert typed_percent.status_code == 422  # a percent is not typed in
     assert (await put([])).status_code == 422
     for username in ("ana", "pedro"):  # only the project's site engineer approves matches
         assert (await put([line(0, **a1)], people["headers"][username])).status_code == 403, username

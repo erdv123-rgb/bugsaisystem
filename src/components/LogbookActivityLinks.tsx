@@ -20,6 +20,8 @@ import {
   matchingView,
   parseLogbookLinks,
   proposedBatch,
+  quantityInput,
+  quantityLabel,
 } from "@/lib/progress";
 import type { LogbookLine, LogbookLinks } from "@/lib/progress";
 import "@/styles/dashboards/project-progress.css";
@@ -40,7 +42,9 @@ const json = (method: string, body: unknown): RequestInit => ({ method, headers:
 // read again every few seconds). A match is only a proposal: the site engineer
 // approves it, chooses another activity, or rejects it (also for a line that is not PERT-CPM
 // work, e.g. housekeeping). Only an approved match counts: the logbook date becomes a work day of the activity.
-// Nothing is typed in, and the logbook itself never changes.
+// With it the site engineer enters the quantity done that day (in the activity's PERT-CPM unit):
+// the SWA then counts the measured quantity; left blank, the work day is an estimate. The logbook
+// itself never changes.
 export default function LogbookActivityLinks({ projectId, initial, canEdit }: Props) {
   const router = useRouter();
   const [links, setLinks] = useState(initial);
@@ -48,6 +52,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   // proposal, also when new proposals arrive while they work.
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [completions, setCompletions] = useState<Record<string, boolean>>({});
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
@@ -72,6 +77,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   }, [matching.running, projectId, links.logbook_id, router]);
 
   const choiceOf = (line: LogbookLine) => choices[lineKey(line)] ?? initialChoice(line);
+  const quantityOf = (line: LogbookLine) => quantities[lineKey(line)] ?? (line.link?.quantity !== null && line.link?.quantity !== undefined ? String(line.link.quantity) : "");
   const completedOf = (line: LogbookLine) => completions[lineKey(line)] ?? (line.link?.completed ?? line.match?.status_hint === "completed");
   const clearProblem = (key: string) => setProblems((current) => ({ ...current, [key]: "" }));
 
@@ -95,6 +101,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
     const reset = (current: Record<string, unknown>) => Object.fromEntries(Object.entries(current).filter(([key]) => !changedKeys.includes(key)));
     setChoices((current) => reset(current) as Record<string, string>);
     setCompletions((current) => reset(current) as Record<string, boolean>);
+    setQuantities((current) => reset(current) as Record<string, string>);
     router.refresh();
     return true;
   }
@@ -103,7 +110,9 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
     const key = lineKey(line);
     const choice = choiceOf(line);
     if (!choice) return setProblems((current) => ({ ...current, [key]: "Choose the PERT-CPM activity of this line, or reject the match." }));
-    const body = buildLinkBody(line, { code: choice, completed: line.states_completion && completedOf(line) });
+    const quantity = quantityInput(quantityOf(line));
+    if (!quantity.ok) return setProblems((current) => ({ ...current, [key]: quantity.message }));
+    const body = buildLinkBody(line, { code: choice, completed: line.states_completion && completedOf(line), quantity: quantity.value });
     void send(key, [key], logbookLinksUrl(projectId, links.logbook_id), json("PUT", body), "The line could not be saved.");
   }
 
@@ -176,7 +185,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                   <p className="pg-line-state">
                     <strong>{lineState(line)}</strong>
                     {line.link?.activity_missing && <em> — activity no longer in the PERT-CPM (kept, not counted)</em>}
-                    {line.link && <span> · by {line.link.updated_by}</span>}
+                    {line.link && <span> · {quantityLabel(line.link)} · by {line.link.updated_by}</span>}
                   </p>
                   {match && (
                     <p className="pg-match">
@@ -195,6 +204,19 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                           {links.activities.map((item) => <option key={item.code} value={item.code}>{item.code} — {item.description}</option>)}
                         </select>
                       </label>
+                      {choice !== "" && (
+                        <label className="pg-quantity">
+                          <span>Quantity done this day{byCode.get(choice)?.unit ? ` (${byCode.get(choice)?.unit})` : ""}</span>
+                          <input
+                            inputMode="decimal"
+                            value={quantityOf(line)}
+                            onChange={(event) => { setQuantities((current) => ({ ...current, [key]: event.target.value })); clearProblem(key); }}
+                            placeholder={byCode.get(choice)?.quantity ? `of ${byCode.get(choice)?.quantity?.toLocaleString("en-US")} in the PERT-CPM` : "no PERT-CPM quantity"}
+                            disabled={busy !== "" || !byCode.get(choice)?.quantity}
+                          />
+                          <small>Measured on site; leave blank to count the day as an estimate.</small>
+                        </label>
+                      )}
                       {line.states_completion && choice !== "" && (
                         <label className="pg-check">
                           <input type="checkbox" checked={completedOf(line)} onChange={(event) => setCompletions((current) => ({ ...current, [key]: event.target.checked }))} disabled={busy !== ""} />

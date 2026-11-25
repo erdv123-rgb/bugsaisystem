@@ -294,3 +294,17 @@ async def test_only_the_manager_deletes_a_report_and_the_contract_changes_stay(c
     assert (actor, target, details["mpr_no"]) == ("ana", first["id"], 1)
     again = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
     assert again["content"]["statement"]["revised_contract_amount"] == 17000  # later reports still start from it
+
+
+def test_the_generated_swa_counts_the_quantities_measured_on_the_site_logs() -> None:
+    """A1 (50 cu.m., 10 days): 30 cu.m. measured on 03-30, then a day without a quantity (one tenth):
+    70% done, partly measured; B2 never worked on."""
+    matches = [ApprovedMatch("A1", date(2026, 3, 30), quantity=30), ApprovedMatch("A1", date(2026, 4, 1))]
+    items = [BoqItem("801", "Excavation", "cu.m.", 50, 150, 7500, "A1", None), BoqItem("1027", "Plastering", "l.s.", 1, 2500, 2500, "B2", None)]
+    result = swa(items, progress_on(date(2026, 4, 30), matches), date(2026, 4, 1), date(2026, 4, 30))
+    a1, b2 = result["rows"]
+    assert a1["qty"] == pytest.approx({"previous": 30, "this_period": 5, "to_date": 35})  # 30 measured + one tenth of 50
+    assert (a1["basis"], b2["basis"]) == ("mixed", None)
+    assert result["basis"] == {"measured": 0, "estimated": 0, "mixed": 1}
+    only_measured = swa(items, progress_on(date(2026, 4, 30), matches[:1]), date(2026, 4, 1), date(2026, 4, 30))
+    assert only_measured["rows"][0]["basis"] == "measured" and only_measured["rows"][0]["qty"]["to_date"] == pytest.approx(30)
