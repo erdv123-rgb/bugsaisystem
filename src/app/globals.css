@@ -1,32 +1,46 @@
 /* Truly global styles only: design tokens and base HTML elements.
+   Look (2026-11-27): light page, white rounded cards, dark green + yellow brand colours.
+   Previously Georgia serif on a blurred photo; public/images/background.jpg is no longer used.
    Shared components: src/styles/components.css. Sign-in page: src/styles/auth/login.css.
    Role dashboards: src/styles/dashboards/<role>.css. */
 
 @import "tailwindcss";
 
 :root {
-  --ink: #16231f;
-  --muted: #60706a;
-  --paper: #f3f5ef;
-  --panel: #fffef9;
-  --line: #d8dfd5;
-  --accent: #e06d45;
+  /* Brand palette (dark green, green, yellow, cream), as in the geometric banner. */
+  --brand-dark: #0b3d2e;
+  --brand: #1f5c35;
+  --brand-mid: #2e8b57;
+  --brand-yellow: #f2c230;
+  --brand-cream: #faf0cf;
+
+  --ink: #14241d;
+  --muted: #5f6f68;
+  --paper: #eef0ea;
+  --panel: #ffffff;
+  --line: #e1e6de;
+  --accent: #1f5c35;
+  --radius-card: 20px;
+  --shadow-card: 0 1px 2px rgba(20, 36, 29, 0.04), 0 8px 24px -14px rgba(20, 36, 29, 0.18);
 
   /* Buttons: one look everywhere, white with the site's dark green (shared rule in
      src/styles/components.css). Only "Delete project" is red (project-deletion.css). */
   --button-bg: #fff;
-  --button-line: #306844;
-  --button-ink: #1f4a30;
+  --button-line: #1f5c35;
+  --button-ink: #0b3d2e;
   --button-hover: #e6f0e8;
 
-  /* Text placed directly on the darkened page background (not inside a card). */
-  --on-image: #ffffff;
-  --on-image-muted: rgba(255, 255, 255, 0.86);
-  --accent-on-image: #ffb08f;
+  /* Text placed directly on the page background (not inside a card). The page is light now,
+     so these are the normal dark text colours. */
+  --on-image: var(--ink);
+  --on-image-muted: var(--muted);
+  --accent-on-image: var(--brand);
 
   /* Sticky site header (src/styles/header.css). */
   --header-bg: #fbf1cf;
   --header-line: #e6d6a3;
+
+  --font-sans: "Segoe UI", ui-sans-serif, system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
 * {
@@ -39,39 +53,12 @@ body {
   margin: 0;
 }
 
+/* A plain light page (no photo): white cards on a pale grey-green background. */
 body {
-  /* Shown only if the background image cannot load. */
   background-color: var(--paper);
   color: var(--ink);
-  font-family: Georgia, "Times New Roman", serif;
-}
-
-/* Page background for every page, in layers:
-   1-2. body::before  the photo (public/images/background.jpg), blurred by CSS only
-   3.   body::after   dark see-through overlay for readable text
-   4.   page content  normal flow, above both layers and never blurred
-   5.   site header   sticky, above everything (z-index in header.css)
-   Both layers are position: fixed, so the background stays put while the page scrolls
-   (this also works on mobile browsers, unlike background-attachment: fixed). */
-body::before,
-body::after {
-  content: "";
-  pointer-events: none;
-  position: fixed;
-}
-
-body::before {
-  /* Extends past the screen edges so the blur has no faded border. */
-  inset: -40px;
-  z-index: -2;
-  background: url("/images/background.jpg") center / cover no-repeat;
-  filter: blur(8px);
-}
-
-body::after {
-  inset: 0;
-  z-index: -1;
-  background: linear-gradient(rgba(10, 18, 15, 0.55), rgba(10, 18, 15, 0.68));
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
 
 button,
@@ -82,8 +69,10 @@ textarea {
 }
 
 h1 {
-  font-size: clamp(2.7rem, 7vw, 5.8rem);
-  line-height: 0.95;
+  font-size: clamp(1.9rem, 3.2vw, 2.4rem);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
   margin: 0;
   max-width: 780px;
 }
@@ -108,10 +97,18 @@ select,
 textarea {
   background: #fff;
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: 10px;
   color: var(--ink);
   padding: 12px;
   width: 100%;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  border-color: var(--brand-mid);
+  box-shadow: 0 0 0 3px var(--button-hover);
+  outline: none;
 }
 
 textarea {
@@ -122,9 +119,10 @@ textarea {
 button {
   background: var(--button-bg);
   border: 1px solid var(--button-line);
-  border-radius: 6px;
+  border-radius: 10px;
   color: var(--button-ink);
   cursor: pointer;
+  font-weight: 600;
   padding: 13px 16px;
 }
 
@@ -135,6 +133,6 @@ button:disabled {
 
 @media (max-width: 720px) {
   h1 {
-    font-size: 3.4rem;
+    font-size: 1.8rem;
   }
 }

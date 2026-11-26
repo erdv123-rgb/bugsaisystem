@@ -1,10 +1,3 @@
-"""Daily Construction Logbook OCR: upload, extraction checks, suggestions, review, verification and access.
-
-Gemini (reading the scan) is replaced by a fake, so no test calls a real API. Accounts (from
-test_project_members): maria admin, ana manager, juan/rosa site engineers, pedro contractor,
-nobody pending.
-"""
-
 import base64
 import json
 import math
@@ -614,7 +607,7 @@ async def test_only_a_busy_or_slow_model_tries_the_fallback(client, people, proj
 
 
 @pytest.mark.parametrize("slow", ["our-limit", "google-504"])
-async def test_a_model_that_does_not_answer_in_time_is_replaced_once_by_the_fallback(client, people, project_id, storage, session_factory, slow) -> None:  # noqa: F811
+async def test_a_model_that_does_not_answer_in_time_is_tried_once_more_then_replaced_by_the_fallback(client, people, project_id, storage, session_factory, slow) -> None:  # noqa: F811
     fallback = FakeFallback(sample_answer())
     if slow == "our-limit":
         fake = FakeModel(sample_answer(), delay=0.5)  # would answer, but after the 0.05 s limit
@@ -625,8 +618,35 @@ async def test_a_model_that_does_not_answer_in_time_is_replaced_once_by_the_fall
     response = await upload(client, people["headers"]["juan"], project_id)
     assert response.status_code == 201, response.text
     assert response.json()["extraction_model"] == "gemini-4-hydrogen"
-    assert len(fake.calls) == 1 and len(fallback.calls) == 1  # one attempt each
+    assert len(fake.calls) == 2 and len(fallback.calls) == 1  # the main model twice, then the fallback once
     assert await counts(session_factory) == (1, 1)
+
+
+async def test_a_slow_model_that_answers_on_the_second_try_reads_the_scan(monkeypatch) -> None:
+    fallback = FakeFallback(sample_answer())
+    reader = LogbookReader(FakeModel(sample_answer()), model_name="gemini-3.8-flash", timeout_seconds=0.05, fallback=fallback)
+    calls = {"n": 0}
+    original = logbook_extraction.call_with_schema
+
+    async def first_times_out(*args, **kwargs):  # Google's 504 on the first call, an answer on the second
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise GeminiCallError(DeadlineExceeded("Deadline expired"))
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(logbook_extraction, "call_with_schema", first_times_out)
+    _, name = await reader.read_with_model(b"scan", "png")
+    assert name == "gemini-3.8-flash" and calls["n"] == 2
+    assert fallback.calls == []  # the fallback was not needed
+
+
+async def test_a_busy_model_is_not_tried_twice() -> None:
+    fallback = FakeFallback(sample_answer())
+    fake = FakeModel(overloaded())
+    reader = LogbookReader(fake, model_name="gemini-3.8-flash", fallback=fallback)
+    _, name = await reader.read_with_model(b"scan", "png")
+    assert name == "gemini-4-hydrogen"
+    assert len(fake.calls) == 1 and len(fallback.calls) == 1
 
 
 async def test_gemini_is_busy_when_the_fallback_also_fails_after_a_timeout(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
@@ -970,6 +990,11 @@ def test_suggestions_are_kept_beside_the_value_only_on_free_text() -> None:
         activities=[
             LlmActivity(category="Civil/ Structural Works", text=t("Pourng of conc. ftg.", 0.9, suggestion="Pouring of concrete footing")),
             LlmActivity(category="Civil/ Structural Works", text=t("Installation of RSB", suggestion="Installation of RSB")),  # same: no suggestion
+            LlmActivity(category="Civil/ Structural Works", text=t("TILE  WORKS", suggestion="Tile Works")),  # only case and spacing: no suggestion
+            LlmActivity(category="Civil/ Structural Works", text=t("tie - works", suggestion="Tie works")),  # only punctuation
+            LlmActivity(category="Electrical Works", text=t("wire & wiring devices", suggestion="Wire and wiring devices")),  # only & / and
+            LlmActivity(category="Civil/ Structural Works", text=t("Steel Scaffoldings", suggestion="Steel Scaffolding")),  # only the plural
+            LlmActivity(category="Civil/ Structural Works", text=t("Piling CHB", suggestion="Piling Concrete Hollow Block")),  # an abbreviation: kept
             LlmActivity(category="Electrical Works", text=t("", 0.2, suggestion="Conduit installation")),  # nothing read: no suggestion
         ],
         concerns=[LlmConcern(label="Issues/ Risk:", text=t("Afternoon rain", suggestion="  "))],
@@ -980,6 +1005,12 @@ def test_suggestions_are_kept_beside_the_value_only_on_free_text() -> None:
     assert data["activities"] == {"Civil/ Structural Works": [
         {"value": "Pourng of conc. ftg.", "confidence": 0.9, "suggestion": "Pouring of concrete footing"},  # value kept exactly as written
         {"value": "Installation of RSB", "confidence": 0.95},
+        {"value": "TILE WORKS", "confidence": 0.95},
+        {"value": "tie - works", "confidence": 0.95},
+        {"value": "Steel Scaffoldings", "confidence": 0.95},
+        {"value": "Piling CHB", "confidence": 0.95, "suggestion": "Piling Concrete Hollow Block"},
+    ], "Electrical Works": [
+        {"value": "wire & wiring devices", "confidence": 0.95},
     ]}
     assert data["concerns"] == {"Issues/ Risk:": {"value": "Afternoon rain", "confidence": 0.95}}
     # A suggestion never counts as a confirmation: confidence still decides what must be reviewed.
@@ -988,6 +1019,19 @@ def test_suggestions_are_kept_beside_the_value_only_on_free_text() -> None:
     for schema in (LlmValue, LlmWeatherSlot, LlmManpower, LlmEquipment, LlmVisitor):
         assert "suggestion" not in schema.model_fields
         assert all(field.annotation is not LlmText for field in schema.model_fields.values())
+
+
+def test_a_number_under_others_is_not_a_role_and_gets_no_suggestion() -> None:
+    """Only "12" written on the Others (Specify) row: the number, an empty role to fill in, no guessed role."""
+    answer = sample_answer(
+        manpower_others=[LlmManpowerOther(name=t("12", suggestion="Helper"), count=v("12"))],
+        equipment_others=[LlmEquipmentOther(name=t("1", suggestion="Generator"), status=v("✓"), units=v("1"))],
+    )
+    data, issues = validate_extraction(answer, log_date=date(2026, 4, 15))
+    assert data["manpowerOthers"] == [{"name": {"value": "", "confidence": 0.0}, "count": {"value": "12", "confidence": 0.95}}]
+    assert data["equipmentOthers"][0]["name"] == {"value": "", "confidence": 0.0}
+    assert "Manpower others row 1 (role)" in values_needing_review(data)
+    assert any("without a role" in issue for issue in issues)
 
 
 def test_concerns_read_in_parts_join_their_suggestions() -> None:

@@ -29,9 +29,11 @@
 
 .doc-controls { align-items: center; color: var(--on-image); display: flex; flex-wrap: wrap; font-family: ui-sans-serif, system-ui, sans-serif; gap: 12px 20px; margin: 20px 0; }
 .doc-switch { display: inline-flex; }
-.doc-switch button { background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .5); color: var(--on-image); padding: 8px 14px; }
+.doc-switch button { background: #fff; border: 1px solid var(--line); border-radius: 0; color: var(--on-image); padding: 8px 14px; }
+.doc-switch button:first-child { border-radius: 10px 0 0 10px; }
+.doc-switch button:last-child { border-radius: 0 10px 10px 0; }
 .doc-switch button + button { border-left: 0; }
-.doc-switch button[aria-pressed="true"] { background: var(--header-bg); color: var(--ink); }
+.doc-switch button[aria-pressed="true"] { background: var(--brand-dark); border-color: var(--brand-dark); color: #fff; }
 .doc-controls .doc-toggle { align-items: center; color: var(--on-image); display: inline-flex; font-size: .9rem; font-weight: 400; gap: 8px; letter-spacing: 0; }
 .doc-toggle input { accent-color: var(--accent); height: 16px; width: 16px; }
 .doc-controls > button { padding: 9px 14px; }

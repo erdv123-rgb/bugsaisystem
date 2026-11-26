@@ -26,11 +26,14 @@ export default async function SiteEngineerDashboard() {
       username={data.username}
       role={data.role}
     >
-      {/* Alerts for the projects the site engineer is assigned to. */}
-      <div className="md-stack">
-        <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
+      {/* Projects on the left, Alerts on the right (one column, Alerts first, on narrow screens). */}
+      <div className="home-layout">
+        <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} logbookUpload />
+        {/* Alerts for the projects the site engineer is assigned to. */}
+        <div className="md-stack">
+          <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
+        </div>
       </div>
-      <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} logbookUpload />
     </DashboardShell>
   );
 }

@@ -243,11 +243,13 @@ def build_system_prompt(glossary: list[tuple[str, str]], *, source: str = "scan"
         + weather
         + "- manpower: the number written in the 'No.' column of an official row. Official rows:\n"
         f"{_bullets(MANPOWER_ROLES)}\n"
-        "- manpower_others: roles written under 'Others (Specify):' with their number.\n"
+        "- manpower_others: roles written under 'Others (Specify):' with their number. When only a number is "
+        "written there, give the number with an empty name; never guess or suggest a role that is not written.\n"
         "- equipment: official rows that have a status mark or a number of units. Status: operational (✓), "
         "breakdown (x), not_applicable (N/A), idle (status box blank but units written). Official rows:\n"
         f"{_bullets(EQUIPMENT_TYPES)}\n"
-        "- equipment_others: equipment written under 'Others (Specify):' with status and units.\n"
+        "- equipment_others: equipment written under 'Others (Specify):' with status and units. When no name is "
+        "written, leave the name empty; never guess or suggest one.\n"
         "- activities: each handwritten line of the Construction Activities blocks, one item per line, with its block:\n"
         f"{_bullets(ACTIVITY_CATEGORIES)}\n"
         "- visitors: each filled row of Visitors On-Site (name, position/designation, company, ticked gender "
@@ -255,7 +257,10 @@ def build_system_prompt(glossary: list[tuple[str, str]], *, source: str = "scan"
         f"- concerns: the text written beside each Project Concerns label: {', '.join(CONCERN_LABELS)}\n\n"
         "Suggestions (only for the activities text, the concerns text and the names under 'Others (Specify)'): when "
         "the written text has a spelling mistake or a construction abbreviation, put the corrected text, with the "
-        "abbreviations written out, in suggestion. The value always stays exactly as written. Keep the meaning; "
+        "abbreviations written out, in suggestion. The value always stays exactly as written. Keep the writer's "
+        "letter case (text written in capitals stays in capitals), punctuation, '&', singular or plural and word "
+        "order, and never suggest a change of only these or a rewording of correct text (for example 'Roughing Ins' "
+        "stays as written). Keep the meaning; "
         "never change numbers, measurements, codes or names. Leave suggestion empty when nothing needs correcting, "
         "when the text is unreadable, or when you are not sure what was meant. Construction abbreviations used on "
         "these sites (term: meaning):\n"
@@ -369,6 +374,11 @@ class LogbookReader:
         resting = lambda item: self._resting_until.get(self.model_name if item is None else item.model, 0.0) > now  # noqa: E731
         return [item for item in candidates if not resting(item)] + [item for item in candidates if resting(item)]
 
+    def _time_for_retry(self, started: float) -> bool:
+        """Enough of the budget left for a second full try of the main model and then one fallback."""
+        remaining = READING_BUDGET_SECONDS - (time.monotonic() - started)
+        return remaining >= self.timeout_seconds + MIN_FALLBACK_SECONDS
+
     async def read_with_model(self, content: bytes, extension: str) -> tuple[LlmLogbook, str]:
         """The answer and the name of the model that read it (stored with the logbook)."""
         mime_type = SCAN_MEDIA_TYPES.get(extension.lower())
@@ -384,7 +394,10 @@ class LogbookReader:
         started = time.monotonic()
         failures: list[str] = []
         last_error: BaseException | None = None
-        for item in self._order():
+        queue = self._order()
+        main_retried = False
+        while queue:
+            item = queue.pop(0)
             name = self.model_name if item is None else item.model
             remaining = READING_BUDGET_SECONDS - (time.monotonic() - started)
             if failures and remaining < MIN_FALLBACK_SECONDS:
@@ -406,6 +419,13 @@ class LogbookReader:
                     if not busy and not (timed_out and self.fallbacks):
                         raise LogbookExtractionUnavailableError(str(error) or type(error).__name__) from error
                     reason = "is busy (503/429)" if busy else f"did not answer within {min(self.timeout_seconds, remaining):.0f} s"
+                    # A slow main model often answers on a second try, and it reads the weather clock
+                    # better than the fallbacks: one more try before them, while time is left for both.
+                    if timed_out and not busy and not main_retried and self._time_for_retry(started):
+                        main_retried = True
+                        failures.append(f"{name} {reason}")
+                        queue.insert(0, None)
+                        continue
                 else:
                     reason = f"failed: {error or type(error).__name__}"
                 failures.append(f"{name} {reason}")
@@ -474,10 +494,37 @@ def _value(item: LlmValue | None, limit: int = MAX_TEXT) -> dict:
     return {"value": clean_text(item.value, limit), "confidence": clean_confidence(item.confidence)}
 
 
+_PUNCTUATION = re.compile(r"[^\w\s]")
+
+
+def _wording(text: str) -> list[str]:
+    """The written words only: no letter case, spacing or punctuation, "&" read as "and", and a
+    plural "s" left off ("Tie - works", "tie works" and "Tie work" are the same wording)."""
+    words = _PUNCTUATION.sub(" ", text.casefold().replace("&", " and ")).split()
+    return [word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word for word in words]
+
+
+def same_but_case(first: str, second: str) -> bool:
+    """The same wording (_wording): a suggestion that only changes letter case, spacing,
+    punctuation, "&"/"and" or singular/plural is no correction."""
+    return _wording(first) == _wording(second)
+
+
+_LETTER = re.compile(r"[^\W\d_]")
+
+
+def has_letters(text: str) -> bool:
+    """Some written word: a value of only numbers or marks cannot be misspelt."""
+    return _LETTER.search(text) is not None
+
+
 def _with_suggestion(field: dict, suggestion: Any, limit: int) -> dict:
-    """The field with a suggestion, kept only when there is a value and the suggestion differs from it."""
+    """The field with a suggestion, kept only when the value has words in it and the suggestion
+    changes a word (a misspelling or an abbreviation written out). "TILE WORKS" -> "Tile Works",
+    "tie - works" -> "Tie works", "wire & wiring" -> "wire and wiring" and "Scaffoldings" ->
+    "Scaffolding" are no corrections, and "12" has nothing to correct."""
     suggested = clean_text(suggestion, limit)
-    if field["value"] and suggested and suggested != field["value"]:
+    if has_letters(field["value"]) and suggested and not same_but_case(suggested, field["value"]):
         return {**field, "suggestion": suggested}
     return {"value": field["value"], "confidence": field["confidence"]}
 
@@ -486,6 +533,13 @@ def _text(item: LlmText | None, limit: int = MAX_TEXT) -> dict:
     """A free-text value as read, with the model's suggested correction (if any) beside it."""
     field = _value(item, limit)
     return _with_suggestion(field, item.suggestion if item is not None else "", limit)
+
+
+def _other_name(item: LlmText | None) -> dict:
+    """A role or equipment name under 'Others (Specify)'. A "name" of only numbers is the number
+    column read as the name: no name was written, so it is left empty (and flagged) with no suggestion."""
+    name = _text(item, 100)
+    return name if has_letters(name["value"]) else {"value": "", "confidence": 0.0}
 
 
 def _flag(field: dict, cap: float = FLAGGED_CONFIDENCE) -> dict:
@@ -603,7 +657,7 @@ def validate_extraction(answer: LlmLogbook, *, log_date: date) -> tuple[dict, li
         data["manpower"][role] = _count(count, f"Manpower {role}", issues)
 
     for item in answer.manpower_others:
-        name, count = _text(item.name, 100), _value(item.count, 20)
+        name, count = _other_name(item.name), _value(item.count, 20)
         if not name["value"] and not count["value"]:
             continue
         if len(data["manpowerOthers"]) >= MAX_MANPOWER_OTHERS:
@@ -633,7 +687,7 @@ def validate_extraction(answer: LlmLogbook, *, log_date: date) -> tuple[dict, li
         }
 
     for item in answer.equipment_others:
-        name, units = _text(item.name, 100), _value(item.units, 20)
+        name, units = _other_name(item.name), _value(item.units, 20)
         if not name["value"] and not units["value"] and not clean_text(item.status.value):
             continue
         if len(data["equipmentOthers"]) >= MAX_EQUIPMENT_OTHERS:

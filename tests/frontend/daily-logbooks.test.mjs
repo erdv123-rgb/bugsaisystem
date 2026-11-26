@@ -248,6 +248,16 @@ describe("suggested corrections (spelling and construction abbreviations)", () =
   it("offers a suggestion only when it differs from what was written", () => {
     assert.equal(hasSuggestion(line), true);
     assert.equal(hasSuggestion({ value: "a", confidence: 1, suggestion: "a" }), false);
+    // Letter case and spacing alone are not a correction (older logbooks may still carry these).
+    assert.equal(hasSuggestion({ value: "TILE  WORKS", confidence: 1, suggestion: "Tile Works" }), false);
+    // Nor punctuation, "&" / "and" or singular / plural: only a changed word is a suggestion.
+    assert.equal(hasSuggestion({ value: "SCAFFOLDINGS", confidence: 1, suggestion: "Scaffolding" }), false);
+    assert.equal(hasSuggestion({ value: "tie - works", confidence: 1, suggestion: "Tie works" }), false);
+    assert.equal(hasSuggestion({ value: "wire & wiring devices", confidence: 1, suggestion: "Wire and wiring devices" }), false);
+    assert.equal(hasSuggestion({ value: "Piling CHB", confidence: 1, suggestion: "Piling Concrete Hollow Block" }), true);
+    assert.equal(hasSuggestion({ value: "Pumbling Roughing Ins", confidence: 1, suggestion: "Plumbing Roughing Ins" }), true);
+    // Only a number was read (no role written): nothing to correct, no guessed role.
+    assert.equal(hasSuggestion({ value: "12", confidence: 1, suggestion: "Helper" }), false);
     assert.equal(hasSuggestion({ value: "a", confidence: 1, suggestion: "  " }), false);
     assert.equal(hasSuggestion(read("a")), false);
     assert.equal(hasSuggestion(undefined), false);

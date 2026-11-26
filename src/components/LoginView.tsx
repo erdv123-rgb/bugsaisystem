@@ -6,7 +6,18 @@ import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
 import { authErrorMessage } from "@/lib/auth-errors";
 import { dashboardPathFor } from "@/lib/roles";
+import BrandLogo from "./BrandLogo";
+import LoginScene from "./LoginScene";
 import "@/styles/auth/login.css";
+
+// A small line icon at the start of a sign-in field (decorative: the field has its own label).
+function FieldIcon({ path }: { path: string }) {
+  return (
+    <svg className="login-field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d={path} />
+    </svg>
+  );
+}
 
 type SessionUser = { username: string; role: string };
 type PendingSetup = { username: string; email: string | null };
@@ -23,6 +34,7 @@ export default function LoginView() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loginName, setLoginName] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [loginStatus, setLoginStatus] = useState("");
   const [busy, setBusy] = useState<"login" | "setup" | null>(null);
 
@@ -115,17 +127,18 @@ export default function LoginView() {
 
   return (
     <main className="shell login-shell">
+      <LoginScene />
       {checked && setup && (
         <section className="auth-grid" aria-label="Create your password">
-          <div className="panel">
+          <div className="panel login-card">
             <div className="panel-heading">
               <div><h2>Create your password</h2><p>Google verified {setup.email ?? setup.username}. Create a password for your Construction System account. Do not use your Google password. You will sign in with your email and this password from now on.</p></div>
             </div>
             <form onSubmit={createPassword} className="form-stack">
               <label>New password<input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} autoComplete="new-password" minLength={10} /></label>
               <label>Confirm password<input type="password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} autoComplete="new-password" minLength={10} /></label>
-              <button type="submit" disabled={busy !== null}>{busy === "setup" ? "Creating account..." : "Create password"}</button>
-              <button type="button" disabled={busy !== null} onClick={cancelSetup}>Cancel</button>
+              <button type="submit" className="login-submit" disabled={busy !== null}>{busy === "setup" ? "Creating account..." : "Create password"}</button>
+              <button type="button" className="login-google" disabled={busy !== null} onClick={cancelSetup}>Cancel</button>
             </form>
             {loginStatus && <p className="status" role="status">{loginStatus}</p>}
           </div>
@@ -134,15 +147,44 @@ export default function LoginView() {
 
       {checked && !setup && (
         <section className="auth-grid" aria-label="Sign in">
-          <div className="panel">
-            <div className="panel-heading">
-              <div><h2>Sign in</h2><p>Use your email and Construction System password.{googleEnabled && " New here? Continue with Google to create your account."}</p></div>
+          <div className="panel login-card">
+            <div className="login-brand">
+              <BrandLogo />
+              <span>BUGSAI</span>
             </div>
+            <h2 className="login-title">Sign in</h2>
+            <p className="login-sub">Welcome back! Use your email and Construction System password.</p>
             <form onSubmit={signIn} className="form-stack">
-              <label>Email or username<input value={loginName} onChange={(event) => setLoginName(event.target.value)} autoComplete="username" maxLength={320} /></label>
-              <label>Password<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" /></label>
-              <button type="submit" disabled={busy !== null}>{busy === "login" ? "Signing in..." : "Sign in"}</button>
-              {googleEnabled && <button type="button" disabled={busy !== null} onClick={() => window.location.assign("/api/auth/google/start")}>Continue with Google</button>}
+              <label className="login-field">
+                <span className="login-sr">Email or username</span>
+                <FieldIcon path="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0" />
+                <input value={loginName} onChange={(event) => setLoginName(event.target.value)} autoComplete="username" maxLength={320} placeholder="Email or username" />
+              </label>
+              <label className="login-field">
+                <span className="login-sr">Password</span>
+                <FieldIcon path="M6 11h12v10H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3" />
+                <input type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" placeholder="Password" />
+                <button
+                  type="button"
+                  className="login-eye"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                  onClick={() => setShowPassword((shown) => !shown)}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+                    <circle cx="12" cy="12" r="3" />
+                    {!showPassword && <path d="M4 4l16 16" />}
+                  </svg>
+                </button>
+              </label>
+              <button type="submit" className="login-submit" disabled={busy !== null}>{busy === "login" ? "Signing in..." : "Sign in"}</button>
+              {googleEnabled && (
+                <>
+                  <p className="login-or"><span>New here?</span></p>
+                  <button type="button" className="login-google" disabled={busy !== null} onClick={() => window.location.assign("/api/auth/google/start")}>Continue with Google</button>
+                </>
+              )}
             </form>
             {loginStatus && <p className="status" role="status">{loginStatus}</p>}
           </div>

@@ -147,7 +147,10 @@ describe("dashboard alerts", () => {
     assert.match(card, /<h2>Alerts<\/h2>/);
     assert.doesNotMatch(card, /pd-card-sub/);
     assert.doesNotMatch(card, /across your projects|uploaded by contractors before managers took over/);
-    for (const label of ["Project", "Source", "Status", "Planned", "Actual", "Slippage", "Latest verified logbook", "Forecast date", "Condition"]) {
+    // The project is on the line under the title (always shown); the facts are under "Details".
+    assert.match(card, /<p className="md-alert-when">/);
+    assert.match(card, /<details className="md-alert-details">/);
+    for (const label of ["Source", "Status", "Planned", "Actual", "Slippage", "Latest verified logbook", "Forecast date", "Condition"]) {
       assert.match(card, new RegExp(`<dt>${label}</dt>`), label);
     }
     assert.match(card, /<Link href=\{`\/dashboard\/projects\/\$\{alert\.project_id\}`\}>\{alert\.project_name\}<\/Link> \(\{alert\.project_code\}\)/);

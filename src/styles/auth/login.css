@@ -1,15 +1,60 @@
-/* Sign-in page: only the sign-in (or "Create your password") panel, centred on the page,
-   horizontally and vertically. */
-.login-shell { align-items: center; box-sizing: border-box; display: flex; justify-content: center; min-height: 100vh; min-height: 100dvh; padding-bottom: 64px; padding-top: 64px; }
-.auth-grid { display: grid; width: min(100%, 520px); }
-@media (max-width: 720px) { .login-shell { padding-bottom: 40px; padding-top: 40px; } }
+/* Sign-in page: an animated construction drawing (components/LoginScene.tsx) fills the screen,
+   with soft brand-colour glows, and the sign-in (or "Create your password") card sits in the
+   middle as frosted glass. */
+.login-shell { align-items: center; box-sizing: border-box; display: flex; isolation: isolate; justify-content: center; max-width: none; min-height: 100vh; min-height: 100dvh; overflow: hidden; padding-bottom: 64px; padding-top: 64px; position: relative; }
+.login-shell::before { background: radial-gradient(40% 50% at 18% 20%, rgba(242, 194, 48, .38), transparent 70%), radial-gradient(45% 55% at 85% 85%, rgba(46, 139, 87, .30), transparent 70%), radial-gradient(35% 40% at 55% 50%, rgba(250, 240, 207, .9), transparent 75%), #f4f1e6; content: ""; inset: 0; position: fixed; z-index: -2; }
+.auth-grid { display: grid; position: relative; width: min(100%, 460px); z-index: 1; }
 
-/* Sign in, Continue with Google, Create password, Cancel: the shared button look at rest; on
-   hover, focus, press and while signing in (disabled) a solid green with white text instead of
-   the pale hover colour, which was hard to read here. */
-.login-shell .form-stack button { transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
-.login-shell .form-stack button:hover:not(:disabled),
-.login-shell .form-stack button:focus-visible,
-.login-shell .form-stack button:active,
-.login-shell .form-stack button:disabled { background: #306844; border-color: #306844; color: #fff; }
-.login-shell .form-stack button:disabled { opacity: .85; }
+/* The drawing behind the card. */
+.login-scene { height: 100%; inset: 0; position: fixed; width: 100%; z-index: -1; }
+.ls-cloud-a { animation: ls-drift 26s ease-in-out infinite alternate; }
+.ls-cloud-b { animation: ls-drift 34s ease-in-out infinite alternate-reverse; }
+.ls-hook { animation: ls-swing 5s ease-in-out infinite alternate; transform-box: view-box; transform-origin: 993px 205px; }
+/* The arm turns at the shoulder: the bottom-left corner of its own box. */
+.ls-wave { animation: ls-wave 1.4s ease-in-out infinite alternate; transform-box: fill-box; transform-origin: 0% 100%; }
+.ls-drum { animation: ls-rock 2.4s ease-in-out infinite alternate; transform-box: fill-box; transform-origin: center; }
+.ls-confetti { animation: ls-float 6s ease-in-out infinite alternate; }
+@keyframes ls-drift { from { transform: translateX(-40px); } to { transform: translateX(60px); } }
+@keyframes ls-swing { from { transform: rotate(-3deg); } to { transform: rotate(3deg); } }
+@keyframes ls-wave { from { transform: rotate(-18deg); } to { transform: rotate(14deg); } }
+@keyframes ls-rock { from { transform: rotate(-4deg); } to { transform: rotate(4deg); } }
+@keyframes ls-float { from { transform: translateY(-8px); } to { transform: translateY(10px); } }
+@media (prefers-reduced-motion: reduce) { .login-scene * { animation: none !important; } }
+
+/* Frosted glass card. */
+.login-card { -webkit-backdrop-filter: blur(7px) saturate(150%); backdrop-filter: blur(7px) saturate(150%); background: linear-gradient(160deg, rgba(255, 255, 255, .45), rgba(255, 255, 255, .18)); border: 1px solid rgba(255, 255, 255, .75); border-radius: 28px; box-shadow: 0 24px 60px -20px rgba(11, 61, 46, .35), inset 0 1px 0 rgba(255, 255, 255, .8); padding: 34px 36px 30px; }
+.login-card .panel-heading { min-height: 0; }
+.login-card .panel-heading h2 { font-size: 1.6rem; font-weight: 800; }
+.login-brand { align-items: center; color: var(--brand-dark); display: flex; font-size: 1rem; font-weight: 800; gap: 8px; justify-content: center; letter-spacing: .08em; }
+.login-brand .brand-logo { height: 30px; margin: 0; }
+.login-title { color: var(--brand-dark); font-size: 2.3rem; font-weight: 800; margin-top: 12px; text-align: center; }
+.login-card .login-sub { color: #3e4f47; font-size: .95rem; margin: 6px 0 0; text-align: center; }
+.login-card .form-stack { gap: 16px; margin-top: 26px; }
+
+/* Fields with an icon at the start (and the show / hide password button at the end). */
+.login-sr { clip: rect(0 0 0 0); height: 1px; overflow: hidden; position: absolute; white-space: nowrap; width: 1px; }
+.login-field { display: block; font-weight: 400; letter-spacing: 0; position: relative; }
+.login-field input { background: rgba(255, 255, 255, .45); border: 1px solid rgba(255, 255, 255, .9); border-radius: 14px; color: var(--ink); font-size: 1rem; padding: 14px 48px 14px 48px; transition: background-color .15s ease, border-color .15s ease, box-shadow .15s ease; }
+.login-field input::placeholder { color: #55665e; }
+.login-field input:hover { background: rgba(255, 255, 255, .7); }
+.login-field input:focus-visible { background: rgba(255, 255, 255, .85); border-color: var(--brand-mid); }
+.login-field-icon { fill: none; height: 20px; left: 16px; pointer-events: none; position: absolute; stroke: var(--brand); stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; top: 50%; transform: translateY(-50%); width: 20px; }
+.login-eye { align-items: center; background: none; border: 0; border-radius: 10px; color: var(--brand); cursor: pointer; display: inline-flex; height: 36px; justify-content: center; padding: 0; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 36px; }
+.login-eye:hover, .login-eye:focus-visible { background: rgba(255, 255, 255, .7); }
+.login-eye svg { fill: none; height: 20px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; width: 20px; }
+
+/* Sign in / Create password: solid green gradient. Continue with Google / Cancel: glass outline. */
+.login-submit { background: linear-gradient(135deg, #8fcf72, var(--brand-mid) 55%, var(--brand)); border: 0; border-radius: 14px; box-shadow: 0 10px 22px -10px rgba(31, 92, 53, .7); color: #fff; font-size: 1.05rem; font-weight: 700; margin-top: 4px; padding: 14px 16px; transition: filter .15s ease, transform .15s ease, box-shadow .15s ease; }
+.login-submit:hover:not(:disabled), .login-submit:focus-visible { box-shadow: 0 14px 26px -10px rgba(31, 92, 53, .8); filter: brightness(1.06); transform: translateY(-1px); }
+.login-submit:disabled { opacity: .8; }
+.login-google { background: rgba(255, 255, 255, .55); border: 1px solid rgba(31, 92, 53, .45); border-radius: 14px; color: var(--brand-dark); padding: 12px 16px; transition: background-color .15s ease; }
+.login-google:hover:not(:disabled), .login-google:focus-visible { background: rgba(255, 255, 255, .85); }
+.login-or { align-items: center; color: #3e4f47; display: flex; font-size: .85rem; gap: 12px; margin: 2px 0 -4px; }
+.login-or::before, .login-or::after { background: rgba(31, 92, 53, .25); content: ""; flex: 1; height: 1px; }
+.login-card .status { color: #9b2c1f; text-align: center; }
+
+@media (max-width: 720px) {
+  .login-shell { padding: 40px 16px; }
+  .login-card { padding: 28px 22px 24px; }
+  .login-title { font-size: 2rem; }
+}

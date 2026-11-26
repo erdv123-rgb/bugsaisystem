@@ -1,12 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
 import { isNavItemActive, navItemsFor } from "@/lib/navigation";
+import { roleLabel } from "@/lib/roles";
 import BrandLogo from "./BrandLogo";
 import "@/styles/header.css";
+
+// Wide screens show the sidebar all the time (the same width as in src/styles/header.css);
+// narrower ones keep the Menu button that slides it in.
+const WIDE_QUERY = "(min-width: 1024px)";
+function subscribeWide(onChange: () => void) {
+  const query = window.matchMedia(WIDE_QUERY);
+  query.addEventListener("change", onChange);
+  return () => query.removeEventListener("change", onChange);
+}
+const isWide = () => window.matchMedia(WIDE_QUERY).matches;
 
 // Small line icons for the sidebar items (decorative: the label is the link text).
 const ICONS: Record<string, string> = {
@@ -28,11 +39,14 @@ function NavIcon({ label }: { label: string }) {
 // Shared sidebar for signed-in pages: the logo at the top, the main navigation below it.
 // Rendered once by src/app/dashboard/layout.tsx, with the signed-in user's role (items such as
 // Projects are hidden from roles that may not open them; the backend checks again).
-// Hidden by default: the Menu button (top-left) slides it in over the page. It closes after
-// navigating, on a click outside it, with Escape, or with the button again.
-export default function Header({ role }: { role: string | null }) {
+// On wide screens it is always shown, as a white panel on the left with the signed-in user.
+// On narrower screens it is hidden: the Menu button (top-left) slides it in over the page. It
+// closes after navigating, on a click outside it, with Escape, or with the button again.
+export default function Header({ role, username }: { role: string | null; username?: string | null }) {
   const pathname = usePathname();
   const router = useRouter();
+  // The server renders the wide layout; narrow screens switch after loading.
+  const wide = useSyncExternalStore(subscribeWide, isWide, () => true);
   const [signingOut, setSigningOut] = useState(false);
 
   // Ends the session on the backend (the logout route), then goes back to the sign-in page.
@@ -71,11 +85,19 @@ export default function Header({ role }: { role: string | null }) {
         <span>{open ? "Close" : "Menu"}</span>
       </button>
       {open && <div className="site-sidebar-backdrop" onClick={() => setOpenOn(null)} aria-hidden="true" />}
-      <header id="site-sidebar" className={open ? "site-header is-open" : "site-header"} inert={!open}>
+      <header id="site-sidebar" className={open ? "site-header is-open" : "site-header"} inert={!open && !wide}>
         <div className="site-header-brand">
           <BrandLogo />
           <p className="site-header-name">BUGSAI</p>
         </div>
+        {username && (
+          <div className="site-profile">
+            <span className="site-profile-avatar" aria-hidden="true">{username.trim().charAt(0).toUpperCase() || "?"}</span>
+            <p className="site-profile-welcome">Welcome back,</p>
+            <p className="site-profile-name">{username}</p>
+            {role !== null && <span className="site-profile-role">{roleLabel(role)}</span>}
+          </div>
+        )}
         <nav className="site-nav" aria-label="Main">
           <ul className="site-nav-list">
             {navItemsFor(role).map((item) => {

@@ -26,24 +26,33 @@ export default function Alerts({ alerts, weatherUnavailable = [], error }: Props
       ) : (
         <ul className="md-feed-list">
           {alerts.map((alert) => (
-            <li key={alert.id} className={`md-feed-item md-alert-${alert.kind}`}>
-              <p className="md-feed-meta">{ALERT_KIND_LABELS[alert.kind]} · {alertWhen(alert)}</p>
-              <p className="md-feed-title"><strong>{alert.title}</strong></p>
-              <dl className="md-feed-facts">
-                <div><dt>Project</dt><dd><Link href={`/dashboard/projects/${alert.project_id}`}>{alert.project_name}</Link> ({alert.project_code})</dd></div>
-                {alert.slippage ? (
-                  <SlippageFactsList facts={alert.slippage} />
-                ) : alert.weather ? (
-                  <WeatherFactsList facts={alert.weather} status={alert.status} />
-                ) : (
-                  <>
-                    {alertSourceLabel(alert.source) && <div><dt>Source</dt><dd>{alertSourceLabel(alert.source)}{alert.actor ? ` · by ${alert.actor}` : ""}</dd></div>}
-                    <div><dt>Status</dt><dd>{alert.status}</dd></div>
-                    {alert.detail && <div><dt>{alert.kind === "plan_change_confirmed" ? "Review note" : "Summary of changes"}</dt><dd>{alert.detail}</dd></div>}
-                  </>
-                )}
-              </dl>
-              {alert.weather && <PlannedActivities facts={alert.weather} />}
+            <li key={alert.id} className={`md-feed-item md-alert md-alert-${alert.kind}`}>
+              <AlertIcon kind={alert.kind} />
+              <div className="md-alert-body">
+                <p className="md-feed-meta">{ALERT_KIND_LABELS[alert.kind]}</p>
+                <p className="md-feed-title"><strong>{alert.title}</strong></p>
+                <p className="md-alert-when">
+                  {alertWhen(alert)} · <Link href={`/dashboard/projects/${alert.project_id}`}>{alert.project_name}</Link> ({alert.project_code})
+                </p>
+                {/* The figures behind the alert, one click away. */}
+                <details className="md-alert-details">
+                  <summary>Details</summary>
+                  <dl className="md-feed-facts">
+                    {alert.slippage ? (
+                      <SlippageFactsList facts={alert.slippage} />
+                    ) : alert.weather ? (
+                      <WeatherFactsList facts={alert.weather} status={alert.status} />
+                    ) : (
+                      <>
+                        {alertSourceLabel(alert.source) && <div><dt>Source</dt><dd>{alertSourceLabel(alert.source)}{alert.actor ? ` · by ${alert.actor}` : ""}</dd></div>}
+                        <div><dt>Status</dt><dd>{alert.status}</dd></div>
+                        {alert.detail && <div><dt>{alert.kind === "plan_change_confirmed" ? "Review note" : "Summary of changes"}</dt><dd>{alert.detail}</dd></div>}
+                      </>
+                    )}
+                  </dl>
+                  {alert.weather && <PlannedActivities facts={alert.weather} />}
+                </details>
+              </div>
             </li>
           ))}
         </ul>
@@ -54,6 +63,27 @@ export default function Alerts({ alerts, weatherUnavailable = [], error }: Props
         </p>
       )}
     </section>
+  );
+}
+
+// A small picture for the kind of alert (decorative: the kind is written beside it).
+const ALERT_ICONS: Record<DashboardAlert["kind"], string> = {
+  slippage_behind: "M5 7h14l-7 11z",
+  slippage_critical: "M5 7h14l-7 11z",
+  weather_storm: "M3 12a9 9 0 0 1 18 0zM12 12v6a2 2 0 0 0 4 0",
+  weather_heat: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
+  pert_cpm_uploaded: "M7 3h7l5 5v13H7zM14 3v5h5",
+  plan_change_confirmed: "M4 20h4L19 9l-4-4L4 16zM13 7l4 4",
+};
+
+function AlertIcon({ kind }: { kind: DashboardAlert["kind"] }) {
+  const filled = kind === "slippage_behind" || kind === "slippage_critical";
+  return (
+    <span className="md-alert-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" focusable="false" className={filled ? "is-filled" : undefined}>
+        <path d={ALERT_ICONS[kind]} />
+      </svg>
+    </span>
   );
 }
 

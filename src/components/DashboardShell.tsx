@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { roleLabel } from "@/lib/roles";
+import GeometricBanner from "./GeometricBanner";
 
 type Props = {
   /** Role-specific class (for example "dash-admin") used by that role's stylesheet. */
@@ -12,11 +13,13 @@ type Props = {
   children: ReactNode;
 };
 
-// The masthead shared by every dashboard: same kicker / heading / intro / "Signed in as"
-// line as the original workspace page. Sign out is in the sidebar (components/Header.tsx).
+// The masthead shared by every dashboard: the geometric banner, then the kicker / heading /
+// intro. The signed-in user is shown in the sidebar on wide screens; the "Signed in as" line is
+// kept for narrow screens, where the sidebar is hidden (components/Header.tsx).
 export default function DashboardShell({ className, kicker, title, intro, username, role, children }: Props) {
   return (
     <main className={`shell ${className}`}>
+      <GeometricBanner />
       <header className="masthead">
         <p className="kicker">{kicker}</p>
         <h1>{title}</h1>

@@ -9,7 +9,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   const user = await getSignedInUser();
   return (
     <div className="app-frame">
-      <Header role={user?.role ?? null} />
+      <Header role={user?.role ?? null} username={user?.username ?? null} />
       <div className="app-main">{children}</div>
       <BackToTop />
     </div>

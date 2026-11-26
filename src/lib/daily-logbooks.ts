@@ -225,9 +225,19 @@ export const confirmed = (field: Extracted): Extracted =>
 
 // --- Suggested corrections (free-text values only; the backend never puts them elsewhere) -------
 
-/** True when the field offers a correction that differs from what was written. */
+/** The written words only, as the backend compares them (logbook_extraction._wording): no letter
+ *  case, spacing or punctuation, "&" read as "and", a plural "s" left off ("TILE WORKS", "Tile work",
+ *  "tie - works" / "Tie works" and "wire & wiring" / "wire and wiring" are the same wording). */
+const wording = (text: string) =>
+  text.toLowerCase().replace(/&/g, " and ").replace(/[^\p{L}\p{N}_\s]/gu, " ").split(/\s+/).filter(Boolean)
+    .map((word) => (word.length > 3 && word.endsWith("s") && !word.endsWith("ss") ? word.slice(0, -1) : word)).join(" ");
+
+/** True when the field offers a correction of written words that differs from them in more than
+ *  letter case and spacing. A value of only numbers ("12") has nothing to correct. (Older logbooks
+ *  may still carry such suggestions; they are not shown.) */
 export const hasSuggestion = (field: Extracted | undefined): field is Extracted & { suggestion: string } =>
-  field !== undefined && typeof field.suggestion === "string" && field.suggestion.trim() !== "" && field.suggestion !== field.value;
+  field !== undefined && typeof field.suggestion === "string" && field.suggestion.trim() !== "" &&
+  /\p{L}/u.test(field.value) && wording(field.suggestion) !== wording(field.value);
 
 /** The site engineer's edit of a value; a suggestion still on offer is kept until it is decided. */
 export function edited(field: Extracted | undefined, value: string): Extracted {

@@ -1,33 +1,35 @@
-/* Sidebar (src/components/Header.tsx): hidden by default on every screen size. The Menu
-   button (fixed, top-left) slides it in from the left over the page, with a dimmed backdrop. */
+/* Sidebar (src/components/Header.tsx): a white rounded panel on the left.
+   Wide screens (1024px and up): always shown, the page sits to its right.
+   Narrower screens: hidden; the Menu button (fixed, top-left) slides it in over the page,
+   with a dimmed backdrop. */
 :root {
-  --sidebar-width: 240px;
+  --sidebar-width: 260px;
+  --sidebar-gap: 14px;
 
-  /* Sidebar colours: dark green with light text. */
-  --sidebar-bg: #073e2d;
-  --sidebar-ink: #ffffff;
-  --sidebar-muted: rgba(255, 255, 255, 0.82);
-  --sidebar-line: rgba(255, 255, 255, 0.22);
-  --sidebar-hover: rgba(255, 255, 255, 0.1);
-  --sidebar-active: #1e5b33;
+  --sidebar-bg: #ffffff;
+  --sidebar-ink: var(--brand-dark);
+  --sidebar-muted: #4f5f58;
+  --sidebar-line: #e7ebe4;
+  --sidebar-hover: #eef3ee;
+  --sidebar-active: var(--brand-dark);
 }
 
-/* Menu / Close button: the same green as the sidebar it opens. */
+/* Menu / Close button (narrow screens only). */
 .site-nav-toggle {
   align-items: center;
-  background: var(--sidebar-bg);
-  border: 1px solid var(--sidebar-line);
-  border-radius: 8px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-  color: var(--sidebar-ink);
+  background: var(--brand-dark);
+  border: 0;
+  border-radius: 12px;
+  box-shadow: 0 6px 16px rgba(11, 61, 46, 0.25);
+  color: #fff;
   cursor: pointer;
   display: inline-flex;
-  font-family: ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 700;
   gap: 8px;
   left: 16px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   padding: 9px 13px;
   position: fixed;
   text-transform: uppercase;
@@ -45,22 +47,24 @@
 }
 
 .site-nav-toggle:focus-visible {
-  outline: 2px solid var(--accent-on-image);
+  outline: 2px solid var(--brand-yellow);
   outline-offset: 2px;
 }
 
-/* The sidebar panel: off-screen until opened. */
+/* The sidebar panel: off-screen until opened (narrow screens). */
 .site-header {
   background: var(--sidebar-bg);
-  border-right: 1px solid var(--sidebar-line);
-  box-shadow: 4px 0 20px rgba(0, 0, 0, 0.2);
+  border-radius: 0 24px 24px 0;
+  box-shadow: 4px 0 24px rgba(20, 36, 29, 0.12);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  font-family: var(--font-sans);
+  gap: 22px;
   height: 100vh;
+  height: 100dvh;
   left: 0;
   overflow-y: auto;
-  padding: 72px 14px 20px;
+  padding: 72px 20px 22px;
   position: fixed;
   top: 0;
   transform: translateX(-100%);
@@ -82,86 +86,159 @@
 }
 
 .site-sidebar-backdrop {
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(11, 30, 22, 0.35);
   inset: 0;
   position: fixed;
   z-index: 50;
 }
 
-/* The page uses the full width; its top padding leaves room for the Menu button. */
 .app-main {
   min-width: 0;
 }
 
+/* Narrow screens: the top padding leaves room for the Menu button. */
 .app-main > .shell {
   padding-top: 76px;
 }
 
-/* Logo */
+/* Wide screens: the sidebar is a floating card that is always there. */
+@media (min-width: 1024px) {
+  .site-nav-toggle,
+  .site-sidebar-backdrop {
+    display: none;
+  }
+
+  .site-header {
+    border-radius: 24px;
+    box-shadow: var(--shadow-card);
+    height: calc(100vh - 2 * var(--sidebar-gap));
+    height: calc(100dvh - 2 * var(--sidebar-gap));
+    left: var(--sidebar-gap);
+    padding-top: 28px;
+    top: var(--sidebar-gap);
+    transform: none;
+    transition: none;
+    visibility: visible;
+  }
+
+  .app-main {
+    padding-left: calc(var(--sidebar-width) + var(--sidebar-gap));
+  }
+
+  .app-main > .shell {
+    padding-top: var(--sidebar-gap);
+  }
+}
+
+/* Logo and name, side by side at the top. */
 .site-header-brand {
   align-items: center;
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  gap: 10px;
+  padding: 0 6px;
 }
 
-/* The system's name, directly below the logo. */
 .site-header-name {
-  color: var(--sidebar-ink);
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 1.35rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
+  color: var(--brand-dark);
+  font-size: 1.3rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
   margin: 0;
 }
 
 .site-header .brand-logo {
+  height: 34px;
   margin: 0;
-  max-height: 120px;
   width: auto;
+}
+
+/* The signed-in user: initial in a green circle, name and role. */
+.site-profile {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+}
+
+.site-profile-avatar {
+  align-items: center;
+  background: linear-gradient(145deg, var(--brand-mid), var(--brand));
+  border: 4px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px #d9e6dc, 0 6px 16px -6px rgba(11, 61, 46, 0.45);
+  color: #fff;
+  display: inline-flex;
+  font-size: 1.7rem;
+  font-weight: 700;
+  height: 84px;
+  justify-content: center;
+  margin-bottom: 12px;
+  width: 84px;
+}
+
+.site-profile-welcome {
+  color: var(--muted);
+  font-size: 0.88rem;
+  margin: 0;
+}
+
+.site-profile-name {
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 700;
+  margin: 2px 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.site-profile-role {
+  background: #e3eee6;
+  border-radius: 999px;
+  color: var(--brand);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 4px 12px;
+  text-transform: uppercase;
 }
 
 /* Navigation */
 .site-nav {
-  border-top: 1px solid var(--sidebar-line);
   min-width: 0;
-  padding-top: 14px;
 }
 
 .site-nav-list {
   display: grid;
-  gap: 4px;
+  gap: 6px;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-/* Navigation links */
 .site-nav-link {
   align-items: center;
-  border-left: 3px solid transparent;
-  border-radius: 6px;
+  border: 0;
+  border-radius: 12px;
   color: var(--sidebar-muted);
   display: flex;
-  font-family: ui-sans-serif, system-ui, sans-serif;
-  font-size: 0.8rem;
-  font-weight: 700;
-  gap: 10px;
-  letter-spacing: 0.08em;
-  padding: 10px 12px;
+  font-family: var(--font-sans);
+  font-size: 0.98rem;
+  font-weight: 500;
+  gap: 12px;
+  padding: 12px 16px;
   text-decoration: none;
-  text-transform: uppercase;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .site-nav-icon {
   fill: none;
   flex-shrink: 0;
-  height: 18px;
+  height: 20px;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
   stroke-width: 1.8;
-  width: 18px;
+  width: 20px;
 }
 
 .site-nav-link:hover {
@@ -170,11 +247,10 @@
 }
 
 .site-nav-link:focus-visible {
-  outline: 2px solid var(--accent-on-image);
+  outline: 2px solid var(--brand-mid);
   outline-offset: 2px;
 }
 
-/* Unavailable links */
 .site-nav-link.is-unavailable,
 .site-nav-link.is-unavailable:hover {
   background: none;
@@ -183,34 +259,30 @@
   opacity: 0.6;
 }
 
-/* Active link (the current page) and a link while it is being clicked */
+/* Active link (the current page): a filled dark green pill. */
 .site-nav-link.is-active,
 .site-nav-link:not(.is-unavailable):active {
   background: var(--sidebar-active);
-  border-left-color: var(--accent-on-image);
-  color: var(--sidebar-ink);
+  box-shadow: 0 6px 14px -6px rgba(11, 61, 46, 0.55);
+  color: #fff;
+  font-weight: 600;
 }
 
 /* Sign out, at the bottom of the sidebar */
 .site-sidebar-footer {
-  border-top: 1px solid var(--sidebar-line);
   margin-top: auto;
-  padding-top: 14px;
 }
 
 .site-signout {
   background: none;
-  border-top: 0;
-  border-right: 0;
-  border-bottom: 0;
   cursor: pointer;
   text-align: left;
   width: 100%;
 }
 
 .site-signout:hover {
-  background: var(--sidebar-hover);
-  color: #e2d8d5;
+  background: #fbeceb;
+  color: #a52a2a;
 }
 
 .site-signout:disabled {
@@ -229,10 +301,15 @@
   }
 }
 
-/* Printing: no Menu button, sidebar or backdrop. */
+/* Printing: no Menu button, sidebar or backdrop, and the page uses the full width. */
 @media print {
   .site-nav-toggle,
-  .site-sidebar-backdrop {
+  .site-sidebar-backdrop,
+  .site-header {
     display: none !important;
+  }
+
+  .app-main {
+    padding-left: 0 !important;
   }
 }

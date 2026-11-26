@@ -27,11 +27,14 @@ export default async function ManagerDashboard() {
       username={data.username}
       role={data.role}
     >
-      {/* Alerts for every project (the backend decides what each role sees). */}
-      <div className="md-stack">
-        <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
+      {/* Projects on the left, Alerts on the right (one column, Alerts first, on narrow screens). */}
+      <div className="home-layout">
+        <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} />
+        {/* Alerts for every project (the backend decides what each role sees). */}
+        <div className="md-stack">
+          <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
+        </div>
       </div>
-      <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} />
     </DashboardShell>
   );
 }

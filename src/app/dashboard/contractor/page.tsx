@@ -31,11 +31,15 @@ export default async function ContractorDashboard() {
       username={data.username}
       role={data.role}
     >
-      {/* Alerts for the contractor's projects; notifications are the contractor's own (the backend refuses every other role). */}
-      <div className="md-stack">
-        <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
-        <ContractorNotifications initial={notifications.ok ? notifications.data.notifications : []} error={notifications.ok ? undefined : notifications.message} />      </div>
-      <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} />
+      {/* Projects on the left, Alerts and notifications on the right (one column, Alerts first, on narrow screens). */}
+      <div className="home-layout">
+        <ProjectHome access="projects" projects={projects} loadError={result.ok ? undefined : result.message} progress={progress} />
+        {/* Alerts for the contractor's projects; notifications are the contractor's own (the backend refuses every other role). */}
+        <div className="md-stack">
+          <Alerts alerts={alerts.ok ? alerts.data.alerts : []} weatherUnavailable={alerts.ok ? alerts.data.weather_unavailable : []} error={alerts.ok ? undefined : alerts.message} />
+          <ContractorNotifications initial={notifications.ok ? notifications.data.notifications : []} error={notifications.ok ? undefined : notifications.message} />
+        </div>
+      </div>
     </DashboardShell>
   );
 }

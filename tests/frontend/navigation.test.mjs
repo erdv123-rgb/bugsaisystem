@@ -29,7 +29,7 @@ describe("header navigation", () => {
     assert.equal(canOpenProjects("admin"), false);
     // The Projects item lists exactly the roles of canOpenProjects.
     assert.deepEqual(item("Projects").roles.filter(canOpenProjects), item("Projects").roles);
-    assert.match(source("src/app/dashboard/layout.tsx"), /<Header role=\{user\?\.role \?\? null\} \/>/);
+    assert.match(source("src/app/dashboard/layout.tsx"), /<Header role=\{user\?\.role \?\? null\} username=\{user\?\.username \?\? null\} \/>/);
     assert.match(source("src/components/Header.tsx"), /\{navItemsFor\(role\)\.map\(/);
   });
 
