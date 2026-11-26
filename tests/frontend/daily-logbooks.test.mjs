@@ -192,7 +192,7 @@ describe("pages and server routes", () => {
   it("links the project page to the logbooks without inventing site logs", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
     assert.match(page, /loadProjectLogbooks\(project\.id\)/);
-    assert.match(page, /<Link href=\{logbooksPagePath\(project\.id\)\}>/);
+    assert.match(page, /<Link className="pd-link-button" href=\{logbooksPagePath\(project\.id\)\}>/);
     assert.match(page, /No site logs yet\./);
   });
 

@@ -30,7 +30,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from google.api_core.exceptions import DeadlineExceeded
+from google.api_core.exceptions import DeadlineExceeded, ResourceExhausted
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
@@ -168,10 +168,6 @@ class LlmLogbook(BaseModel):
     concerns: list[LlmConcern] = Field(default_factory=list)
 
 
-def _bullets(values) -> str:
-    return "\n".join(f"- {value}" for value in values)
-
-
 # --- Construction glossary (for suggestions only) ----------------------------------------------
 
 GLOSSARY_PATH = Path(__file__).resolve().parents[1] / "resources" / "construction_glossary.csv"
@@ -275,8 +271,8 @@ class LogbookExtractionUnavailableError(RuntimeError):
 
 
 class LogbookReaderBusyError(LogbookExtractionUnavailableError):
-    """The reading model was overloaded (Google's 503) and the fallback model could not read the
-    scan either (or there was no time left to try it)."""
+    """Every reading model was busy (Google's 503 or 429), did not answer in time or failed, or
+    there was no time left to try the next one."""
 
 
 # --- Reading the scan (Gemini, one structured output call) ----------------------------------------
@@ -288,14 +284,26 @@ SCAN_INSTRUCTION = "The scanned Daily Construction Logbook Sheet (the only sourc
 WEATHER_UNREAD_LABEL = "Weather (the clock could not be read automatically)"
 
 
-# The whole reading (the model, then the fallback model) stays within the 5 minutes the Next.js
-# server waits for the upload: the model gets READING_TIMEOUT_SECONDS, the fallback up to
-# FALLBACK_TIMEOUT_SECONDS of what is left of READING_BUDGET_SECONDS, and is tried only with at
-# least MIN_FALLBACK_SECONDS left.
+# The whole reading (the model, then the fallback models one after another) stays within the 5
+# minutes the Next.js server waits for the upload: the model gets READING_TIMEOUT_SECONDS, each
+# fallback up to FALLBACK_TIMEOUT_SECONDS of what is left of READING_BUDGET_SECONDS, and the next
+# model is tried only with at least MIN_FALLBACK_SECONDS left. A busy (503/429) answer comes back in
+# about a second, so several busy models cost almost nothing.
 READING_TIMEOUT_SECONDS = 90.0
-FALLBACK_TIMEOUT_SECONDS = 150.0
+FALLBACK_TIMEOUT_SECONDS = 90.0
 READING_BUDGET_SECONDS = 280.0
 MIN_FALLBACK_SECONDS = 20.0
+# A model that was busy, slow or failing is tried last for this long, so the next uploads start
+# with a model that answered (it is tried first again afterwards, or as soon as it answers).
+BUSY_COOLDOWN_SECONDS = 300.0
+
+
+def _busy(error: BaseException) -> bool:
+    """Google says the model cannot take the request now: 503 overloaded or 429 rate limit / quota."""
+    if is_overloaded(error):
+        return True
+    inner = error.error if isinstance(error, GeminiCallError) else error
+    return isinstance(inner, ResourceExhausted)
 
 
 def _timed_out(error: BaseException) -> bool:
@@ -333,21 +341,33 @@ class GeminiRestFallback:
 class LogbookReader:
     """Reads the scanned sheet into the form's fields with Gemini: one call whose schema
     (LlmLogbook) is the one function the model must call (llm_service.call_with_schema). In
-    production the model is single_attempt_chat_model() (no hidden retries). When Google answers
-    503 (the model is overloaded) or the model does not answer within timeout_seconds, the fallback
-    model (if any) is tried once; if it fails too, the reading ends with LogbookReaderBusyError.
-    Without a fallback, a 503 also ends with LogbookReaderBusyError and a timeout with
-    LogbookExtractionUnavailableError, as before."""
+    production the model is single_attempt_chat_model() (no hidden retries).
 
-    def __init__(self, llm, *, model_name: str, timeout_seconds: float = READING_TIMEOUT_SECONDS, fallback=None) -> None:
+    When a model is busy (Google's 503 or 429) or does not answer in time, the next model reads the
+    scan instead: the fallbacks (LOGBOOK_FALLBACK_MODEL, a comma-separated list) one after another,
+    each tried once, while time is left. A model that failed is tried last for BUSY_COOLDOWN_SECONDS,
+    so the next uploads start with one that answered. When every model failed the reading ends with
+    LogbookReaderBusyError ("Gemini is busy"). Any other error of the main model (unreachable, an
+    answer that is not the schema) ends at once with LogbookExtractionUnavailableError, and so does
+    a timeout when there is no fallback."""
+
+    def __init__(self, llm, *, model_name: str, timeout_seconds: float = READING_TIMEOUT_SECONDS, fallback=None, fallbacks=None) -> None:
         self.llm = llm
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
-        self.fallback = fallback
+        self.fallbacks = list(fallbacks) if fallbacks is not None else ([] if fallback is None else [fallback])
+        self._resting_until: dict[str, float] = {}  # model name -> time.monotonic() it is tried first again
 
     async def read(self, content: bytes, extension: str) -> LlmLogbook:
         answer, _ = await self.read_with_model(content, extension)
         return answer
+
+    def _order(self) -> list:
+        """The main model (None) and the fallbacks in the configured order, resting models last."""
+        now = time.monotonic()
+        candidates = [None, *self.fallbacks]
+        resting = lambda item: self._resting_until.get(self.model_name if item is None else item.model, 0.0) > now  # noqa: E731
+        return [item for item in candidates if not resting(item)] + [item for item in candidates if resting(item)]
 
     async def read_with_model(self, content: bytes, extension: str) -> tuple[LlmLogbook, str]:
         """The answer and the name of the model that read it (stored with the logbook)."""
@@ -362,32 +382,42 @@ class LogbookReader:
             HumanMessage(content=[{"type": "text", "text": SCAN_INSTRUCTION}, {"type": "media", "mime_type": mime_type, "data": content}]),
         ]
         started = time.monotonic()
-        try:
-            answer = await call_with_schema(self.llm, LlmLogbook, messages, options={}, timeout_seconds=self.timeout_seconds, label="logbook reading")
-        except Exception as error:  # network, quota, overload, timeout or an answer that is not the schema
-            overloaded, timed_out = is_overloaded(error), _timed_out(error)
-            if overloaded or (timed_out and self.fallback is not None):
-                reason = "is overloaded (503)" if overloaded else f"did not answer within {self.timeout_seconds:.0f} s"
-                return await self._read_with_fallback(content, mime_type, error, started, reason)
-            raise LogbookExtractionUnavailableError(str(error) or type(error).__name__) from error
-        return answer, self.model_name
-
-    async def _read_with_fallback(
-        self, content: bytes, mime_type: str, error: BaseException, started: float, reason: str
-    ) -> tuple[LlmLogbook, str]:
-        if self.fallback is None:
-            raise LogbookReaderBusyError(f"{self.model_name} {reason}; no fallback model") from error
-        remaining = READING_BUDGET_SECONDS - (time.monotonic() - started)
-        if remaining < MIN_FALLBACK_SECONDS:
-            raise LogbookReaderBusyError(f"{self.model_name} {reason}; no time left for {self.fallback.model}") from error
-        logger.warning("Logbook reading: %s %s; trying %s once", self.model_name, reason, self.fallback.model)
-        try:
-            answer = await self.fallback.read(content, mime_type, timeout_seconds=min(self.fallback.timeout_seconds, remaining))
-        except Exception as fallback_error:
-            raise LogbookReaderBusyError(
-                f"{self.model_name} {reason}; {self.fallback.model} failed too: {fallback_error or type(fallback_error).__name__}"
-            ) from fallback_error
-        return answer, self.fallback.model
+        failures: list[str] = []
+        last_error: BaseException | None = None
+        for item in self._order():
+            name = self.model_name if item is None else item.model
+            remaining = READING_BUDGET_SECONDS - (time.monotonic() - started)
+            if failures and remaining < MIN_FALLBACK_SECONDS:
+                failures.append(f"no time left for {name}")
+                break
+            if failures:
+                logger.warning("Logbook reading: %s; trying %s", failures[-1], name)
+            try:
+                if item is None:
+                    answer = await call_with_schema(
+                        self.llm, LlmLogbook, messages, options={}, timeout_seconds=min(self.timeout_seconds, remaining), label="logbook reading"
+                    )
+                else:
+                    answer = await item.read(content, mime_type, timeout_seconds=min(item.timeout_seconds, remaining))
+            except Exception as error:  # network, quota, overload, timeout or an answer that is not the schema
+                last_error = error
+                if item is None:
+                    busy, timed_out = _busy(error), _timed_out(error)
+                    if not busy and not (timed_out and self.fallbacks):
+                        raise LogbookExtractionUnavailableError(str(error) or type(error).__name__) from error
+                    reason = "is busy (503/429)" if busy else f"did not answer within {min(self.timeout_seconds, remaining):.0f} s"
+                else:
+                    reason = f"failed: {error or type(error).__name__}"
+                failures.append(f"{name} {reason}")
+                self._resting_until[name] = time.monotonic() + BUSY_COOLDOWN_SECONDS
+                continue
+            self._resting_until.pop(name, None)
+            if failures:
+                logger.warning("Logbook reading: read by %s after: %s", name, "; ".join(failures))
+            return answer, name
+        if not self.fallbacks:
+            failures.append("no fallback model")
+        raise LogbookReaderBusyError("; ".join(failures)) from last_error
 
 
 # --- Checking the answer -------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import BackToTop from "@/components/BackToTop";
 import Header from "@/components/Header";
 import { getSignedInUser } from "@/lib/dashboard";
 
@@ -10,6 +11,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
     <div className="app-frame">
       <Header role={user?.role ?? null} />
       <div className="app-main">{children}</div>
+      <BackToTop />
     </div>
   );
 }

@@ -311,3 +311,46 @@ def test_no_activities_means_no_progress_and_no_work_days_means_zero_actual() ->
     assert result is not None
     assert result.actual_percent == 0 and result.planned_percent == 50 and result.work_days_counted == 0
     assert all(point.actual is None for point in result.curve)
+
+
+# --- Measured progress: the quantity done entered on the approved lines ------------------------------------
+
+
+def test_a_quantity_done_entered_on_the_lines_is_measured_progress() -> None:
+    excavation = PlannedActivity("A", "Excavation", 10, day(0), day(9), False, quantity=50, unit="cu.m.")
+    matches = [
+        ApprovedMatch("A", day(0), "A excavation, east", quantity=20),
+        ApprovedMatch("A", day(0), "A excavation, west", quantity=5),  # two lines of one day add up
+        ApprovedMatch("A", day(1), "A excavation"),  # no quantity entered: the work-day estimate
+    ]
+    measured, estimated = work_days(excavation, matches, {})
+    assert (measured.measured, measured.quantity, measured.credit) == (True, 25, 50)  # 25 of 50 cu.m.
+    assert (estimated.measured, estimated.quantity, estimated.credit) == (False, None, 10)  # 1 of 10 days
+    assert actual_percent_on([measured, estimated], day(1)) == 60
+    # A typed percent (links saved before quantities) counts as that percent.
+    [day_with_percent] = work_days(excavation, [ApprovedMatch("A", day(0), "A excavation", percent=30)], {})
+    assert (day_with_percent.measured, day_with_percent.credit) == (True, 30)
+    # Without a PERT-CPM quantity, a quantity cannot be measured: the day is an estimate.
+    [lump_sum] = work_days(act("A", 0, 10), [ApprovedMatch("A", day(0), "A", quantity=3)], {})
+    assert (lump_sum.measured, lump_sum.credit) == (False, 10)
+
+
+# --- The uploaded SWA as the official actual -------------------------------------------------------------
+
+
+def test_progress_starts_from_the_uploaded_swa_and_adds_the_site_log_work_after_it() -> None:
+    from rag_backend.services.progress import SwaAnchor
+
+    a, b = act("A", 0, 10), act("B", 0, 10)  # equal weights (by duration)
+    matches = [match("A", 0), match("A", 1), match("A", 7)]  # 10% each (estimated)
+    swa = SwaAnchor(as_of=day(5), total=47.0, shares={"A": 60.0, "B": 30.0}, filename="swa.xlsx")
+    on_swa_date = project_progress([a, b], matches, day(5), actual_through=day(8), swa=swa)
+    assert on_swa_date.actual_percent == 47.0  # the SWA's total on its date
+    assert {row.code: row.actual_percent for row in on_swa_date.activities} == {"A": 60, "B": 30}
+    later = project_progress([a, b], matches, day(8), actual_through=day(8), swa=swa)
+    assert later.actual_percent == 52.0  # 47 + 0.5 x 10 (A's site-log day after the SWA)
+    assert later.work_days_counted == 3 and later.swa == swa  # the SWA's correction is not a work day
+    curve = {point.day: point.actual for point in later.curve}
+    assert (curve[day(1)], curve[day(5)], curve[day(8)]) == (10.0, 47.0, 52.0)  # the site logs before it
+    before = project_progress([a, b], matches, day(3), actual_through=day(8), swa=swa)
+    assert (before.actual_percent, before.swa) == (10.0, None)  # an SWA after the date is not used

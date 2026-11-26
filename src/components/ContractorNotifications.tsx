@@ -1,12 +1,14 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
 import { isMemorandum, LETTER_CATEGORY_LABELS, letterParts, notificationReadUrl, PROGRESS_NOTICE_TITLES } from "@/lib/dashboard-feeds";
 import type { ContractorNotification, NotificationLetter } from "@/lib/dashboard-feeds";
 import { formatProjectDate } from "@/lib/project-home";
+import { letterDocument, letterFileName, sentMemorandum } from "@/lib/letter-export";
+import LetterPdfView from "./LetterPdfView";
 import "@/styles/dashboards/project-detail.css";
 import "@/styles/dashboards/main-dashboard.css";
 import { manilaDate } from "@/lib/local-date";
@@ -109,17 +111,23 @@ export default function ContractorNotifications({ initial, error }: { initial: C
   );
 }
 
-// A memorandum in the list, and its reading view: a dialog with the header's fields, then the
-// letter's text (its tables keep their columns). Opening it marks it as read.
+// A memorandum in the list, and its reading view: a dialog with the letter as its document (the same
+// PDF the manager downloads: the office letterhead on every page, "Page X of Y" at the bottom) and
+// Download PDF / DOCX; the plain text stays below for phones that cannot show a PDF in the page.
+// Opening it marks it as read.
 function MemorandumLetter({ item, letter, onOpen }: { item: ContractorNotification; letter: NotificationLetter; onOpen: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
   const parts = letterParts(letter.body);
+  const memo = useMemo(() => sentMemorandum(letter), [letter]);
+  const model = useMemo(() => letterDocument(memo), [memo]);
   return (
     <>
       <button
         type="button"
         className="md-feed-open"
         onClick={() => {
+          setOpen(true);
           dialog.current?.showModal();
           onOpen();
         }}
@@ -130,19 +138,25 @@ function MemorandumLetter({ item, letter, onOpen }: { item: ContractorNotificati
         <span className="md-feed-title"><strong>{letter.subject}</strong></span>
         <span className="md-feed-project">{letter.project_name} ({letter.project_code}) · from {letter.sender} · Read the letter</span>
       </button>
-      <dialog ref={dialog} className="md-reader" aria-label={letter.subject}>
+      <dialog ref={dialog} className="md-reader md-reader--document" aria-label={letter.subject} onClose={() => setOpen(false)}>
         <div className="md-reader-head">
           <p className="md-reader-title">{parts.title || LETTER_CATEGORY_LABELS[letter.category]}</p>
           <button type="button" className="pd-small-button" onClick={() => dialog.current?.close()}>Close</button>
         </div>
-        {parts.fields.length > 0 && (
-          <dl className="md-reader-fields">
-            {parts.fields.map((field) => (
-              <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>
-            ))}
-          </dl>
+        {open && (
+          <LetterPdfView model={model} docxName={letterFileName(memo, "docx")} pdfName={letterFileName(memo, "pdf")} fallback={(
+            <>
+              {parts.fields.length > 0 && (
+                <dl className="md-reader-fields">
+                  {parts.fields.map((field) => (
+                    <div key={field.label}><dt>{field.label}</dt><dd>{field.value}</dd></div>
+                  ))}
+                </dl>
+              )}
+              <pre className="md-reader-text">{parts.text}</pre>
+            </>
+          )} />
         )}
-        <pre className="md-reader-text">{parts.text}</pre>
         <p className="pd-card-note"><Link href={`/dashboard/projects/${letter.project_id}`}>Open the project</Link></p>
       </dialog>
     </>

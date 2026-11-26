@@ -6,7 +6,7 @@
 
 /* Sign in, Continue with Google, Create password, Cancel: the shared button look at rest; on
    hover, focus, press and while signing in (disabled) a solid green with white text instead of
-   the pale red, which was unreadable here. */
+   the pale hover colour, which was hard to read here. */
 .login-shell .form-stack button { transition: background-color .15s ease, border-color .15s ease, color .15s ease; }
 .login-shell .form-stack button:hover:not(:disabled),
 .login-shell .form-stack button:focus-visible,

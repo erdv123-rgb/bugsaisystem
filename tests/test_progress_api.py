@@ -115,6 +115,7 @@ async def test_verifying_matches_the_lines_and_the_site_engineer_approves(client
     assert (second["activity_code"], second["category"]) == (None, "unmatched")
     assert listed["activities"][0] == {
         "code": "A1", "description": "Excavation for footings", "work_group": None, "planned_start": "2026-01-05", "planned_finish": "2026-01-14",
+        "unit": "cu.m.", "quantity": 50,  # the quantity done on a line is entered in this unit
     }
     assert (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()["actual_percent"] == 0
 
@@ -428,8 +429,32 @@ async def test_verified_logbooks_never_matched_are_listed_until_matched_on_reque
     assert [item["log_date"] for item in listed] == ["2026-01-10"]
 
 
-async def test_lines_linked_before_with_a_quantity_still_count_as_work_days(client, people, setup, session_factory) -> None:  # noqa: F811
-    """Links saved when the accomplishment was typed in keep their quantity, which is no longer counted."""
+async def test_the_quantity_done_on_an_approved_line_is_measured_progress(client, people, setup) -> None:  # noqa: F811
+    """The site engineer enters the quantity done that day with the approval: the SWA counts it
+    (quantity / PERT-CPM quantity) instead of the work-day estimate; blank stays an estimate."""
+    project, logbook = setup
+    juan = people["headers"]["juan"]
+    saved = await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
+    assert saved.status_code == 200, saved.text
+    line = next(item for item in saved.json()["lines"] if item["line_index"] == 0)
+    assert (line["link"]["quantity"], line["link"]["unit"]) == (20, "cu.m.")
+    assert [(a["code"], a["unit"], a["quantity"]) for a in saved.json()["activities"]][0] == ("A1", "cu.m.", 50)
+    row = next(item for item in (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["activities"] if item["code"] == "A1")
+    assert (row["actual_percent"], row["work_days"]) == (40, 1)  # 20 of 50 cu.m. measured, not one tenth (10%) of the days
+
+    # Cleared: the day is an estimate again (1 of 10 days).
+    assert (await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
+    row = next(item for item in (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["activities"] if item["code"] == "A1")
+    assert row["actual_percent"] == 10
+
+    # An activity without a PERT-CPM quantity cannot take one.
+    refused = await link(client, juan, project, logbook, 0, link_type="activity", activity_code="B2", quantity=3)
+    assert refused.status_code == 422 and "has no quantity in the PERT-CPM" in refused.json()["detail"]
+    assert (await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=-1)).status_code == 422
+
+
+async def test_lines_linked_before_with_a_quantity_count_it(client, people, setup, session_factory) -> None:  # noqa: F811
+    """Links saved when the accomplishment was typed in (before work days) count their quantity again."""
     project, logbook = setup
     async with session_factory() as session:
         session.add(LogbookLineLink(
@@ -439,7 +464,7 @@ async def test_lines_linked_before_with_a_quantity_still_count_as_work_days(clie
         await session.commit()
     body = (await client.get(progress_url(project, "2026-01-10"), headers=people["headers"]["juan"])).json()
     row = next(item for item in body["activities"] if item["code"] == "A1")
-    assert (row["actual_percent"], row["work_days"]) == (10, 1)  # one work day, not 50 of 50 cu.m. (100%)
+    assert (row["actual_percent"], row["work_days"]) == (100, 1)  # 50 of 50 cu.m.
 
 
 @pytest.mark.parametrize(
@@ -449,12 +474,11 @@ async def test_lines_linked_before_with_a_quantity_still_count_as_work_days(clie
         ({"link_type": "activity"}, 422, "Choose the PERT-CPM activity of this line."),
         ({"link_type": "not_activity"}, 422, "Lines that are not PERT-CPM activities are rejected instead."),
         ({"link_type": "not_activity", "activity_code": "A1"}, 422, "Lines that are not PERT-CPM activities are rejected instead."),
-        ({"link_type": "activity", "activity_code": "A1", "quantity": 20}, 422, "Extra inputs are not permitted"),
         ({"link_type": "activity", "activity_code": "A1", "percent": 10}, 422, "Extra inputs are not permitted"),
         ({"link_type": "activity", "activity_code": "A1", "line_index": 7}, 404, "not on the verified logbook"),
         ({"link_type": "activity", "activity_code": "A1", "category": "Electrical Works"}, 404, "not on the verified logbook"),
     ],
-    ids=["unknown-code", "no-code", "not-an-activity", "not-an-activity-with-code", "quantity", "percent", "no-such-line", "other-category"],
+    ids=["unknown-code", "no-code", "not-an-activity", "not-an-activity-with-code", "percent", "no-such-line", "other-category"],
 )
 async def test_links_are_checked(client, people, setup, body, status, message) -> None:  # noqa: F811
     project, logbook = setup

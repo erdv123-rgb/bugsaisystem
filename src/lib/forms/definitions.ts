@@ -7,7 +7,7 @@ export type FormPreview = { slug: string; name: string; code: string | null; des
 export const FORM_PREVIEWS: FormPreview[] = [
   { slug: "daily-logbook", name: "Daily Construction Logbook Sheet", code: "SD-ECO-ECO-008, Rev. 00", description: "Weather, manpower, equipment, construction activities, visitors and concerns for one day." },
   { slug: "weekly-report", name: "Weekly Accomplishment Report", code: "SD-ECO-ECO-009, Rev. 00", description: "Major accomplishments, concerns and look-ahead for the reporting week, with photos." },
-  { slug: "monthly-report", name: "Monthly Progress Report", code: null, description: "Statement of time elapsed and work accomplished, the SWA page and photos." },
+  { slug: "monthly-report", name: "Monthly Progress Report", code: null, description: "Statement of time elapsed and work accomplished (planned from the PERT-CPM, actual from the monthly SWA) and photos." },
   { slug: "swa", name: "Statement of Work Accomplished", code: null, description: "Item-by-item quantities, accomplishment percentages and cost for the reporting period." },
   { slug: "pert-cpm", name: "PERT-CPM", code: null, description: "Activity network, bar chart schedule, critical path and planned accomplishment (S-curve)." },
 ];

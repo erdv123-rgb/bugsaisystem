@@ -1,6 +1,6 @@
 // PERT-CPM activities (GET /api/v1/projects/{id}/activities). A manager imports them from the
-// item table of the contractor's PERT-CPM Excel/CSV file on Schedule setup; they cannot be typed
-// in or edited. Everyone who can open the project views them. Type-only imports, so they are
+// item table of the contractor's PERT-CPM Excel/CSV file on Schedule setup and may then edit them
+// there (src/lib/activity-editor.ts). Everyone who can open the project views them. Type-only imports, so they are
 // unit-tested.
 
 /** Only managers are offered Schedule setup; everyone else who can open the project views the

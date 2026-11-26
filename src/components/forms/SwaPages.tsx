@@ -8,7 +8,7 @@ import { calendarDaysInclusive, formatLongDate } from "@/lib/forms/schedule";
 import { computeSwa } from "@/lib/forms/swa";
 import type { SwaItemResult, SwaRow, SwaTotals } from "@/lib/forms/swa";
 import { REVIEW_THRESHOLD } from "@/lib/forms/extracted";
-import { FillBox, Mark, PageNumber, Placed, SignatoryName, TemplatePage, useView, Value } from "./FormView";
+import { FillBox, Placed, SignatoryName, TemplatePage, useView, Value } from "./FormView";
 
 // Statement of Work Accomplished pages. The official top part (letterhead, project
 // details, column headings) and bottom part (summary and signatures) are images of the
@@ -29,7 +29,7 @@ type Layout = {
   unitCostColumn: boolean;
 };
 
-export const SWA_LAYOUTS: Record<"standalone" | "monthly", Layout> = {
+export const SWA_LAYOUTS: Record<"standalone", Layout> = {
   // The official SWA (14 x 8.5 in landscape).
   standalone: {
     width: 1008, height: 612,
@@ -40,40 +40,19 @@ export const SWA_LAYOUTS: Record<"standalone" | "monthly", Layout> = {
     columns: [36, 113.4, 363.4, 392.0, 434.9, 493.3, 529.6, 567.1, 597.8, 625.3, 661.7, 697.9, 734.3, 770.5, 822.0, 864.8, 916.6, 971.5],
     unitCostColumn: false,
   },
-  // Page 2 of the Monthly Progress Report (13 x 8.5 in landscape).
-  monthly: {
-    width: 936, height: 612,
-    top: { src: "/forms/templates/monthly-swa-top.png", height: 300 },
-    continuedTop: { src: "/forms/templates/monthly-swa-top.png", height: 300 },
-    bottom: { src: "/forms/templates/monthly-swa-bottom.png", height: 159.8, totalRow: false },
-    rowHeight: 12, fontSize: 7, bottomLimit: 555,
-    columns: [42.5, 72.5, 159.5, 185.5, 226.5, 265.5, 327.5, 365.5, 407.5, 452.5, 503.5, 545.5, 587.5, 628.5, 669.5, 720.5, 778.5, 833.5, 900.5],
-    unitCostColumn: true,
-  },
 };
 
 type DisplayRow = { kind: "group"; itemNo: string; label: string } | { kind: "item"; row: Extract<SwaRow, { kind: "item" }>; result: SwaItemResult } | { kind: "blank" };
 
 type Props = {
-  variant: "standalone" | "monthly";
+  variant: "standalone";
   /** Project values and the period's items and quantities. Without them the blank official form (empty rows) is shown. */
   extracted?: { project: FormProject; data: SwaData };
-  /** Monthly report only: page numbers of the SWA pages. */
-  pageNumbering?: { first: number; total: number };
-  /** Columns and totals computed by the backend (a generated Monthly Progress Report), used
-   *  instead of computing them here from the quantities. */
-  computed?: { items: (SwaItemResult | null)[]; totals: SwaTotals };
 };
 
 /** Empty rows of the blank form: as many as fit on one page above the summary. */
 function blankRowCount(layout: Layout): number {
   return Math.floor((layout.bottomLimit - layout.top.height - layout.bottom.height) / layout.rowHeight);
-}
-
-/** How many SWA pages the rows need (used for the Monthly report's page numbers). No rows = the blank form. */
-export function swaPageCount(variant: "standalone" | "monthly", rows: SwaRow[] | undefined): number {
-  const layout = SWA_LAYOUTS[variant];
-  return paginate(layout, rows?.length ? rows.length : blankRowCount(layout)).length;
 }
 
 function paginate(layout: Layout, rowCount: number): { from: number; to: number; first: boolean; last: boolean }[] {
@@ -109,11 +88,11 @@ const qty = (value: number) => new Intl.NumberFormat("en-US", { minimumFractionD
 const actualQty = (value: number) => value.toFixed(2);
 const weight = (value: number) => formatPercent(value, value > 0 && value < 0.01 ? 4 : 2);
 
-export default function SwaPages({ variant, extracted, pageNumbering, computed }: Props) {
+export default function SwaPages({ variant, extracted }: Props) {
   const layout = SWA_LAYOUTS[variant];
   const rows = extracted?.data.rows ?? [];
   const lowConfidence = extracted?.data.lowConfidence ?? {};
-  const { items, totals } = computed ?? computeSwa(rows);
+  const { items, totals } = computeSwa(rows);
   const display: DisplayRow[] = rows.length
     ? rows.map((row, index) => (row.kind === "group" ? { kind: "group", ...splitGroup(row.label) } : { kind: "item", row, result: items[index] as SwaItemResult }))
     : Array.from({ length: blankRowCount(layout) }, () => ({ kind: "blank" }));
@@ -125,11 +104,11 @@ export default function SwaPages({ variant, extracted, pageNumbering, computed }
         const top = page.first ? layout.top : layout.continuedTop;
         const rowsTop = top.height;
         const rowsBottom = rowsTop + (page.to - page.from) * layout.rowHeight;
-        const label = pageNumbering ? `Page ${pageNumbering.first + pageIndex} of ${pageNumbering.total}` : `Statement of Work Accomplished, page ${pageIndex + 1} of ${pages.length}`;
+        const label = `Statement of Work Accomplished, page ${pageIndex + 1} of ${pages.length}`;
         return (
           <TemplatePage key={pageIndex} width={layout.width} height={layout.height} label={label}>
             <SliceImage layout={layout} slice={top} y={0} />
-            {extracted && (page.first || variant === "monthly") && <ProjectDetails variant={variant} project={extracted.project} period={extracted.data.period} />}
+            {extracted && page.first && <ProjectDetails project={extracted.project} period={extracted.data.period} />}
             <RowGrid layout={layout} rows={display.slice(page.from, page.to)} top={rowsTop} lowConfidence={lowConfidence} />
             {page.last && (
               <>
@@ -137,7 +116,6 @@ export default function SwaPages({ variant, extracted, pageNumbering, computed }
                 <BottomValues layout={layout} totals={extracted ? totals : null} y={rowsBottom} />
               </>
             )}
-            {pageNumbering && <PageNumber box={[760, 562.2, 864, 574.5]} text={`Page ${pageNumbering.first + pageIndex} of ${pageNumbering.total}`} />}
           </TemplatePage>
         );
       })}
@@ -154,37 +132,19 @@ function SliceImage({ layout, slice, y }: { layout: Layout; slice: Slice; y: num
   );
 }
 
-function ProjectDetails({ variant, project, period }: { variant: "standalone" | "monthly"; project: FormProject; period: { start: string; end: string } }) {
+function ProjectDetails({ project, period }: { project: FormProject; period: { start: string; end: string } }) {
   const duration = `${calendarDaysInclusive(project.startDate, project.completionDate)} C.D.`;
   const fromProject = "From the project";
-  if (variant === "standalone") {
-    const boxes: [number, number, number, number][] = [[239.9, 205.6, 246.8, 212.0], [317.5, 205.6, 324.0, 212.0], [395.4, 205.0, 402.0, 211.4]];
-    return (
-      <>
-        <Value box={[176, 173, 674, 186.8]} field={project.title} title={fromProject} />
-        <Value box={[176, 187.3, 674, 201.1]} field={project.location} title={fromProject} />
-        <Value box={[792, 173, 934, 186.8]} field={formatLongDate(project.startDate)} title={fromProject} />
-        <Value box={[792, 187.3, 934, 201.1]} field={formatLongDate(project.completionDate)} title={fromProject} />
-        <Value box={[543, 201.6, 674, 215.4]} field={duration} align="center" title="Calculated" />
-        <Value box={[792, 201.6, 934, 215.4]} field={periodLabel(period)} />
-        {boxes.map((box, index) => <FillBox key={index} box={box} on={statusMarked(project.status, index)} />)}
-      </>
-    );
-  }
+  const boxes: [number, number, number, number][] = [[239.9, 205.6, 246.8, 212.0], [317.5, 205.6, 324.0, 212.0], [395.4, 205.0, 402.0, 211.4]];
   return (
     <>
-      <Value box={[483, 125.7, 553, 139.4]} field={formatLongDate(period.end)} align="center" />
-      <Value box={[152, 155.5, 559, 169.5]} field={project.projectId} title={fromProject} />
-      <Value box={[152, 169.5, 559, 183.5]} field={project.title} title={fromProject} />
-      <Value box={[152, 183.5, 559, 198.5]} field={project.location} title={fromProject} />
-      <Value box={[152, 198.5, 559, 212.5]} field={formatMoney(project.projectCost)} title={fromProject} />
-      <Value box={[732, 155.5, 898, 169.5]} field={formatLongDate(project.startDate)} title={fromProject} />
-      <Value box={[732, 169.5, 898, 183.5]} field={formatLongDate(project.completionDate)} title={fromProject} />
-      <Value box={[732, 183.5, 898, 198.5]} field={duration} title="Calculated" />
-      <Value box={[732, 198.5, 898, 212.5]} field={project.contractor} title={fromProject} />
-      <Value box={[732, 212.5, 898, 227.5]} field={project.contractId} title={fromProject} />
-      {/* The printed statuses are bullets (●); the selected one is ticked to its left. */}
-      {[150, 274.5, 412.5].map((x, index) => <Mark key={x} box={[x, 213.4, x + 8.5, 226.5]} field={statusMarked(project.status, index)} />)}
+      <Value box={[176, 173, 674, 186.8]} field={project.title} title={fromProject} />
+      <Value box={[176, 187.3, 674, 201.1]} field={project.location} title={fromProject} />
+      <Value box={[792, 173, 934, 186.8]} field={formatLongDate(project.startDate)} title={fromProject} />
+      <Value box={[792, 187.3, 934, 201.1]} field={formatLongDate(project.completionDate)} title={fromProject} />
+      <Value box={[543, 201.6, 674, 215.4]} field={duration} align="center" title="Calculated" />
+      <Value box={[792, 201.6, 934, 215.4]} field={periodLabel(period)} />
+      {boxes.map((box, index) => <FillBox key={index} box={box} on={statusMarked(project.status, index)} />)}
     </>
   );
 }

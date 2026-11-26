@@ -79,6 +79,7 @@ from rag_backend.api.schemas import (
     NotificationProgressResponse,
     PertCpmBaseline,
     PertCpmRevisionResponse,
+    EditActivitiesRequest,
     ProjectActivitiesResponse,
     ProjectActivityResponse,
     ProjectDetailResponse,
@@ -111,6 +112,7 @@ from rag_backend.database.errors import violates_unique
 from rag_backend.database.postgres import get_db_session, get_session_factory
 from rag_backend.database.repositories import (
     AuditFilters,
+    SwaUploadRepository,
     AuditLogRepository,
     UserSessionRepository,
     DailyLogbookRepository,
@@ -136,6 +138,7 @@ from rag_backend.database.repositories import (
 from rag_backend.middleware import verify_api_key
 from rag_backend.database.models import (
     DailyLogbook,
+    SwaUpload,
     DocumentMetadata,
     DssDocument,
     LogbookLineLink,
@@ -209,6 +212,7 @@ from rag_backend.services.roles import (
     PENDING,
     PERT_CPM,
     PROJECT_ACTIVITY_EDITOR_ROLES,
+    SWA_UPLOAD_ROLES,
     PROJECT_ADMIN_ROLES,
     PROJECT_DOCUMENT_UPLOADERS,
     PROJECT_LOCATION_EDITOR_ROLES,
@@ -322,6 +326,7 @@ from rag_backend.services.progress import (
     ApprovedMatch,
     PlannedActivity,
     ProjectProgress,
+    SwaAnchor,
     project_progress,
     status_message,
 )
@@ -329,6 +334,8 @@ from rag_backend.services.project_index import ProjectIndexer, ProjectRecordStor
 from rag_backend.services.progress_sheet import PeriodInput, SheetActivity, blank_periods, build_sheet, logbook_counts
 from rag_backend.services.pert_cpm import summarize
 from rag_backend.services.schedule_build import SOURCE_BY_BASIS, ImportedSchedule, build_schedule
+from rag_backend.services.swa_excel import SwaExcelError, activity_shares, build_content as build_swa_content, has_errors as swa_has_errors, read_swa_excel
+from rag_backend.services.schedule_edit import NO_SCHEDULE_YET, EditedActivity, ScheduleEditError, rebuild as rebuild_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
 from rag_backend.services.project_alerts import SLIPPAGE_TITLES, SevereWeather, severe_weather, slippage_alert_kind
 from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk, missing_project_data, weather_advisories
@@ -381,8 +388,8 @@ def get_geocoding_client() -> NominatimClient:
 # The Daily Logbook scan: LOGBOOK_READER=gemini (default) lets the Gemini chat model read the image
 # itself (vision, structured output); LOGBOOK_READER=ocr reads it with the OCR engines of
 # LOGBOOK_OCR_ENGINES and places the text into the form with an LLM (services/logbook_ocr.py).
-# The Gemini reader makes one attempt (no hidden retries): when Google answers 503 (overloaded),
-# LOGBOOK_FALLBACK_MODEL reads the scan once instead.
+# The Gemini reader makes one attempt per model (no hidden retries): when a model is busy (503/429)
+# or too slow, the models of LOGBOOK_FALLBACK_MODEL read the scan instead, one after another.
 @lru_cache(maxsize=1)
 def get_logbook_reader() -> LogbookReader | OcrLogbookReader:
     settings = get_settings()
@@ -391,13 +398,11 @@ def get_logbook_reader() -> LogbookReader | OcrLogbookReader:
     llm = single_attempt_chat_model(
         model=settings.gemini_chat_model, api_key=settings.google_api_key, timeout_seconds=READING_TIMEOUT_SECONDS
     )
-    fallback = None
-    if settings.logbook_fallback_model.strip():
-        fallback = GeminiRestFallback(
-            settings.google_api_key, model=settings.logbook_fallback_model.strip(),
-            thinking_level=settings.logbook_fallback_thinking_level,
-        )
-    return LogbookReader(llm, model_name=settings.gemini_chat_model, fallback=fallback)
+    fallbacks = [
+        GeminiRestFallback(settings.google_api_key, model=model, thinking_level=settings.logbook_fallback_thinking_level)
+        for model in settings.logbook_fallback_model_list
+    ]
+    return LogbookReader(llm, model_name=settings.gemini_chat_model, fallbacks=fallbacks)
 
 
 # A verified logbook's activity lines are matched to the PERT-CPM by the same model (text only),
@@ -408,9 +413,13 @@ def get_logbook_matcher() -> LogbookLineMatcher:
     llm = single_attempt_chat_model(
         model=settings.gemini_chat_model, api_key=settings.google_api_key, timeout_seconds=REQUEST_DEADLINE_SECONDS
     )
+    fallbacks = [
+        (model, single_attempt_chat_model(model=model, api_key=settings.google_api_key, timeout_seconds=REQUEST_DEADLINE_SECONDS))
+        for model in settings.gemini_fallback_models_for(settings.gemini_chat_model)
+    ]
     return LogbookLineMatcher(
         llm, model_name=settings.gemini_chat_model, timeout_seconds=MATCHING_TIMEOUT_SECONDS,
-        thinking_budget=settings.gemini_matching_thinking_budget,
+        thinking_budget=settings.gemini_matching_thinking_budget, fallbacks=fallbacks,
     )
 
 
@@ -2030,7 +2039,11 @@ DOCUMENT_NOT_GENERATED = "The document could not be generated. Try again."
 def get_dss_writer() -> DssWriter:
     settings = get_settings()
     llm = single_attempt_chat_model(model=settings.dss_model, api_key=settings.google_api_key, timeout_seconds=DSS_REQUEST_DEADLINE_SECONDS)
-    return DssWriter(llm, model_name=settings.dss_model, thinking_budget=settings.gemini_dss_thinking_budget)
+    fallbacks = [
+        (model, single_attempt_chat_model(model=model, api_key=settings.google_api_key, timeout_seconds=DSS_REQUEST_DEADLINE_SECONDS))
+        for model in settings.gemini_fallback_models_for(settings.dss_model)
+    ]
+    return DssWriter(llm, model_name=settings.dss_model, thinking_budget=settings.gemini_dss_thinking_budget, fallbacks=fallbacks)
 
 
 @dataclass(frozen=True)
@@ -2210,7 +2223,7 @@ async def run_dss_generation(document_id: uuid.UUID, started_at: datetime, usern
             # The letter is the clean text; the cited text, the facts and the content are kept for audit.
             body=without_citations(result.body), cited_body=result.body,
             facts=[fact_json(fact) for fact in result.facts], content=result.content,
-            model=generation.writer.model_name, generated_at=datetime.now(timezone.utc),
+            model=generation.writer.used_model, generated_at=datetime.now(timezone.utc),
         )
         if stored:
             logger.info("Generated %s: %d facts", label, len(result.facts))
@@ -2418,6 +2431,239 @@ async def send_dss_document(
         details={"project_code": project.project_code, "kind": document.kind, "recipient": recipient.username},
     )
     return await _dss_response(document, project, current_user, db_session)
+
+
+# --- SWA uploaded as Excel (managers) -------------------------------------------------------------
+# The manager uploads the project's Statement of Work Accomplished (Excel): POST .../swa/preview
+# reads it and checks it against the PERT-CPM and the verified site logs (nothing is saved); POST
+# .../swa saves the previewed file (read again; an error such as an SWA of another project is
+# refused). Progress then takes the latest SWA on or before a date as the official actual, with
+# the approved site-log work after it added (services/progress.py); planned stays the PERT-CPM's.
+# The office keeps one SWA workbook and updates it every month: each month's upload is a new SWA;
+# a workbook with a sheet per month is read on the chosen (else the latest) month's sheet, and an
+# SWA saved again for the same reporting date replaces the earlier one (a corrected file).
+
+require_swa_uploader = require_roles(*SWA_UPLOAD_ROLES)
+SWA_NOT_FOUND = "SWA not found."
+
+
+async def _read_swa(
+    project: Project, file: UploadFile, as_of_text: str | None, db_session: AsyncSession, sheet: str | None = None,
+) -> tuple[str, str, dict, list[tuple[str, str]], bytes]:
+    """(file name, SHA-256, content, the workbook's SWA sheets, the file's bytes) of an uploaded SWA, read and
+    checked; as_of_text: the date the manager confirmed (else the reporting period's last day read
+    from the sheet); sheet: the workbook's sheet the manager picked (else the month's or latest)."""
+    filename, extension, content = await _read_valid_upload(file)
+    if extension != "xlsx":
+        raise HTTPException(status_code=422, detail="Upload the SWA as an Excel file (.xlsx).")
+    try:
+        read = await asyncio.to_thread(read_swa_excel, content, sheet, (as_of_text or "").strip() or None)
+    except SwaExcelError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    text = (as_of_text or "").strip() or read.detected.get("as_of")
+    if not text:
+        raise HTTPException(status_code=422, detail="Enter the SWA's reporting date (the last day of its period): it could not be read from the sheet.")
+    try:
+        as_of = date.fromisoformat(text)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter the SWA's reporting date as YYYY-MM-DD.") from None
+    if as_of > local_time.today():
+        raise HTTPException(status_code=422, detail="The SWA's reporting date cannot be after today.")
+    if as_of < project.start_date:
+        raise HTTPException(status_code=422, detail="The SWA's reporting date is before the project's start date.")
+    progress, _, _ = await load_project_progress(project, db_session, as_of)
+    previous = await SwaUploadRepository(db_session).latest_on_or_before(project.id, as_of - timedelta(days=1))
+    built = build_swa_content(read, as_of, await boq_items(project, db_session), progress, previous.content if previous else None)
+    return filename, hashlib.sha256(content).hexdigest(), built, read.sheets, content
+
+
+def _swa_summary(upload: SwaUpload) -> dict:
+    computed = upload.content["computed"]
+    return {
+        "id": str(upload.id), "as_of": upload.as_of.isoformat(), "filename": upload.filename, "actual_percent": upload.actual_percent,
+        "this_period_percent": computed["this_period_percent"], "items": computed["items"], "actual_from": computed["actual_from"],
+        "checks": upload.content["checks"], "uploaded_by": upload.uploaded_by, "uploaded_at": upload.uploaded_at.isoformat(),
+        "has_file": upload.storage_key is not None,
+    }
+
+
+SWA_STORAGE = "swa_upload"
+
+
+async def _delete_swa_file(storage: DocumentStorage, upload_storage_key: str | None) -> None:
+    """The SWA's stored Excel goes with it (a file already missing is fine)."""
+    if upload_storage_key:
+        try:
+            await asyncio.to_thread(storage.delete, upload_storage_key)
+        except OSError:
+            logger.warning("The stored SWA file %s could not be deleted", upload_storage_key)
+
+
+@router.get("/projects/{project_id}/swa")
+async def list_swa_uploads(
+    project_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_swa_uploader),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> list[dict]:
+    project = await _accessible_project(project_id, current_user, db_session)
+    return [_swa_summary(upload) for upload in await SwaUploadRepository(db_session).list_for_project(project.id)]
+
+
+@router.post("/projects/{project_id}/swa/preview")
+async def preview_swa_upload(
+    project_id: uuid.UUID,
+    file: UploadFile = File(...),
+    as_of: str | None = Form(None),
+    sheet: str | None = Form(None),
+    current_user: CurrentUser = Depends(require_swa_uploader),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """Read and check the SWA for the manager (nothing is saved)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    filename, file_hash, content, sheets, _ = await _read_swa(project, file, as_of, db_session, sheet)
+    as_of_date = date.fromisoformat(content["as_of"])
+    planned, _, _ = await load_project_progress(project, db_session, as_of_date)
+    replaces = await SwaUploadRepository(db_session).for_date(project.id, as_of_date)
+    items = [row for row in content["rows"] if row["kind"] == "item"]
+    return {
+        "filename": filename, "file_hash": file_hash, "as_of": content["as_of"], "detected": content["detected"], "sheet": content["sheet"],
+        "sheets": [{"name": name, "as_of": ending or None} for name, ending in sheets],
+        "replaces": [_swa_summary(upload) for upload in replaces],
+        "computed": content["computed"], "checks": content["checks"], "can_save": not swa_has_errors(content),
+        "planned_percent": planned.planned_percent if planned else None,
+        "items": [
+            {"item_no": row["item_no"], "description": row["description"], "unit": row["unit"], "quantity": row["quantity"],
+             "to_date": row["qty"]["to_date"], "percent_done": round(row["percent_done"], 2), "weight": round(row["weight"], 4)}
+            for row in items
+        ],
+    }
+
+
+@router.post("/projects/{project_id}/swa", status_code=201)
+async def save_swa_upload(
+    project_id: uuid.UUID,
+    file: UploadFile = File(...),
+    file_hash: str = Form(...),
+    as_of: str | None = Form(None),
+    sheet: str | None = Form(None),
+    current_user: CurrentUser = Depends(require_swa_uploader),
+    db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> dict:
+    """Save the previewed SWA (the same file and sheet, read again). Progress takes it from now on;
+    an earlier SWA of the same reporting date is replaced."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    filename, read_hash, content, _, file_bytes = await _read_swa(project, file, as_of, db_session, sheet)
+    if read_hash != file_hash.strip().lower():
+        raise HTTPException(status_code=409, detail="The file is not the one that was previewed. Preview it again before saving.")
+    if swa_has_errors(content):
+        raise HTTPException(status_code=422, detail=next(check["message"] for check in content["checks"] if check["level"] == "error"))
+    repository = SwaUploadRepository(db_session)
+    replaced = await repository.for_date(project.id, date.fromisoformat(content["as_of"]))
+    replaced_files = [old.filename for old in replaced]  # read now: committing the new one expires them
+    replaced_keys = [old.storage_key for old in replaced]
+    # The Excel file is kept (downloaded again from the list); never a stored file without its row.
+    upload_id = uuid.uuid4()
+    storage_key = f"{SWA_STORAGE}/{upload_id}.xlsx"
+    await asyncio.to_thread(document_storage.save, storage_key, file_bytes)
+    try:
+        upload = await repository.add(
+            SwaUpload(
+                id=upload_id, project_id=project.id, as_of=date.fromisoformat(content["as_of"]), filename=filename, file_hash=read_hash,
+                storage_key=storage_key, content=content, actual_percent=content["computed"]["actual_percent"],
+                uploaded_by=current_user.username, uploaded_at=datetime.now(timezone.utc),
+            )
+        )
+    except Exception:
+        await _delete_swa_file(document_storage, storage_key)
+        raise
+    await audit.record(
+        db_session, audit.SWA_UPLOADED, current_user, target_type="project", target_id=project.id,
+        details={"project_code": project.project_code, "as_of": upload.as_of.isoformat(), "actual_percent": upload.actual_percent, "filename": filename,
+                 "sheet": content["sheet"], "replaced": replaced_files},
+    )
+    for old in replaced:
+        await repository.delete(old)
+    for key in replaced_keys:
+        await _delete_swa_file(document_storage, key)
+    await update_progress_status(project.id, db_session)
+    index.changed(project.id)
+    return _swa_summary(upload)
+
+
+@router.get("/projects/{project_id}/swa/{upload_id}")
+async def get_swa_upload(
+    project_id: uuid.UUID,
+    upload_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_swa_uploader),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> dict:
+    """A saved SWA opened from the list: its figures, checks and the items as read (the file itself is not kept)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    upload = await SwaUploadRepository(db_session).get(project.id, upload_id)
+    if upload is None:
+        raise HTTPException(status_code=404, detail=SWA_NOT_FOUND)
+    planned, _, _ = await load_project_progress(project, db_session, upload.as_of)
+    content = upload.content
+    return {
+        **_swa_summary(upload), "sheet": content.get("sheet", ""), "detected": content.get("detected", {}), "computed": content["computed"],
+        "planned_percent": planned.planned_percent if planned else None,
+        "items": [
+            {"item_no": row["item_no"], "description": row["description"], "unit": row["unit"], "quantity": row["quantity"],
+             "to_date": row["qty"]["to_date"], "percent_done": round(row["percent_done"], 2), "weight": round(row["weight"], 4)}
+            for row in content["rows"] if row["kind"] == "item"
+        ],
+    }
+
+
+@router.get("/projects/{project_id}/swa/{upload_id}/file")
+async def download_swa_file(
+    project_id: uuid.UUID,
+    upload_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_swa_uploader),
+    db_session: AsyncSession = Depends(get_db_session),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> FileResponse:
+    """The SWA's original Excel file, byte for byte (downloaded)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    upload = await SwaUploadRepository(db_session).get(project.id, upload_id)
+    if upload is None:
+        raise HTTPException(status_code=404, detail=SWA_NOT_FOUND)
+    if not upload.storage_key:
+        raise HTTPException(status_code=404, detail="This SWA was uploaded before the files were kept: upload it again to keep its Excel file.")
+    if not await asyncio.to_thread(document_storage.exists, upload.storage_key):
+        logger.error("Stored SWA file is missing for upload %s", upload.id)
+        raise HTTPException(status_code=404, detail="The SWA's Excel file could not be found.")
+    return FileResponse(
+        document_storage.path(upload.storage_key), media_type=media_type_for(upload.storage_key), filename=upload.filename,
+        content_disposition_type="attachment", headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
+
+
+@router.delete("/projects/{project_id}/swa/{upload_id}")
+async def delete_swa_upload(
+    project_id: uuid.UUID,
+    upload_id: uuid.UUID,
+    current_user: CurrentUser = Depends(require_swa_uploader),
+    db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
+    document_storage: DocumentStorage = Depends(get_document_storage),
+) -> dict[str, str]:
+    """Delete an uploaded SWA (and its stored Excel): progress goes back to the earlier SWA (or the site logs alone)."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    repository = SwaUploadRepository(db_session)
+    upload = await repository.get(project.id, upload_id)
+    if upload is None:
+        raise HTTPException(status_code=404, detail=SWA_NOT_FOUND)
+    as_of = upload.as_of.isoformat()
+    storage_key = upload.storage_key
+    await repository.delete(upload)
+    await _delete_swa_file(document_storage, storage_key)
+    await audit.record(db_session, audit.SWA_DELETED, current_user, target_type="project", target_id=project.id, details={"project_code": project.project_code, "as_of": as_of})
+    await update_progress_status(project.id, db_session)
+    index.changed(project.id)
+    return {"deleted": str(upload_id)}
 
 
 # --- Weekly Accomplishment Report (SD-ECO-ECO-009, Stage 6) ---------------------------------
@@ -2803,10 +3049,11 @@ async def geocode_general_location(
 # --- PERT-CPM activities -----------------------------------------------------------------
 # A manager imports the schedule from the item table of the contractor's PERT-CPM Excel/CSV
 # file on Schedule setup: POST .../activities/import previews it (nothing is saved, the stored
-# file is unchanged) and PUT .../activities saves it, reading the same file again. There is no
-# editing and activities cannot be typed in. Planned dates come from the file (CPM from its
-# predecessors, its Start/Finish columns or its bar chart). The whole list is replaced in one
-# transaction. Everyone who can open the project may view the activities.
+# file is unchanged) and PUT .../activities saves it, reading the same file again. Planned dates
+# come from the file (CPM from its predecessors, its Start/Finish columns or its bar chart). Once
+# imported, the manager may edit the schedule in the system (PUT .../activities/edit,
+# services/schedule_edit.py); the planned dates are rebuilt the same way. The whole list is
+# replaced in one transaction. Everyone who can open the project may view the activities.
 
 require_activity_editor = require_roles(*PROJECT_ACTIVITY_EDITOR_ROLES)
 
@@ -2879,6 +3126,63 @@ async def replace_project_activities(
     await audit.record(
         db_session, audit.PERT_CPM_REIMPORTED, current_user, target_type="project", target_id=project.id,
         details={"project_code": project.project_code, "filename": filename, "activities": len(schedule.activities)},
+    )
+    response = await _activities_response(project, db_session)
+    # A changed plan changes the planned % and so the progress status.
+    await update_progress_status(project.id, db_session)
+    index.changed(project.id)
+    return response
+
+
+@router.put("/projects/{project_id}/activities/edit", response_model=ProjectActivitiesResponse)
+async def edit_project_activities(
+    project_id: uuid.UUID,
+    payload: EditActivitiesRequest,
+    current_user: CurrentUser = Depends(require_activity_editor),
+    db_session: AsyncSession = Depends(get_db_session),
+    index: ProjectIndexSync = Depends(get_project_index_sync),
+) -> ProjectActivitiesResponse:
+    """Save the schedule the manager edited (managers only): the whole list, its planned dates
+    rebuilt as on import (CPM again, or the typed dates), the source and the bar chart's period
+    headers kept. Progress, the SWA and the reports follow the edited schedule."""
+    project = await _accessible_project(project_id, current_user, db_session)
+    repository = ProjectActivityRepository(db_session)
+    saved = await repository.list_for_project(project.id)
+    if not saved:
+        raise HTTPException(status_code=409, detail=NO_SCHEDULE_YET)
+    source = saved[0].source
+    previous = {a.code: (a.planned_start, a.planned_finish, a.bar_segments) for a in saved}
+    edited = [
+        EditedActivity(
+            code=a.code, item_no=a.item_no, work_group=a.work_group, description=a.description, unit=a.unit, quantity=a.quantity,
+            unit_cost=a.unit_cost, amount=a.amount, duration_days=a.duration_days, predecessors=tuple(a.predecessors),
+            work_setting=a.work_setting, planned_start=a.planned_start, planned_finish=a.planned_finish,
+        )
+        for a in payload.activities
+    ]
+    try:
+        rebuilt = rebuild_schedule(edited, source, project.start_date, previous)
+    except ScheduleEditError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    user = await _signed_in_account(current_user, db_session)
+    periods = [
+        ProjectSchedulePeriod(project_id=project.id, sort_order=p.sort_order, label=p.label, start_date=p.start_date, end_date=p.end_date)
+        for p in await repository.list_periods(project.id)
+    ]
+    rows = [
+        ProjectActivity(
+            project_id=project.id, code=a.code, item_no=a.item_no, work_group=a.work_group, description=a.description,
+            duration_days=a.duration_days, predecessors=a.predecessors, unit=a.unit, quantity=a.quantity, unit_cost=a.unit_cost,
+            amount=a.amount, work_setting=a.work_setting, planned_start=a.planned_start, planned_finish=a.planned_finish,
+            total_float=a.total_float, is_critical=a.is_critical, sort_order=position, bar_segments=a.bar_segments,
+            source=source, entered_by=user.username,
+        )
+        for position, a in enumerate(rebuilt)
+    ]
+    await repository.replace(project.id, rows, periods)
+    await audit.record(
+        db_session, audit.PERT_CPM_EDITED, current_user, target_type="project", target_id=project.id,
+        details={"project_code": project.project_code, "activities": len(rows)},
     )
     response = await _activities_response(project, db_session)
     # A changed plan changes the planned % and so the progress status.
@@ -3424,6 +3728,7 @@ def _link_response(link: LogbookLineLink, codes: set[str]) -> LineLinkResponse:
     return LineLinkResponse(
         id=str(link.id), link_type=link.link_type, activity_code=link.activity_code, completed=bool(link.completed),
         activity_missing=link.link_type == "activity" and link.activity_code not in codes,
+        quantity=link.quantity, unit=link.unit,
         entered_by=link.entered_by, entered_at=link.entered_at, updated_by=link.updated_by, updated_at=link.updated_at,
     )
 
@@ -3467,6 +3772,7 @@ async def _links_response(logbook: DailyLogbook, db_session: AsyncSession) -> Lo
             LinkableActivityResponse(
                 code=activity.code, description=activity.description, work_group=activity.work_group,
                 planned_start=activity.planned_start, planned_finish=activity.planned_finish,
+                unit=activity.unit, quantity=activity.quantity,
             )
             for activity in activities
         ],
@@ -3697,8 +4003,11 @@ async def _prepare_line_links(
             raise refuse(422, f'Choose an activity of the PERT-CPM ("{code}" is not one of its codes).' if code else "Choose the PERT-CPM activity of this line.")
         if payload.completed and not states_hint("completed", lines[key]):
             raise refuse(422, "The line does not say that the activity was completed, so it cannot be approved as completed.")
+        if payload.quantity is not None and not activity.quantity:
+            raise refuse(422, f"Activity {activity.code} has no quantity in the PERT-CPM, so a quantity done cannot be counted. Leave it blank.")
         values: dict = {
-            "link_type": "activity", "activity_code": activity.code, "quantity": None, "unit": None, "percent": None, "completed": payload.completed,
+            "link_type": "activity", "activity_code": activity.code, "quantity": payload.quantity,
+            "unit": activity.unit if payload.quantity is not None else None, "percent": None, "completed": payload.completed,
         }
         checked.append((key, values))
 
@@ -3899,9 +4208,12 @@ async def refresh_progress_statuses(project_ids: list[uuid.UUID], db_session: As
 
 
 def _approved(link: LogbookLineLink) -> ApprovedMatch:
-    """An activity link is an approved match: its logbook date is a work day of the activity. A
-    quantity or percent typed on links saved before is kept but not counted."""
-    return ApprovedMatch(activity_code=link.activity_code or "", log_date=link.log_date, line_text=link.line_text, completed=bool(link.completed))
+    """An activity link is an approved match: its logbook date is a work day of the activity, with
+    the quantity done that day when the site engineer entered it (measured progress)."""
+    return ApprovedMatch(
+        activity_code=link.activity_code or "", log_date=link.log_date, line_text=link.line_text, completed=bool(link.completed),
+        quantity=link.quantity, percent=link.percent,
+    )
 
 
 async def load_project_progress(project: Project, db_session: AsyncSession, as_of: date) -> tuple[ProjectProgress | None, int, date | None]:
@@ -3910,9 +4222,14 @@ async def load_project_progress(project: Project, db_session: AsyncSession, as_o
     links = await LogbookLineLinkRepository(db_session).list_activity_links(project.id)
     logbooks = await DailyLogbookRepository(db_session).verified_weather(project.id)
     latest = max(logbooks, default=None)
+    upload = await SwaUploadRepository(db_session).latest_on_or_before(project.id, as_of)
+    anchor = (
+        SwaAnchor(upload.as_of, upload.actual_percent, activity_shares(upload.content, await boq_items(project, db_session)), upload.filename)
+        if upload is not None else None
+    )
     progress = project_progress(
         [_planned(a) for a in activities], [_approved(link) for link in links], as_of,
-        logbooks=logbooks, actual_through=latest, project_start=project.start_date,
+        logbooks=logbooks, actual_through=latest, project_start=project.start_date, swa=anchor,
     )
     return progress, len(logbooks), latest
 
@@ -3944,12 +4261,13 @@ async def get_project_progress(
         activities=[
             ActivityProgressResponse(
                 **{key: value for key, value in asdict(row).items() if key not in ("weight", "work_days")},
-                weight_percent=round(row.weight * 100, 2), work_days=len(row.work_days),
+                weight_percent=round(row.weight * 100, 2), work_days=sum(1 for day in row.work_days if not day.from_swa),
             )
             for row in progress.activities
         ],
         curve=[CurvePointResponse(day=point.day, planned=point.planned, actual=point.actual, logbook=point.logbook) for point in progress.curve],
         orphaned=[OrphanedProgressResponse(code=item.code, work_days=item.work_days, last_date=item.last_date) for item in progress.orphaned],
+        swa={"as_of": progress.swa.as_of.isoformat(), "actual_percent": progress.swa.total, "filename": progress.swa.filename} if progress.swa else None,
     )
     if current_user.role in LOGBOOK_VIEWER_ROLES:
         # Logbooks are not matched again automatically (Gemini quota): list those still waiting.

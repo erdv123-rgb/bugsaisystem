@@ -106,7 +106,7 @@ describe("schedule import: wiring", () => {
   });
 
   it("confirms before replacing the saved schedule", () => {
-    assert.match(setup, /const question = replaceQuestion\(savedCount, preview\.activities\.length\);\s*if \(question && !window\.confirm\(question\)\) return;/);
+    assert.match(setup, /const question = replaceQuestion\(savedCount, preview\.activities\.length\);\s*if \(question && !\(await confirmDialog\(question,/);
     assert.match(source("src/app/dashboard/projects/[projectId]/schedule/page.tsx"), /savedCount=\{saved\.activities\.length\}/);
   });
 

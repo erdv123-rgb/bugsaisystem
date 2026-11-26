@@ -29,6 +29,7 @@ from rag_backend.database.models import (
     WeeklyReport,
     ContractChange,
     MonthlyReport,
+    SwaUpload,
 )
 from rag_backend.services.progress import NOTIFIED_STATUSES
 from rag_backend.services.roles import ADMIN, NOTIFICATION_ROLES, PENDING, PROGRESS_NOTIFICATION_ROLES
@@ -736,6 +737,58 @@ class WeeklyReportRepository:
         return list(result.scalars().all())
 
 
+class SwaUploadRepository:
+    """The SWAs a manager uploaded for a project (each upload is a row)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def add(self, upload: SwaUpload) -> SwaUpload:
+        try:
+            self.session.add(upload)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+        await self.session.refresh(upload)
+        return upload
+
+    async def get(self, project_id: uuid.UUID, upload_id: uuid.UUID) -> SwaUpload | None:
+        upload = await self.session.get(SwaUpload, upload_id)
+        return upload if upload is not None and upload.project_id == project_id else None
+
+    async def list_for_project(self, project_id: uuid.UUID) -> list[SwaUpload]:
+        result = await self.session.execute(
+            select(SwaUpload).where(SwaUpload.project_id == project_id).order_by(SwaUpload.as_of.desc(), SwaUpload.uploaded_at.desc())
+        )
+        return list(result.scalars().all())
+
+    async def for_date(self, project_id: uuid.UUID, day: date) -> list[SwaUpload]:
+        """The SWAs saved for that reporting date (a new one replaces them)."""
+        result = await self.session.execute(
+            select(SwaUpload).where(SwaUpload.project_id == project_id, SwaUpload.as_of == day).order_by(SwaUpload.uploaded_at.desc())
+        )
+        return list(result.scalars().all())
+
+    async def latest_on_or_before(self, project_id: uuid.UUID, day: date) -> SwaUpload | None:
+        """The SWA progress starts from on that day: the latest as of that day (the latest upload of that date)."""
+        result = await self.session.execute(
+            select(SwaUpload)
+            .where(SwaUpload.project_id == project_id, SwaUpload.as_of <= day)
+            .order_by(SwaUpload.as_of.desc(), SwaUpload.uploaded_at.desc())
+            .limit(1)
+        )
+        return result.scalars().first()
+
+    async def delete(self, upload: SwaUpload) -> None:
+        try:
+            await self.session.delete(upload)
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
+
+
 class MonthlyReportRepository:
     """The generated Monthly Progress Reports of a project (a month generated again is a new row;
     only the contract values on a report's statement are edited, see save_contract)."""
@@ -1195,6 +1248,7 @@ class ProjectDeletionRepository:
             ("weekly reports", WeeklyReport, WeeklyReport.project_id == project_id),
             ("monthly reports", MonthlyReport, MonthlyReport.project_id == project_id),
             ("contract changes", ContractChange, ContractChange.project_id == project_id),
+            ("SWA uploads", SwaUpload, SwaUpload.project_id == project_id),
             (
                 "notifications", ContractorNotification,
                 or_(ContractorNotification.project_id == project_id, ContractorNotification.letter_id.in_(self._letters(project_id))),

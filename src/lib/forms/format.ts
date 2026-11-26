@@ -13,14 +13,3 @@ export function formatPercent(value: number, decimals = 3): string {
   return `${value.toFixed(decimals)}%`;
 }
 
-/** Quantities keep up to two decimals; blank when there is nothing to show. */
-export function formatQuantity(value: number, blankWhenZero = true): string {
-  if (blankWhenZero && Math.abs(value) < 1e-9) return "";
-  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(value);
-}
-
-/** Text from a number input; empty or invalid becomes 0. */
-export function toNumber(text: string): number {
-  const value = Number(text);
-  return Number.isFinite(value) ? value : 0;
-}

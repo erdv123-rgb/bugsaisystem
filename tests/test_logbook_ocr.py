@@ -217,3 +217,21 @@ def test_ocr_prompt_reads_text_and_leaves_the_weather_to_the_reviewer():
     assert "The value always stays exactly as written" in OCR_SYSTEM_PROMPT  # the same suggestion rules
     assert "OUTER ring is A.M." not in OCR_SYSTEM_PROMPT
     assert "OUTER ring is A.M." in SYSTEM_PROMPT  # the Gemini (image) prompt is unchanged
+
+
+async def test_the_next_llm_places_the_text_when_one_is_busy() -> None:
+    class Busy:
+        model = "gemini-3.5-flash"
+
+        async def structure(self, text):
+            raise LogbookExtractionUnavailableError("Gemini gemini-3.5-flash: HTTP 503")
+
+    working = FakeStructurer()
+    reader = OcrLogbookReader([FakeEngine("gemini-3.8-flash", "text")], [Busy(), working])
+    assert await reader.read(PNG, "png")
+    assert reader.model_name.endswith("+ gemini-3.5-flash / " + working.model)
+
+
+def test_the_gemini_llm_setting_takes_several_models() -> None:
+    settings = get_settings().model_copy(update={"logbook_llm_provider": "gemini", "logbook_gemini_llm_model": "a, b,a"})
+    assert [item.model for item in build_ocr_logbook_reader(settings).structurers] == ["a", "b"]

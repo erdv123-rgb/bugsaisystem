@@ -1112,3 +1112,59 @@ async def test_a_contractor_login_still_works_for_notifications(client, people, 
         await UserRepository(session).create_user("dina", hash_password("contractor-three-pw"), role="contractor")
     dina = await login(client, "dina", "contractor-three-pw")
     assert (await client.get("/api/v1/notifications", headers=dina)).json() == {"unread_count": 0, "notifications": []}
+
+
+# --- The next model writes the letter when one is busy or out of quota -----------------------------
+
+
+@pytest.fixture(autouse=False)
+def fresh_rest():
+    from rag_backend.services import llm_service
+
+    llm_service._resting_until.clear()
+    yield
+    llm_service._resting_until.clear()
+
+
+async def test_the_next_model_writes_the_letter_when_today_s_quota_is_used_up(fresh_rest) -> None:
+    from google.api_core.exceptions import ResourceExhausted, ServiceUnavailable
+    out_of_quota = FakeModel(ResourceExhausted("429 You exceeded your current quota"))
+    overloaded = FakeModel(ServiceUnavailable("503 high demand"))
+    working = FakeModel(DAILY_ANSWER)
+    writer = DssWriter(out_of_quota, model_name="gemini-flash-latest", fallbacks=[("gemini-3.5-flash", overloaded), ("gemini-flash-lite-latest", working)])
+    assert await writer.write(LlmDailyMemorandum, "system", "prompt", label="test") == DAILY_ANSWER
+    assert writer.used_model == "gemini-flash-lite-latest"  # stored with the letter
+    assert (len(out_of_quota.calls), len(overloaded.calls), len(working.calls)) == (1, 1, 1)
+    # The next letter starts with the model that answered (the busy ones rest).
+    await writer.write(LlmDailyMemorandum, "system", "prompt", label="test")
+    assert (len(out_of_quota.calls), len(overloaded.calls), len(working.calls)) == (1, 1, 2)
+
+
+async def test_the_usage_limit_message_shows_only_when_every_model_is_out_of_quota(fresh_rest) -> None:
+    from google.api_core.exceptions import ResourceExhausted
+    models = [FakeModel(ResourceExhausted("429 quota")) for _ in range(3)]
+    writer = DssWriter(models[0], model_name="m0", fallbacks=[("m1", models[1]), ("m2", models[2])])
+    with pytest.raises(DssGenerationError) as raised:
+        await writer.write(LlmDailyMemorandum, "system", "prompt", label="test")
+    assert raised.value.message == "Today's usage limit has been reached. Try again tomorrow."
+    assert [len(item.calls) for item in models] == [1, 1, 1]
+
+
+async def test_an_answer_that_is_not_the_schema_does_not_switch_models(fresh_rest) -> None:
+    broken, spare = FakeModel("not a memorandum"), FakeModel(DAILY_ANSWER)
+    with pytest.raises(DssGenerationError):
+        await DssWriter(broken, model_name="m0", fallbacks=[("m1", spare)]).write(LlmDailyMemorandum, "system", "prompt", label="test")
+    assert spare.calls == []
+
+
+def test_the_writer_and_the_matcher_get_the_fallback_models(monkeypatch) -> None:
+    settings = Settings(GEMINI_DSS_MODEL="", GEMINI_CHAT_MODEL="gemini-flash-latest", GEMINI_FALLBACK_MODELS="gemini-3.5-flash, gemini-flash-latest,gemini-flash-lite-latest")
+    monkeypatch.setattr(routes, "get_settings", lambda: settings)
+    for factory in (routes.get_dss_writer, routes.get_logbook_matcher):
+        if hasattr(factory, "cache_clear"):
+            factory.cache_clear()
+        try:
+            assert [name for name, _ in factory().fallbacks] == ["gemini-3.5-flash", "gemini-flash-lite-latest"]
+        finally:
+            if hasattr(factory, "cache_clear"):
+                factory.cache_clear()

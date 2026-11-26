@@ -14,6 +14,9 @@ export type LineLink = {
   completed: boolean;
   /** The code is no longer in the PERT-CPM (kept, not counted). */
   activity_missing: boolean;
+  /** The quantity done that day, in unit (the activity's PERT-CPM unit); null: estimated from the work day. */
+  quantity?: number | null;
+  unit?: string | null;
   entered_by: string;
   entered_at: string;
   updated_by: string;
@@ -49,7 +52,11 @@ export type LogbookLine = {
   match_failed: boolean;
 };
 
-export type LinkableActivity = { code: string; description: string; work_group: string | null; planned_start: string; planned_finish: string };
+export type LinkableActivity = {
+  code: string; description: string; work_group: string | null; planned_start: string; planned_finish: string;
+  /** The PERT-CPM quantity and unit (the quantity done on a line is entered in this unit). */
+  unit?: string | null; quantity?: number | null;
+};
 
 export type LogbookLinks = {
   logbook_id: string;
@@ -109,6 +116,8 @@ export type ProjectProgress = {
   orphaned: { code: string; work_days: number; last_date: string }[];
   /** Verified logbooks whose lines were never matched (matching runs only on request); empty for contractors. */
   unmatched_logbooks: { id: string; log_date: string }[];
+  /** The uploaded SWA the actual starts from (its total on its date, plus the site-log work after it), or null. */
+  swa: { as_of: string; actual_percent: number; filename: string } | null;
 };
 
 /** Only site engineers are offered linking; the backend also requires project membership. */
@@ -209,6 +218,9 @@ export function parseProjectProgress(raw: unknown): ProjectProgress | null {
           (item): item is ProjectProgress["unmatched_logbooks"][number] => isObject(item) && typeof item.id === "string" && typeof item.log_date === "string",
         )
       : [],
+    swa: isObject(raw.swa) && typeof raw.swa.as_of === "string" && typeof raw.swa.actual_percent === "number"
+      ? { as_of: raw.swa.as_of, actual_percent: raw.swa.actual_percent, filename: typeof raw.swa.filename === "string" ? raw.swa.filename : "" }
+      : null,
   };
 }
 
@@ -216,7 +228,17 @@ export function parseProjectProgress(raw: unknown): ProjectProgress | null {
 
 /** Whether any work day (an approved logbook match) is counted yet. Before the first one the
  *  actual values are shown as "—" or blank, never as 0%; the backend's numbers are unchanged. */
-export const hasApprovedWorkDays = (progress: Pick<ProjectProgress, "activities">) => progress.activities.some((activity) => activity.work_days > 0);
+export const hasApprovedWorkDays = (progress: Pick<ProjectProgress, "activities"> & Partial<Pick<ProjectProgress, "swa">>) =>
+  Boolean(progress.swa) || progress.activities.some((activity) => activity.work_days > 0);
+
+/** Where the actual comes from: the uploaded SWA (and the site logs after it), or the site logs alone. */
+export function actualSourceText(progress: Pick<ProjectProgress, "swa" | "verified_logbooks" | "last_verified_date">, formatDate: (iso: string) => string): string {
+  const logs = `${progress.verified_logbooks} verified${progress.last_verified_date ? `, latest ${formatDate(progress.last_verified_date)}` : ""}`;
+  if (progress.swa) {
+    return `Actual progress: the SWA as of ${formatDate(progress.swa.as_of)} (${progress.swa.actual_percent.toFixed(2)}%), plus the approved work in the verified daily logbooks after that date (${logs}).`;
+  }
+  return `Actual progress is estimated only from verified daily logbooks (${logs}); upload the SWA to use its measured accomplishment.`;
+}
 
 /** The S-curve with the planned line only: no actual line and no logbook dots. */
 export const plannedOnly = (points: CurvePoint[]): CurvePoint[] => points.map((point) => ({ ...point, actual: null, logbook: false }));
@@ -299,8 +321,24 @@ export function lineState(line: Pick<LogbookLine, "link" | "match">): string {
 
 /** The request body approving a line as work on an activity (optionally its stated completion).
  *  A line that is not PERT-CPM work is rejected instead. */
-export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { code: string; completed: boolean }) {
-  return { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
+export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { code: string; completed: boolean; quantity?: number | null }) {
+  const body = { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
+  // The quantity done that day (measured progress); left out: estimated from the work day.
+  return choice.quantity === undefined || choice.quantity === null ? body : { ...body, quantity: choice.quantity };
+}
+
+/** The typed quantity done: null when blank, or a message when it is not a number of 0 or more. */
+export function quantityInput(text: string): { ok: true; value: number | null } | { ok: false; message: string } {
+  const cleaned = text.replace(/,/g, "").trim();
+  if (cleaned === "") return { ok: true, value: null };
+  const value = Number(cleaned);
+  return Number.isFinite(value) && value >= 0 ? { ok: true, value } : { ok: false, message: "Enter the quantity done as a number (0 or more), or leave it blank." };
+}
+
+/** "45 sq.m. done" / "estimated from the work day" for an approved line. */
+export function quantityLabel(link: Pick<LineLink, "quantity" | "unit"> | null): string {
+  if (!link || link.quantity === null || link.quantity === undefined) return "estimated from the work day (no quantity entered)";
+  return `${link.quantity.toLocaleString("en-US", { maximumFractionDigits: 3 })}${link.unit ? ` ${link.unit}` : ""} done (measured)`;
 }
 
 /** "Approve all proposed": the lines whose AI match is at or above the threshold and still waits
@@ -381,4 +419,17 @@ export function nearestIndex(xs: number[], x: number): number {
   let best = 0;
   for (let index = 1; index < xs.length; index += 1) if (Math.abs(xs[index] - x) < Math.abs(xs[best] - x)) best = index;
   return best;
+}
+
+/** The activities whose code or description contains every word typed in the search box (case and
+ * spaces ignored; "steel 40" finds "Reinforcing Steel (Deformed), Grade 40"). The chosen activity
+ * always stays in the list so the dropdown keeps showing it. */
+export function searchActivities<T extends { code: string; description: string }>(activities: T[], query: string, chosen = ""): T[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return activities;
+  return activities.filter((item) => {
+    if (item.code === chosen) return true;
+    const text = `${item.code} ${item.description}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
 }

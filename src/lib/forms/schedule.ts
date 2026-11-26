@@ -17,10 +17,6 @@ export function fromDayNumber(dayNumber: number): string {
   return new Date(dayNumber * DAY_MS).toISOString().slice(0, 10);
 }
 
-export function addDays(isoDate: string, days: number): string {
-  return fromDayNumber(toDayNumber(isoDate) + days);
-}
-
 /** Calendar days from start to end, counting both days (the forms' "C.D."). */
 export function calendarDaysInclusive(startIso: string, endIso: string): number {
   return toDayNumber(endIso) - toDayNumber(startIso) + 1;

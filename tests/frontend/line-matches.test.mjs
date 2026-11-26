@@ -16,6 +16,7 @@ import {
   matchingView,
   parseLogbookLinks,
   proposedBatch,
+  searchActivities,
 } from "../../src/lib/progress.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -153,11 +154,13 @@ describe("routes and the panel", () => {
     assert.match(reject, /\/matches\/reject`/);
   });
 
-  it("has no quantity or percent inputs: nothing is typed in", () => {
+  it("takes the quantity done that day (measured progress) and no percent", () => {
     const panel = source("src/components/LogbookActivityLinks.tsx");
-    assert.doesNotMatch(panel, /inputMode|type="number"|Done that day|quantity|percent/i);
-    assert.equal((panel.match(/<input /g) ?? []).length, 1); // only the completion checkbox
+    assert.doesNotMatch(panel, /percent/i);
+    assert.equal((panel.match(/<input/g) ?? []).length, 3); // the activity search, the quantity done and the completion checkbox
     assert.match(panel, /<input type="checkbox"/);
+    assert.match(panel, /\{choice !== "" && \(\s*<label className="pg-quantity">/); // once an activity is chosen
+    assert.match(panel, /quantityInput\(quantityOf\(line\)\)/); // checked before it is sent
     assert.match(panel, /line\.states_completion && choice !== "" && \(/); // only when the line says so
     assert.doesNotMatch(panel, /NOT_ACTIVITY|not_activity|Not a PERT-CPM activity/); // such lines are rejected instead
     const lib = source("src/lib/progress.ts");
@@ -196,9 +199,49 @@ describe("routes and the panel", () => {
     assert.ok(panel.indexOf("matching.message &&") < panel.indexOf("{editing && ("), "shown outside the editing controls");
     // Only the match buttons wait for the run; the activity dropdown and Approve do not.
     assert.equal((panel.match(/disabled=\{busy !== "" \|\| matching\.running\}/g) ?? []).length, 2);
-    assert.match(panel, /<select value=\{choice\} .*disabled=\{busy !== ""\}>\n/);
+    assert.match(panel, /<select value=\{choice\} onChange=\{\(event\) => onChoose\(event\.target\.value\)\} disabled=\{disabled\}>\n/);
+    assert.match(panel, /<ActivityPicker[\s\S]*?disabled=\{busy !== ""\}\n\s*\/>/); // the picker waits only for a save
     // Choices the site engineer made are kept when new proposals arrive.
     assert.match(panel, /useState<Record<string, string>>\(\{\}\)/);
     assert.match(panel, /send\(MATCHING, \[\], logbookMatchesUrl/);
+  });
+});
+
+describe("the quantity done on an approved line", () => {
+  it("is sent only when entered, and checked first", async () => {
+    const { buildLinkBody, quantityInput, quantityLabel } = await import("../../src/lib/progress.ts");
+    const line = { category: "Civil/ Structural Works", line_index: 0 };
+    assert.deepEqual(buildLinkBody(line, { code: "A1", completed: false, quantity: 45.5 }), { ...line, link_type: "activity", activity_code: "A1", completed: false, quantity: 45.5 });
+    assert.equal("quantity" in buildLinkBody(line, { code: "A1", completed: false, quantity: null }), false); // blank: estimated
+    assert.deepEqual(quantityInput("1,250.5"), { ok: true, value: 1250.5 });
+    assert.deepEqual(quantityInput(" "), { ok: true, value: null });
+    assert.equal(quantityInput("-3").ok, false);
+    assert.equal(quantityInput("abc").ok, false);
+    assert.equal(quantityLabel({ quantity: 45, unit: "sq.m." }), "45 sq.m. done (measured)");
+    assert.match(quantityLabel({ quantity: null, unit: null }), /estimated/);
+  });
+});
+
+
+describe("searching the PERT-CPM activities", () => {
+  const ACTIVITIES = [
+    { code: "B.3", description: "Permits and Licenses" },
+    { code: "9021a1", description: "Reinforcing Steel (Deformed), Grade 40" },
+    { code: "9021a2", description: "Reinforcing Steel (Deformed), Grade 60" },
+    { code: "10031d", description: "Ceiling (Metal Frame, Gypsum Board)" },
+  ];
+  const codes = (list) => list.map((item) => item.code);
+
+  it("matches the code or every typed word of the description, ignoring case and spaces", () => {
+    assert.deepEqual(codes(searchActivities(ACTIVITIES, "")), ["B.3", "9021a1", "9021a2", "10031d"]);
+    assert.deepEqual(codes(searchActivities(ACTIVITIES, "  STEEL ")), ["9021a1", "9021a2"]);
+    assert.deepEqual(codes(searchActivities(ACTIVITIES, "steel 60")), ["9021a2"]);
+    assert.deepEqual(codes(searchActivities(ACTIVITIES, "9021")), ["9021a1", "9021a2"]);
+    assert.deepEqual(codes(searchActivities(ACTIVITIES, "gypsum ceiling")), ["10031d"]);
+    assert.deepEqual(codes(searchActivities(ACTIVITIES, "roof")), []);
+  });
+
+  it("keeps the chosen activity in the list so the dropdown still shows it", () => {
+    assert.deepEqual(codes(searchActivities(ACTIVITIES, "steel", "B.3")), ["B.3", "9021a1", "9021a2"]);
   });
 });

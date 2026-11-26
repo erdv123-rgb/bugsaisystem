@@ -42,7 +42,9 @@ export default async function WeeklyReportPage({ params }: { params: Promise<{ p
           amounts (temporary, until the official BOQ is in the system).
         </p>
       </header>
-      <p className="form-back no-print"><Link href={`/dashboard/projects/${encodeURIComponent(projectId)}`}>← Back to the project</Link></p>
+      <div className="form-back no-print">
+        <Link href={`/dashboard/projects/${encodeURIComponent(projectId)}#reports`}>← Back to the project</Link>
+      </div>
       <WeeklyDocument extracted={weeklyFormValues(content, formatLongDate)} generated />
     </main>
   );

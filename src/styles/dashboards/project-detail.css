@@ -6,22 +6,36 @@
 .dash-project h1 { font-size: clamp(2.2rem, 5vw, 4rem); }
 
 .pd { color: var(--ink); display: grid; font-family: ui-sans-serif, system-ui, sans-serif; gap: 20px; margin-top: 40px; }
-.pd-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
-.pd-card h2 { font-size: 1rem; }
-.pd-card-sub { color: var(--muted); font-size: .85rem; margin: 2px 0 0; overflow-wrap: anywhere; }
+/* Section titles stand out (larger, bold) so the sections of this long page are easy to tell apart. */
+.pd-card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 18px -12px rgba(0, 0, 0, .35); padding: 20px 24px; }
+.pd-card h2 { color: var(--ink); font-size: 1.15rem; font-weight: 700; letter-spacing: -.01em; margin: 0 0 4px; }
+.pd-card-sub { color: var(--muted); font-size: .88rem; line-height: 1.5; margin: 2px 0 0; overflow-wrap: anywhere; }
 .pd-card-empty { color: var(--muted); font-size: .9rem; line-height: 1.45; margin: 12px 0 0; }
-.pd-card-note { color: var(--muted); font-size: .78rem; line-height: 1.4; margin: 10px 0 0; }
+.pd-card-note { color: var(--muted); font-size: .84rem; line-height: 1.5; margin: 10px 0 0; }
 .pd-card a { color: var(--ink); }
 
 /* "Back to the project" above a sub-page, sitting on the dark background. */
-.pd-back-row { margin: 0; }
-.pd-back { align-items: center; border-radius: 6px; color: var(--on-image-muted); display: inline-flex; font-size: .9rem; gap: 6px; margin-left: -6px; padding: 4px 6px; text-decoration: none; transition: background-color .15s ease, color .15s ease; }
+.pd-back-row { align-items: center; display: flex; flex-wrap: wrap; gap: 10px 18px; margin: 0; }
+
+/* The project page's section bar (components/ProjectSectionNav.tsx): stays at the top while
+   scrolling; the current section is filled green. Lined up with the Back to Home button; where the
+   fixed Menu button (top-left) would cover it, it sticks just below that button instead. */
+.pd-sections { background: rgba(255, 255, 255, .94); backdrop-filter: blur(6px); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .06); position: sticky; top: 12px; z-index: 40; }
+.pd-sections ul { display: flex; gap: 4px; list-style: none; margin: 0; overflow-x: auto; padding: 6px; scrollbar-width: thin; }
+.pd-sections a { border-radius: 7px; color: var(--button-ink, #1f4a30); display: block; font-size: .84rem; font-weight: 600; padding: 7px 12px;
+  text-decoration: none; transition: background-color .15s ease, color .15s ease; white-space: nowrap; }
+.pd-sections a:hover, .pd-sections a:focus-visible { background: var(--button-hover, #e6f0e8); }
+.pd-sections a.is-current { background: #306844; color: #fff; }
+@media (max-width: 1440px) { .pd-sections { top: 64px; } }
+/* A jumped-to section lands below the bar, not under it. */
+.pd-anchor { scroll-margin-top: 80px; }
+@media (max-width: 1440px) { .pd-anchor { scroll-margin-top: 132px; } }
+/* The look (white, dark green outline and text, pale green on hover) is the shared button rule in
+   src/styles/components.css; only the size and the arrow's nudge are set here. */
+.pd-back { align-items: center; display: inline-flex; font-size: .9rem; font-weight: 500; gap: 6px; padding: 8px 14px; transition: background-color .15s ease; }
 .pd-back svg { flex: none; transition: transform .15s ease; }
-.pd-back:hover, .pd-back:focus-visible { background: rgba(255, 255, 255, .12); color: var(--on-image); }
 .pd-back:hover svg, .pd-back:focus-visible svg { transform: translateX(-3px); }
-/* The same link inside a light card (Schedule setup): dark text, grey highlight. */
-.pd-card .pd-back { color: var(--muted); margin-left: 0; }
-.pd-card .pd-back:hover, .pd-card .pd-back:focus-visible { background: rgba(0, 0, 0, .05); color: var(--ink); }
 
 /* Project information. */
 .pd-info dl { display: grid; gap: 10px 24px; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); margin: 0; }
@@ -44,6 +58,13 @@
 .pd-grid:has(.xlsx-window) .pd-side { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 .pd-pert .xlsx-window { box-shadow: none; }
 .pd-pert .xlsx-scroll { height: 70vh; }
+/* The monthly SWA's Excel page: the window fits the screen, its tabs and zoom bar in view. */
+/* The page's one column never grows to the sheet's width: the card stays centred in the page and
+   the sheet scrolls inside its window. */
+.pd:has(.swa-file) { grid-template-columns: minmax(0, 1fr); }
+.swa-file { min-width: 0; }
+.swa-file .xlsx-window { box-shadow: none; max-width: 100%; }
+.swa-file .xlsx-scroll { height: calc(100vh - 260px); min-height: 360px; }
 .pd-pert figcaption { align-items: center; color: var(--muted); display: flex; flex-wrap: wrap; font-size: .8rem; gap: 6px 16px; justify-content: space-between; margin-top: 10px; }
 .pd-empty { border: 1px dashed var(--line); border-radius: 10px; padding: 32px 24px; text-align: center; }
 .pd-empty p { color: var(--muted); line-height: 1.45; margin: 0; }
@@ -124,11 +145,20 @@
 .pd-memo-choice .pd-small-button { justify-self: start; }
 .pd-memo-notes textarea { min-height: 72px; width: 100%; }
 .pd-memo-recipient { grid-column: 1 / -1; max-width: 420px; }
+/* The DOCX / PDF download buttons of a memorandum letter. */
+.pd-exec-downloads { display: inline-flex; flex-wrap: wrap; gap: 8px; }
 .pd-memo-history { margin-top: 8px; overflow-x: auto; }
 .pd-memo-history table { border-collapse: collapse; font-size: .84rem; width: 100%; }
 .pd-memo-history th, .pd-memo-history td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
 .pd-memo-history th { color: var(--muted); font-size: .74rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .pd-memo-history .pd-memo-open td { background: #fbfaf7; }
+/* Saved weekly / monthly reports: the row pops out on hover (lifted, shadowed, tinted) so it is
+   clear it opens the report. Without motion (prefers-reduced-motion) it only changes colour. */
+.pd-report-row { cursor: pointer; position: relative; transition: background-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+.pd-report-row:hover, .pd-report-row:focus-within { background: #fff; box-shadow: 0 10px 24px -10px rgba(23, 33, 28, .32), 0 3px 8px -4px rgba(23, 33, 28, .16); transform: scale(1.012); z-index: 1; }
+.pd-report-row:hover td:first-child, .pd-report-row:focus-within td:first-child { box-shadow: inset 3px 0 0 var(--button-line); }
+.pd-report-row:hover a { color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .pd-report-row { transition: none; } .pd-report-row:hover, .pd-report-row:focus-within { transform: none; } }
 .pd-memo-actions { align-items: end; display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .pd-memo-actions label { display: grid; font-size: .82rem; gap: 4px; }
 .pd-memo-list { display: grid; gap: 10px; list-style: none; margin: 14px 0 0; padding: 0; }
@@ -150,3 +180,43 @@
 @media (max-width: 720px) {
   .pd-memo-choices { grid-template-columns: 1fr; }
 }
+
+/* Edit schedule (Schedule setup, managers only): the activity table with inputs, scrolling sideways. */
+.ae-table-wrap { margin-top: 12px; max-height: 70vh; overflow: auto; }
+.ae-table { border-collapse: collapse; font-size: .8rem; min-width: 100%; }
+.ae-table th { background: #f1efe9; color: var(--muted); font-size: .72rem; font-weight: 600; letter-spacing: .03em; padding: 6px; position: sticky; text-align: left; text-transform: uppercase; top: 0; white-space: nowrap; z-index: 1; }
+.ae-table td { border-bottom: 1px solid var(--line); padding: 4px; vertical-align: middle; }
+.ae-table input, .ae-table select { box-sizing: border-box; font-size: .8rem; padding: 5px 6px; width: auto; }
+.ae-row-actions { white-space: nowrap; }
+.ae-row-actions .pd-small-button { font-size: .74rem; margin-right: 4px; padding: 4px 8px; }
+
+/* The manager's SWA upload (Excel): form, preview figures, checks and the uploaded list. */
+.swa-form { align-items: end; display: flex; flex-wrap: wrap; gap: 12px; margin-top: 10px; }
+.swa-form label { display: grid; font-size: .82rem; gap: 4px; }
+.swa-form small { color: var(--muted); }
+.swa-preview { border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 8px; margin-top: 12px; padding: 12px; }
+.swa-sheet { display: grid; font-size: .82rem; gap: 4px; max-width: 420px; }
+.swa-sheet small { color: var(--muted); }
+.swa-replaces { background: #fff6e0; border-left: 3px solid #d9a21b; border-radius: 4px; padding: 6px 10px; }
+.swa-figures { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); margin: 0; }
+.swa-figures div { background: #fbfaf7; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+.swa-figures dt { color: var(--muted); font-size: .72rem; letter-spacing: .04em; text-transform: uppercase; }
+.swa-figures dd { font-size: .98rem; font-weight: 600; margin: 2px 0 0; }
+.swa-checks-title { font-size: .88rem; margin: 4px 0 0; }
+.swa-checks { display: grid; font-size: .82rem; gap: 4px; margin: 0; padding-left: 18px; }
+.swa-checks .swa-error { color: #a23b1d; font-weight: 600; }
+.swa-checks .swa-warning { color: #6b5a1d; }
+.swa-items summary { cursor: pointer; font-size: .84rem; }
+/* A saved SWA opens when clicked (its figures, checks and items below the row). */
+.swa-row { cursor: pointer; }
+.swa-row-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.swa-row-actions a { text-decoration: none; }
+.swa-row.is-open td { background: #eef5ef; }
+.swa-open-link { background: none; border: 0; color: #306844; cursor: pointer; font: inherit; padding: 0; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.swa-open-link:hover, .swa-open-link:focus-visible { color: #1f4a30; text-decoration-thickness: 2px; }
+.pd-memo-history .swa-open-row > td { background: #fbfaf7; padding: 4px 0 12px; }
+.swa-open-row .swa-preview { background: #fff; margin-top: 4px; }
+
+/* A link that starts the section's main task (e.g. "Upload and review daily logbooks"): shown as
+   a button (the shared button look in components.css) so it is clearly clickable. */
+.pd-link-button { display: inline-block; font-size: .88rem; font-weight: 600; margin-top: 4px; padding: 8px 14px; transition: background-color .15s ease; }

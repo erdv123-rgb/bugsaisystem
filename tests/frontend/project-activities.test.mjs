@@ -83,12 +83,14 @@ describe("activities on the project page", () => {
   });
 });
 
-describe("no manual editing anywhere", () => {
-  it("has removed the activity editor and the separate read-only activities section", () => {
-    assert.equal(exists("src/components/ActivityEditor.tsx"), false);
+describe("editing only on the manager's Schedule setup", () => {
+  it("offers the activity editor only on Schedule setup, which only managers can open", () => {
     assert.equal(exists("src/components/ProjectActivities.tsx"), false); // the PERT-CPM progress sheet replaces it
     assert.doesNotMatch(source("src/app/dashboard/projects/[projectId]/page.tsx"), /ProjectActivities|loadProjectActivities/);
-    for (const path of ["src/app/dashboard/projects/[projectId]/schedule/page.tsx", "src/app/dashboard/projects/[projectId]/page.tsx", "src/components/PertCpmProgress.tsx"]) {
+    const setupPage = source("src/app/dashboard/projects/[projectId]/schedule/page.tsx");
+    assert.match(setupPage, /if \(!canEditActivities\(user\.role\)\) redirect/);
+    assert.match(setupPage, /<ActivityEditor /);
+    for (const path of ["src/app/dashboard/projects/[projectId]/page.tsx", "src/components/PertCpmProgress.tsx"]) {
       assert.doesNotMatch(source(path), /ActivityEditor|Add activity|<textarea/, path);
     }
   });

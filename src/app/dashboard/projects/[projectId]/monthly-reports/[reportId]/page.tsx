@@ -40,9 +40,14 @@ export default async function MonthlyReportPage({ params }: { params: Promise<{ 
           {formatProjectDate(manilaDate(report.data.created_at))} {manilaTime(report.data.created_at)} from the verified daily logbooks
           ({content.logbook_days} {content.logbook_days === 1 ? "day" : "days"} this month), the PERT-CPM and the contract changes. Contract
           amounts: total of the PERT-CPM item amounts (temporary, until the official BOQ is in the system).
+          {content.swa_upload
+            ? ` Actual Accomplishment: the uploaded SWA as of ${formatProjectDate(content.swa_upload.as_of)} (${content.swa_upload.filename}).`
+            : " No SWA uploaded on or before this date: the actual is estimated from the verified daily logbooks."}
         </p>
       </header>
-      <p className="form-back no-print"><Link href={`/dashboard/projects/${encodeURIComponent(projectId)}`}>← Back to the project</Link></p>
+      <div className="form-back no-print">
+        <Link href={`/dashboard/projects/${encodeURIComponent(projectId)}#reports`}>← Back to the project</Link>
+      </div>
       <MonthlyDocument report={content} edit={canEditContractChanges(user.role) ? { projectId, reportId } : undefined} />
     </main>
   );

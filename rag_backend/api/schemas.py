@@ -473,6 +473,33 @@ class ScheduleImportResponse(BaseModel):
     warnings: list[str]
 
 
+class EditActivityRequest(BaseModel):
+    """One activity of the schedule the manager edited on Schedule setup. The planned dates are
+    used only when the schedule's dates do not come from CPM (services/schedule_edit.py)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str = Field(min_length=1, max_length=20)
+    item_no: str | None = Field(default=None, max_length=50)
+    work_group: str | None = Field(default=None, max_length=255)
+    description: str = Field(min_length=1, max_length=500)
+    unit: str | None = Field(default=None, max_length=30)
+    quantity: float | None = Field(default=None, ge=0, le=1e12)
+    unit_cost: float | None = Field(default=None, ge=0, le=1e13)
+    amount: float | None = Field(default=None, ge=0, le=1e15)
+    duration_days: int = Field(ge=0, le=10000)
+    predecessors: list[str] = Field(default_factory=list, max_length=200)
+    work_setting: WorkSetting | None = None
+    planned_start: date | None = None
+    planned_finish: date | None = None
+
+
+class EditActivitiesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    activities: list[EditActivityRequest] = Field(min_length=1, max_length=2000)
+
+
 class ProjectActivityResponse(BaseModel):
     code: str
     item_no: str | None
@@ -939,6 +966,9 @@ class LineLinkResponse(BaseModel):
     completed: bool
     # The code is no longer in the PERT-CPM (the work day is kept, not counted).
     activity_missing: bool
+    # The quantity done that day (in unit, the activity's PERT-CPM unit); None: estimated.
+    quantity: float | None = None
+    unit: str | None = None
     entered_by: str
     entered_at: datetime
     updated_by: str
@@ -980,6 +1010,9 @@ class LinkableActivityResponse(BaseModel):
     work_group: str | None
     planned_start: date
     planned_finish: date
+    # The PERT-CPM quantity and unit: the quantity done on a line is entered in this unit.
+    unit: str | None = None
+    quantity: float | None = None
 
 
 MatchingStatus = Literal["idle", "running", "done", "failed"]
@@ -1005,7 +1038,8 @@ class LogbookLinksResponse(BaseModel):
 class SaveLineLinkRequest(BaseModel):
     """Approve the AI's match or choose another activity. link_type "not_activity" still parses
     (older links have it) but the routes refuse it with 422: such lines are rejected instead.
-    Nothing is typed in: a quantity or percent is refused."""
+    quantity: the quantity done on that day's line, in the activity's PERT-CPM unit (measured
+    progress; blank = estimated from the work day). A percent is refused."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -1015,6 +1049,7 @@ class SaveLineLinkRequest(BaseModel):
     activity_code: str | None = Field(default=None, max_length=20)
     # Approve the line's "completed": allowed only when the line's text says so.
     completed: bool = False
+    quantity: float | None = Field(default=None, ge=0, le=1e12)
 
 
 class LineRequest(BaseModel):
@@ -1094,6 +1129,8 @@ class ProjectProgressResponse(BaseModel):
     # Matching runs only on request ("Match lines"): verified logbooks still waiting for it. Only
     # for those who see the logbooks, and only once there are PERT-CPM activities to match to.
     unmatched_logbooks: list[UnmatchedLogbookResponse] = []
+    # The uploaded SWA the actual starts from ({"as_of", "actual_percent", "filename"}), or None.
+    swa: dict | None = None
 
 
 class SheetPeriodResponse(BaseModel):

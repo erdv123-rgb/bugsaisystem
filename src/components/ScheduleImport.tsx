@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import { floatLabel, formatAmount, WORK_SETTING_LABELS } from "@/lib/project-activities";
 import { formatProjectDate } from "@/lib/project-home";
 import {
@@ -61,7 +62,7 @@ export default function ScheduleImport({ projectId, baselineFilename, originalFi
   async function save() {
     if (!preview) return;
     const question = replaceQuestion(savedCount, preview.activities.length);
-    if (question && !window.confirm(question)) return;
+    if (question && !(await confirmDialog(question, { title: "Replace the saved schedule?", okLabel: "Replace" }))) return;
     setBusy("save");
     setProblem("");
     const response = await requestJson<unknown>(scheduleSaveUrl(projectId), { method: "PUT", body: saveBody(preview, file) }, "The schedule could not be saved.");
@@ -78,7 +79,7 @@ export default function ScheduleImport({ projectId, baselineFilename, originalFi
   return (
     <div className="pa-editor">
       <p className="pa-source">
-        The schedule is imported from the item table of the contractor&apos;s PERT-CPM Excel or CSV file and cannot be typed in or edited. To change it, correct the file and import it again.
+        The schedule is imported from the item table of the contractor&apos;s PERT-CPM Excel or CSV file. Once saved, you can edit its activities below under Edit schedule, or correct the file and import it again.
         The uploaded file stays unchanged. <a href={originalFileUrl} target="_blank" rel="noopener">Open the original PERT-CPM file</a>.
       </p>
       <p className="pd-card-note">

@@ -21,6 +21,7 @@ from rag_backend.database.models import (
     AuditLogEntry,
     User,
     UserSession,
+    SwaUpload,
 )
 from rag_backend.services.roles import (
     DSS_DOCUMENT_KINDS,
@@ -191,10 +192,26 @@ def test_0025_follows_0023_and_matches_the_security_models() -> None:
     assert {c.name for c in AuditLogEntry.__table__.c if not c.nullable} == {"id", "created_at", "action"}
 
 
-def test_0025_is_the_only_head() -> None:
+def test_0026_follows_0025_and_matches_the_swa_upload_model() -> None:
+    migration = load("0026_swa_uploads.py")
+    assert migration.down_revision == load("0025_security_monitoring.py").revision
+    assert len(migration.revision) <= 32
+    assert {c.name for c in SwaUpload.__table__.c} == {
+        "id", "project_id", "as_of", "filename", "file_hash", "storage_key", "content", "actual_percent", "uploaded_by", "uploaded_at",
+    }
+    assert {column.name for column in SwaUpload.__table__.c if column.nullable} == {"storage_key"}  # added by 0027
+
+
+def test_0027_follows_0026_and_keeps_the_swa_file() -> None:
+    migration = load("0027_swa_upload_files.py")
+    assert migration.down_revision == load("0026_swa_uploads.py").revision
+    assert len(migration.revision) <= 32
+
+
+def test_0027_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0025_security_monitoring"}
+    assert heads == {"0027_swa_upload_files"}

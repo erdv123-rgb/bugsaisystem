@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import LogbookDocument from "@/components/forms/LogbookDocument";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import {
   acceptSuggestion, confirmed, countProblem, declineSuggestion, edited, hasSuggestion, LOGBOOK_STATUS_LABELS, logbookFileUrl, logbooksPagePath, logbookUrl,
   logbookVerifyUrl, openSuggestions, slotLabel, typed, valuesNeedingReview, verifiedMessage, WEATHER_SLOTS,
@@ -73,7 +74,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
   );
 
   async function save(verify: boolean) {
-    if (verify && !window.confirm("Verify this logbook? A verified logbook can no longer be changed or replaced.")) return;
+    if (verify && !(await confirmDialog("A verified logbook can no longer be changed or replaced.", { title: "Verify this logbook?", okLabel: "Verify" }))) return;
     setBusy(verify ? "verify" : "save");
     setProblem("");
     setMessage("");
@@ -94,7 +95,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
   }
 
   async function remove() {
-    if (!window.confirm("Delete this unverified logbook and its scan?")) return;
+    if (!(await confirmDialog("The logbook and its scan are removed.", { title: "Delete this unverified logbook?", okLabel: "Delete", danger: true }))) return;
     setBusy("delete");
     setProblem("");
     const response = await requestJson<{ deleted: string }>(logbookUrl(projectId, logbook.id), { method: "DELETE" }, "The logbook could not be deleted.");

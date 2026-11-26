@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import DeleteProjectButton from "@/components/DeleteProjectButton";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import type { ApiResult } from "@/lib/api-client";
 import { createProjectRequest, PERT_CPM_ACCEPT } from "@/lib/pert-cpm-upload";
 import { formatProjectDate, projectStatusLabel } from "@/lib/project-home";
@@ -154,7 +155,7 @@ export default function ProjectAssignment({ access, username, initialProjects, l
     if (!selected) return;
     const self = member.username === username;
     const question = self ? `Remove yourself from ${selected.name}? You will no longer see this project.` : `Remove ${userLabel(member)} from ${selected.name}?`;
-    if (!window.confirm(question)) return;
+    if (!(await confirmDialog(question, { title: self ? "Remove yourself?" : "Remove member?", okLabel: "Remove", danger: true }))) return;
     setBusy(true);
     const response = await requestJson<unknown>(`/api/projects/${selected.id}/members/${member.user_id}`, { method: "DELETE" }, "The member could not be removed.");
     setBusy(false);
