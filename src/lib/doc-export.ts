@@ -17,7 +17,28 @@ export type DocBlock =
   /** Plain text whose lines and spacing are kept (a letter as sent), in a fixed-width font. */
   | { type: "preformatted"; text: string };
 
-export type DocModel = { title: string; blocks: DocBlock[] };
+/** The office letterhead image (the logos of the Monthly Progress Report), a baseline JPEG. */
+export type Letterhead = { jpeg: Uint8Array; width: number; height: number };
+
+export type DocModel = {
+  title: string;
+  blocks: DocBlock[];
+  /** Drawn at the top of every page (as on the Monthly Progress Report). */
+  letterhead?: Letterhead;
+  /** The letterhead as text lines, used when there is no image (the second line is the title). */
+  letterheadText?: string[];
+};
+
+/** The letterhead image served with the app (cut from the Monthly Progress Report template). */
+export const LETTERHEAD_URL = "/forms/templates/letterhead.jpg";
+export const LETTERHEAD_SIZE = { width: 1397, height: 237 };
+
+/** The blocks with the text letterhead first when there is no letterhead image. */
+function withTextLetterhead(model: DocModel): DocBlock[] {
+  if (model.letterhead || !model.letterheadText?.length) return model.blocks;
+  const head: DocBlock[] = model.letterheadText.map((line, index) => (index === 1 ? { type: "title", text: line } : { type: "subtitle", text: line }));
+  return [...head, ...model.blocks];
+}
 
 export const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 export const PDF_TYPE = "application/pdf";
@@ -189,13 +210,26 @@ const W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/m
 export function buildDocx(model: DocModel): Uint8Array {
   const encoder = new TextEncoder();
   const xml = (text: string) => encoder.encode(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n${text}`);
-  const footer = `<w:ftr ${W_NS}><w:p><w:pPr><w:jc w:val="center"/></w:pPr>${run("Page ", { size: 16, color: "77756E" })}<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:color w:val="77756E"/><w:sz w:val="16"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple></w:p></w:ftr>`;
-  const document = `<w:document ${W_NS}><w:body>${docxBody(model.blocks)}<w:sectPr><w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  // Footer as on the Monthly Progress Report: "Page X of Y" at the bottom right.
+  const field = (instr: string) => `<w:fldSimple w:instr=" ${instr} "><w:r><w:rPr><w:sz w:val="18"/></w:rPr><w:t>1</w:t></w:r></w:fldSimple>`;
+  const footer = `<w:ftr ${W_NS}><w:p><w:pPr><w:jc w:val="right"/></w:pPr>${run("Page ", { size: 18 })}${field("PAGE")}${run(" of ", { size: 18 })}${field("NUMPAGES")}</w:p></w:ftr>`;
+  const head = model.letterhead;
+  // The letterhead across the text width at the top of every page (header part), the text below it.
+  const headCx = Math.round((PAGE_TEXT_TWIPS / 1440) * 914400);
+  const headCy = head ? Math.round(headCx * (head.height / head.width)) : 0;
+  const headTwips = Math.round((headCy / 914400) * 1440);
+  const header = head
+    ? `<w:hdr ${W_NS} xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${headCx}" cy="${headCy}"/><wp:docPr id="1" name="Letterhead"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="letterhead.jpg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdLetterhead"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${headCx}" cy="${headCy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:hdr>`
+    : "";
+  const top = head ? 567 + headTwips + 340 : 1134;
+  const headerRef = head ? '<w:headerReference w:type="default" r:id="rIdHeader"/>' : "";
+  const document = `<w:document ${W_NS}><w:body>${docxBody(withTextLetterhead(model))}<w:sectPr>${headerRef}<w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="${top}" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`;
   const styles = `<w:styles ${W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial" w:eastAsia="Arial"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:lang w:val="en-PH"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`;
   const numbering = `<w:numbering ${W_NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="360" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
-  const types = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`;
+  const types = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>${head ? '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>' : ""}<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`;
   const rels = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`;
-  const documentRels = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>`;
+  const documentRels = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>${head ? '<Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>' : ""}</Relationships>`;
+  const headerRels = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLetterhead" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/letterhead.jpg"/></Relationships>`;
   const core = `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${xmlEscape(model.title)}</dc:title></cp:coreProperties>`;
   return zip([
     { name: "[Content_Types].xml", data: xml(types) },
@@ -206,6 +240,13 @@ export function buildDocx(model: DocModel): Uint8Array {
     { name: "word/numbering.xml", data: xml(numbering) },
     { name: "word/footer1.xml", data: xml(footer) },
     { name: "word/_rels/document.xml.rels", data: xml(documentRels) },
+    ...(head
+      ? [
+        { name: "word/header1.xml", data: xml(header) },
+        { name: "word/_rels/header1.xml.rels", data: xml(headerRels) },
+        { name: "word/media/letterhead.jpg", data: head.jpeg },
+      ]
+      : []),
   ]);
 }
 
@@ -294,8 +335,11 @@ const BOTTOM = PAGE.margin + 20; // room for the page number
 class PdfPages {
   pages: string[][] = [];
   y = 0;
+  top: number;
 
-  constructor() {
+  /** top: where the text starts on each page (below the letterhead, if any). */
+  constructor(top = PAGE.height - PAGE.margin) {
+    this.top = top;
     this.newPage();
   }
 
@@ -305,12 +349,12 @@ class PdfPages {
 
   newPage() {
     this.pages.push([]);
-    this.y = PAGE.height - PAGE.margin;
+    this.y = this.top;
   }
 
   /** Starts a new page unless the height still fits on this one. */
   need(height: number) {
-    if (this.y - height < BOTTOM && this.y < PAGE.height - PAGE.margin) this.newPage();
+    if (this.y - height < BOTTOM && this.y < this.top) this.newPage();
   }
 
   text(x: number, y: number, text: string, size: number, font: Font, gray = 0) {
@@ -383,9 +427,14 @@ function pdfTable(pages: PdfPages, columns: DocColumn[], rows: string[][], optio
   pages.y -= 8;
 }
 
-/** The PDF pages' content streams for the blocks (one array of operators per page). */
-export function pdfPages(blocks: DocBlock[]): string[][] {
-  const pages = new PdfPages();
+// The letterhead across the text width, LETTERHEAD_TOP below the page's top edge.
+const LETTERHEAD_TOP = 28;
+const letterheadHeight = (head: Letterhead) => CONTENT_WIDTH * (head.height / head.width);
+
+/** The PDF pages' content streams for the blocks (one array of operators per page). With a
+ *  letterhead the text starts below it (the image itself is placed by buildPdf). */
+export function pdfPages(blocks: DocBlock[], letterhead?: Letterhead): string[][] {
+  const pages = new PdfPages(letterhead ? PAGE.height - LETTERHEAD_TOP - letterheadHeight(letterhead) - 18 : undefined);
   for (const block of blocks) {
     switch (block.type) {
       case "title":
@@ -437,16 +486,18 @@ export function pdfPages(blocks: DocBlock[]): string[][] {
     }
   }
   const total = pages.pages.length;
+  // As on the Monthly Progress Report: "Page X of Y" at the bottom right.
   pages.pages.forEach((ops, index) => {
     const label = `Page ${index + 1} of ${total}`;
-    ops.push(`0.45 g BT /F1 8 Tf ${n((PAGE.width - textWidth(label, 8)) / 2)} ${n(PAGE.margin - 10)} Td ${pdfString(label)} Tj ET`);
+    ops.push(`0 g BT /F1 9 Tf ${n(PAGE.width - PAGE.margin - textWidth(label, 9))} ${n(PAGE.margin - 14)} Td ${pdfString(label)} Tj ET`);
   });
   return pages.pages;
 }
 
 /** The .pdf file of the document. */
 export function buildPdf(model: DocModel): Uint8Array {
-  const pages = pdfPages(model.blocks);
+  const head = model.letterhead;
+  const pages = pdfPages(withTextLetterhead(model), head);
   const objects: string[] = [];
   const font = (name: string) => `<< /Type /Font /Subtype /Type1 /BaseFont /${name} /Encoding /WinAnsiEncoding >>`;
   objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
@@ -454,11 +505,23 @@ export function buildPdf(model: DocModel): Uint8Array {
   objects[4] = font("Helvetica-Bold");
   objects[5] = font("Courier");
   objects[6] = `<< /Title ${pdfString(winAnsi(model.title))} /Producer (Construction Monitoring) >>`;
+  const first = head ? 8 : 7;
+  let draw = "";
+  let xobject = "";
+  if (head) {
+    // The JPEG as it is (DCTDecode); its bytes go into the file one character per byte.
+    let data = "";
+    for (const byte of head.jpeg) data += String.fromCharCode(byte);
+    objects[7] = `<< /Type /XObject /Subtype /Image /Width ${head.width} /Height ${head.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${head.jpeg.length} >>\nstream\n${data}\nendstream`;
+    const height = letterheadHeight(head);
+    draw = `q ${n(CONTENT_WIDTH)} 0 0 ${n(height)} ${n(PAGE.margin)} ${n(PAGE.height - LETTERHEAD_TOP - height)} cm /Im1 Do Q\n`;
+    xobject = " /XObject << /Im1 7 0 R >>";
+  }
   const kids: string[] = [];
   pages.forEach((ops, index) => {
-    const pageId = 7 + index * 2, contentId = pageId + 1;
-    const stream = ops.join("\n");
-    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE.width} ${PAGE.height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents ${contentId} 0 R >>`;
+    const pageId = first + index * 2, contentId = pageId + 1;
+    const stream = draw + ops.join("\n");
+    objects[pageId] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE.width} ${PAGE.height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >>${xobject} >> /Contents ${contentId} 0 R >>`;
     objects[contentId] = `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`;
     kids.push(`${pageId} 0 R`);
   });
@@ -498,4 +561,19 @@ export function downloadDocx(model: DocModel, name: string) {
 
 export function downloadPdf(model: DocModel, name: string) {
   downloadFile(buildPdf(model), name, PDF_TYPE);
+}
+
+let letterheadRequest: Promise<Letterhead | undefined> | null = null;
+
+/** The letterhead image (browser only; fetched once). Undefined when it cannot be loaded, so the
+ *  document falls back to the text letterhead. */
+export function loadLetterhead(): Promise<Letterhead | undefined> {
+  letterheadRequest ??= fetch(LETTERHEAD_URL)
+    .then(async (response) => (response.ok ? { jpeg: new Uint8Array(await response.arrayBuffer()), ...LETTERHEAD_SIZE } : undefined))
+    .catch(() => undefined)
+    .then((result) => {
+      if (!result) letterheadRequest = null; // try again next time
+      return result;
+    });
+  return letterheadRequest;
 }

@@ -32,6 +32,8 @@ PROJECT_LOCATION_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
 # contractor's PERT-CPM Excel/CSV file, after verifying the schedule outside the system. Nothing
 # is typed in or edited. Everyone else who can open the project may view the activities.
 PROJECT_ACTIVITY_EDITOR_ROLES: tuple[str, ...] = (MANAGER,)
+# Upload, list and delete the SWA (Excel) that progress takes the official actual from.
+SWA_UPLOAD_ROLES: tuple[str, ...] = (MANAGER,)
 # Where an activity's work happens (optional, read from the file's Work Setting column).
 WORK_SETTINGS: tuple[str, ...] = ("outdoor", "indoor", "mixed")
 # How activity data entered the system: "manual" for schedules typed in before the import

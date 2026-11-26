@@ -54,6 +54,7 @@ const COUNT_LABELS: [string, string, string][] = [
   ["weekly reports", "Weekly Accomplishment Report", "Weekly Accomplishment Reports"],
   ["monthly reports", "Monthly Progress Report", "Monthly Progress Reports"],
   ["contract changes", "contract change", "contract changes"],
+  ["SWA uploads", "uploaded SWA", "uploaded SWAs"],
 ];
 
 /** "2 members", "3 PERT-CPM and logbook files", ... (every kind, also those with 0). */

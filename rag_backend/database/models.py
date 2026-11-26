@@ -544,6 +544,33 @@ class MonthlyReport(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
 
 
+class SwaUpload(Base):
+    """A Statement of Work Accomplished (SWA) the manager uploaded as an Excel file
+    (services/swa_excel.py), as of its reporting date. content holds each item as read (quantities
+    previous / this period / to date, the % done), the totals, the checks and what was detected in
+    the sheet; the Excel file itself is stored (storage_key; null for uploads from before it was
+    kept) so the manager can download it again. Progress takes the latest
+    upload on or before a date as the official actual, and adds the approved site-log work after it."""
+
+    __tablename__ = "swa_uploads"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    # The SWA's "as of": the last day of its reporting period.
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # The original Excel file in DocumentStorage ("swa_upload/<id>.xlsx"); None: uploaded before files were kept.
+    storage_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content: Mapped[dict] = mapped_column(JSON, nullable=False)
+    # The SWA's total accomplishment to date (the printed, signed total; else computed from its quantities).
+    actual_percent: Mapped[float] = mapped_column(Numeric(9, 4, asdecimal=False), nullable=False)
+    uploaded_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)
+
+
 NOTIFICATION_FIELDS_CHECK_SQL = (
     "(kind = 'letter' AND letter_id IS NOT NULL)"
     " OR (kind = 'progress_status' AND letter_id IS NULL AND project_id IS NOT NULL"

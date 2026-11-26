@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import time
+from collections.abc import Callable
 
 import httpx
 from google.api_core.exceptions import GoogleAPIError, ServiceUnavailable
@@ -129,6 +131,42 @@ def is_overloaded(error: BaseException) -> bool:
     if isinstance(error, GeminiCallError):
         return isinstance(error.error, ServiceUnavailable)
     return isinstance(error, ServiceUnavailable)
+
+
+# --- The next model when one is busy (letters, line matching) ------------------------------------
+# A model that was busy, slow or out of quota is tried last for MODEL_REST_SECONDS (shared by every
+# caller in this process), so the next calls start with a model that answered.
+MODEL_REST_SECONDS = 300.0
+_resting_until: dict[str, float] = {}
+
+
+def models_in_order(models: list[tuple[str, object]]) -> list[tuple[str, object]]:
+    """(name, client) pairs in the configured order, the resting ones last."""
+    now = time.monotonic()
+    resting = lambda name: _resting_until.get(name, 0.0) > now  # noqa: E731
+    return [item for item in models if not resting(item[0])] + [item for item in models if resting(item[0])]
+
+
+async def call_with_fallbacks(
+    models: list[tuple[str, object]], schema: type[BaseModel], messages: list, *, options: dict, timeout_seconds: float,
+    label: str, switch: Callable[[BaseException], bool],
+) -> tuple[BaseModel, str]:
+    """call_with_schema with the first model; when switch(error) says it was busy (quota, overload,
+    timeout), the next model is tried, each once. Returns the answer and the model that gave it;
+    the last error is raised when no model answered (or at once when switch says no)."""
+    ordered = models_in_order(models)
+    for index, (name, llm) in enumerate(ordered):
+        try:
+            answer = await call_with_schema(llm, schema, messages, options=options, timeout_seconds=timeout_seconds, label=label)
+        except Exception as error:
+            if index == len(ordered) - 1 or not switch(error):
+                raise
+            _resting_until[name] = time.monotonic() + MODEL_REST_SECONDS
+            logger.warning("Gemini %s: %s could not answer (%s); trying %s", label, name, type(error).__name__, ordered[index + 1][0])
+            continue
+        _resting_until.pop(name, None)
+        return answer, name
+    raise RuntimeError("no model configured")
 
 
 # --- Gemini through its REST API (for settings this LangChain version cannot send) -------------------

@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field, ValidationError
 
-from rag_backend.services.llm_service import SchemaAnswerError, call_with_schema
+from rag_backend.services.llm_service import SchemaAnswerError, call_with_fallbacks
 from rag_backend.services.logbook_extraction import clean_text, load_glossary
 from rag_backend.services.roles import LINE_MATCH_HINTS
 
@@ -308,12 +308,15 @@ class LogbookLineMatcher:
     for this call only (None: the model's default)."""
 
     def __init__(
-        self, llm, *, model_name: str, timeout_seconds: float = MATCHING_TIMEOUT_SECONDS, thinking_budget: int | None = 0
+        self, llm, *, model_name: str, timeout_seconds: float = MATCHING_TIMEOUT_SECONDS, thinking_budget: int | None = 0,
+        fallbacks: list[tuple[str, object]] | None = None,
     ) -> None:
         self.llm = llm
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
         self.thinking_budget = thinking_budget
+        # (model name, client) pairs tried one after another when a model is busy, out of quota or slow.
+        self.fallbacks = list(fallbacks or [])
 
     async def match(
         self, lines: list[LogbookLineInput], activities: list[ActivityInput], *, label: str = ""
@@ -325,8 +328,10 @@ class LogbookLineMatcher:
         prompt_size = sum(len(message.content) for message in messages)
         started = time.monotonic()
         try:
-            answer = await call_with_schema(
-                self.llm, LlmLineMatches, messages, options=options, timeout_seconds=self.timeout_seconds, label=f"line matching {label}".rstrip(),
+            answer, _model = await call_with_fallbacks(
+                [(self.model_name, self.llm), *self.fallbacks], LlmLineMatches, messages, options=options,
+                timeout_seconds=self.timeout_seconds, label=f"line matching {label}".rstrip(),
+                switch=lambda error: failure_kind(error) in (QUOTA, TIMEOUT, UNAVAILABLE),
             )
         except Exception as error:  # network, quota, timeout or an answer that is not the schema
             detail = f"{type(error).__name__}: {error}" if str(error) else type(error).__name__

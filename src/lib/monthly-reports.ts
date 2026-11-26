@@ -6,7 +6,6 @@
 // print the reports. No framework imports, so these helpers are unit-tested.
 
 import type { FormProject } from "./forms/form-data";
-import type { SwaItemResult, SwaRow, SwaTotals } from "./forms/swa";
 
 export type MonthlyReportMonth = { month_start: string; as_of: string; mpr_no: number; logbook_days: number };
 
@@ -41,7 +40,7 @@ export type MonthlyStatement = {
   contract_time_elapsed: number;
   calendar_days_elapsed: number;
   percent_time_elapsed: number;
-  /** From the PERT-CPM: the "Planning Accomplishment" row. */
+  /** From the PERT-CPM: the "Planned Accomplishment" row. */
   planned_percent: number;
   /** The SWA's total "% To Date" (null before any work is recorded); the slippage is actual - planned. */
   actual_percent: number | null;
@@ -62,26 +61,15 @@ export type MonthlyReportContent = {
   statement: MonthlyStatement;
   logbook_days: number;
   concerns: Record<string, { text: string }[]>;
+  /** The manager's uploaded SWA this report's actual comes from (null: estimated from the logbooks). */
+  swa_upload?: { as_of: string; actual_percent: number; filename: string } | null;
   swa: {
     rows: SwaContentRow[]; totals: { total_contract_cost: number; weight: number; percent: Columns & { balance: number }; cost: Columns & { balance: number } };
     /** How many items' progress is measured (quantities entered on the site logs), estimated or mixed (reports generated before: absent). */
-    basis?: SwaBasis;
   };
 };
 
 export type MonthlyReport = MonthlyReportSummary & { content: MonthlyReportContent };
-
-export type SwaBasis = { measured: number; estimated: number; mixed: number };
-
-/** "Actual from measured quantities on 12 items, estimated from work days on 3." (null: nothing recorded yet). */
-export function basisText(basis: SwaBasis | undefined): string | null {
-  if (!basis) return null;
-  const { measured, estimated, mixed } = basis;
-  if (measured + estimated + mixed === 0) return null;
-  const part = (count: number, text: string) => (count ? `${count} ${count === 1 ? "item" : "items"} ${text}` : "");
-  const parts = [part(measured, "from quantities measured on the site logs"), part(mixed, "partly measured"), part(estimated, "estimated from work days (no quantity entered)")].filter(Boolean);
-  return `SWA accomplishment: ${parts.join("; ")}.`;
-}
 
 /** Only the manager generates reports and enters contract changes (the backend checks again). */
 export function canGenerateMonthlyReports(role: string): boolean {
@@ -216,40 +204,10 @@ export function statementTexts(statement: MonthlyStatement, formatDate: (isoDate
       `${statement.calendar_days_elapsed} C.D.`,
       percent(statement.percent_time_elapsed),
       percent(statement.planned_percent),
+      statement.actual_percent === null ? "—" : percent(statement.actual_percent),
       statement.slippage === null ? "—" : `${statement.slippage > 0 ? "+" : ""}${percent(statement.slippage)}`,
     ],
     remarks: statement.remarks,
   };
 }
 
-const columns = (value: Columns) => ({ previous: value.previous, thisPeriod: value.this_period, toDate: value.to_date });
-
-/** The saved SWA as the official SWA pages draw it (rows, each item's computed columns, the totals). */
-export function swaFromContent(content: MonthlyReportContent): { rows: SwaRow[]; items: (SwaItemResult | null)[]; totals: SwaTotals } {
-  const rows: SwaRow[] = [];
-  const items: (SwaItemResult | null)[] = [];
-  for (const row of content.swa.rows) {
-    if (row.kind === "group") {
-      rows.push({ kind: "group", label: row.label });
-      items.push(null);
-      continue;
-    }
-    rows.push({
-      kind: "item", itemNo: row.item_no, description: row.description, unit: row.unit, quantity: row.quantity, unitCost: row.unit_cost,
-      totalContractCost: row.amount, previousQty: row.qty.previous, thisPeriodQty: row.qty.this_period,
-    });
-    items.push({
-      unitCost: row.unit_cost, weight: row.weight, qty: columns(row.qty),
-      percent: { ...columns(row.percent), balance: row.percent.balance }, cost: { ...columns(row.cost), balance: row.cost.balance },
-    });
-  }
-  const totals = content.swa.totals;
-  return {
-    rows,
-    items,
-    totals: {
-      totalContractCost: totals.total_contract_cost, weight: totals.weight,
-      percent: { ...columns(totals.percent), balance: totals.percent.balance }, cost: { ...columns(totals.cost), balance: totals.cost.balance },
-    },
-  };
-}

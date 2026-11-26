@@ -30,7 +30,7 @@ describe("contractors only view (the backend refuses every write)", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
     assert.match(page, /const showLogbooks = canViewLogbooks\(user\.role\);/);
     assert.match(page, /showLogbooks \? loadProjectLogbooks\(project\.id\) : null/);
-    assert.match(page, /\{logbooks && \(\s*<section className="pd-card" aria-label="Site logs">/);
+    assert.match(page, /\{logbooks && \(\s*<section id="site-logs" className="pd-card pd-anchor" aria-label="Site logs">/);
     for (const path of ["src/app/dashboard/projects/[projectId]/logbooks/page.tsx", "src/app/dashboard/projects/[projectId]/logbooks/[logbookId]/page.tsx"]) {
       assert.match(source(path), /if \(!canViewLogbooks\(user\.role\)\) redirect\(`\/dashboard\/projects\/\$\{projectId\}`\);/, path);
     }

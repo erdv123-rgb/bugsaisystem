@@ -1129,6 +1129,8 @@ class ProjectProgressResponse(BaseModel):
     # Matching runs only on request ("Match lines"): verified logbooks still waiting for it. Only
     # for those who see the logbooks, and only once there are PERT-CPM activities to match to.
     unmatched_logbooks: list[UnmatchedLogbookResponse] = []
+    # The uploaded SWA the actual starts from ({"as_of", "actual_percent", "filename"}), or None.
+    swa: dict | None = None
 
 
 class SheetPeriodResponse(BaseModel):

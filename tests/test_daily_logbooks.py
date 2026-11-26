@@ -600,10 +600,10 @@ async def test_gemini_is_busy_without_a_fallback(client, people, project_id, sto
 
 @pytest.mark.parametrize(
     "error",
-    [GeminiCallError(ResourceExhausted("429 quota exceeded")), RuntimeError("Gemini unreachable"), "not a logbook"],
-    ids=["quota", "unreachable", "not-the-schema"],
+    [RuntimeError("Gemini unreachable"), "not a logbook"],
+    ids=["unreachable", "not-the-schema"],
 )
-async def test_only_an_overload_tries_the_fallback(client, people, project_id, storage, session_factory, error) -> None:  # noqa: F811
+async def test_only_a_busy_or_slow_model_tries_the_fallback(client, people, project_id, storage, session_factory, error) -> None:  # noqa: F811
     fallback = FakeFallback(sample_answer())
     use_reader(error, fallback)
     response = await upload(client, people["headers"]["juan"], project_id)
@@ -640,11 +640,11 @@ async def test_gemini_is_busy_when_the_fallback_also_fails_after_a_timeout(clien
 
 
 def test_the_time_limits_leave_the_fallback_room_within_the_upload() -> None:
-    """3.8-flash 90 s, then Hydrogen up to 150 s: 240 s, within the 280 s budget and the 300 s the website waits."""
-    assert (logbook_extraction.READING_TIMEOUT_SECONDS, logbook_extraction.FALLBACK_TIMEOUT_SECONDS) == (90.0, 150.0)
+    """The model 90 s, then up to 90 s per fallback, all within the 280 s budget and the 300 s the website waits."""
+    assert (logbook_extraction.READING_TIMEOUT_SECONDS, logbook_extraction.FALLBACK_TIMEOUT_SECONDS) == (90.0, 90.0)
     assert logbook_extraction.READING_TIMEOUT_SECONDS + logbook_extraction.FALLBACK_TIMEOUT_SECONDS <= logbook_extraction.READING_BUDGET_SECONDS < 300
     assert LogbookReader(FakeModel(sample_answer()), model_name="m").timeout_seconds == 90.0
-    assert GeminiRestFallback("k", model="gemini-4-hydrogen").timeout_seconds == 150.0
+    assert GeminiRestFallback("k", model="gemini-4-hydrogen").timeout_seconds == 90.0
 
 
 async def test_the_fallback_gets_only_the_time_that_is_left(monkeypatch) -> None:
@@ -653,9 +653,48 @@ async def test_the_fallback_gets_only_the_time_that_is_left(monkeypatch) -> None
     assert (await reader.read_with_model(PNG, "png"))[1] == "gemini-4-hydrogen"
     assert fallback.calls[-1][1] == 90.0  # a 503 comes back fast: the full fallback time
     monkeypatch.setattr(logbook_extraction, "READING_BUDGET_SECONDS", logbook_extraction.MIN_FALLBACK_SECONDS - 1)
+    late = FakeFallback(sample_answer())
     with pytest.raises(LogbookReaderBusyError, match="no time left"):
+        await LogbookReader(FakeModel(overloaded()), model_name="gemini-3.8-flash", fallback=late).read(PNG, "png")
+    assert late.calls == []
+
+
+class NamedFallback(FakeFallback):
+    def __init__(self, model, answer) -> None:
+        super().__init__(answer)
+        self.model = model
+
+
+async def test_busy_models_are_skipped_one_after_another_until_one_reads_the_scan() -> None:
+    busy = NamedFallback("gemini-3.5-flash", GeminiRestError("gemini-3.5-flash: HTTP 503: overloaded", 503))
+    limited = NamedFallback("gemini-flash-lite-latest", GeminiRestError("gemini-flash-lite-latest: HTTP 429: quota", 429))
+    working = NamedFallback("gemini-4-hydrogen", sample_answer())
+    main = FakeModel(GeminiCallError(ResourceExhausted("429 quota exceeded")))  # a rate limit also switches
+    reader = LogbookReader(main, model_name="gemini-3.8-flash", fallbacks=[busy, limited, working])
+    assert (await reader.read_with_model(PNG, "png"))[1] == "gemini-4-hydrogen"
+    assert (len(main.calls), len(busy.calls), len(limited.calls), len(working.calls)) == (1, 1, 1, 1)
+    # The next upload starts with the model that answered; the busy ones rest (tried last).
+    assert (await reader.read_with_model(PNG, "png"))[1] == "gemini-4-hydrogen"
+    assert (len(main.calls), len(busy.calls), len(limited.calls), len(working.calls)) == (1, 1, 1, 2)
+
+
+async def test_a_rested_model_is_tried_first_again_after_the_cooldown(monkeypatch) -> None:
+    fallback = FakeFallback(sample_answer())
+    main = FakeModel(overloaded())
+    reader = LogbookReader(main, model_name="gemini-3.8-flash", fallback=fallback)
+    await reader.read(PNG, "png")
+    monkeypatch.setattr(logbook_extraction, "BUSY_COOLDOWN_SECONDS", 0.0)
+    reader._resting_until = {name: 0.0 for name in reader._resting_until}
+    await reader.read(PNG, "png")
+    assert len(main.calls) == 2
+
+
+async def test_gemini_is_busy_only_when_every_model_failed() -> None:
+    models = [NamedFallback(f"m{index}", GeminiRestError(f"m{index}: HTTP 503", 503)) for index in range(3)]
+    reader = LogbookReader(FakeModel(overloaded()), model_name="gemini-3.8-flash", fallbacks=models)
+    with pytest.raises(LogbookReaderBusyError, match="gemini-3.8-flash is busy.*m0 failed.*m1 failed.*m2 failed"):
         await reader.read(PNG, "png")
-    assert len(fallback.calls) == 1
+    assert [len(model.calls) for model in models] == [1, 1, 1]
 
 
 async def test_the_fallback_request_sets_the_thinking_level_and_forces_the_schema() -> None:

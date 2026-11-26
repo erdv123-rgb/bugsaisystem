@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import {
   buildLinkBody,
   initialChoice,
@@ -22,8 +23,9 @@ import {
   proposedBatch,
   quantityInput,
   quantityLabel,
+  searchActivities,
 } from "@/lib/progress";
-import type { LogbookLine, LogbookLinks } from "@/lib/progress";
+import type { LinkableActivity, LogbookLine, LogbookLinks } from "@/lib/progress";
 import "@/styles/dashboards/project-progress.css";
 
 type Props = {
@@ -53,6 +55,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [completions, setCompletions] = useState<Record<string, boolean>>({});
   const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [searches, setSearches] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
@@ -127,8 +130,9 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
     void send(key, [key], logbookRejectUrl(projectId, links.logbook_id), json("POST", lineBody(line)), "The match could not be rejected.");
   }
 
-  function undo(line: LogbookLine) {
-    if (!line.link || !window.confirm("Undo this approval? The line no longer counts as a work day; the change is kept in the history.")) return;
+  async function undo(line: LogbookLine) {
+    if (!line.link) return;
+    if (!(await confirmDialog("The line no longer counts as a work day; the change is kept in the history.", { title: "Undo this approval?", okLabel: "Undo approval", danger: true }))) return;
     void send(lineKey(line), [lineKey(line)], logbookLinkUrl(projectId, links.logbook_id, line.link.id), { method: "DELETE" }, "The approval could not be undone.");
   }
 
@@ -197,13 +201,14 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                   {line.match_failed && !line.link && <p className="pd-location-error">{LINE_MATCH_FAILED}</p>}
                   {editing && (
                     <div className="pg-link-form">
-                      <label>
-                        <span>PERT-CPM activity</span>
-                        <select value={choice} onChange={(event) => { setChoices((current) => ({ ...current, [key]: event.target.value })); clearProblem(key); }} disabled={busy !== ""}>
-                          <option value="">Choose…</option>
-                          {links.activities.map((item) => <option key={item.code} value={item.code}>{item.code} — {item.description}</option>)}
-                        </select>
-                      </label>
+                      <ActivityPicker
+                        activities={links.activities}
+                        query={searches[key] ?? ""}
+                        onQuery={(query) => setSearches((current) => ({ ...current, [key]: query }))}
+                        choice={choice}
+                        onChoose={(code) => { setChoices((current) => ({ ...current, [key]: code })); clearProblem(key); }}
+                        disabled={busy !== ""}
+                      />
                       {choice !== "" && (
                         <label className="pg-quantity">
                           <span>Quantity done this day{byCode.get(choice)?.unit ? ` (${byCode.get(choice)?.unit})` : ""}</span>
@@ -228,7 +233,7 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
                           {busy === key ? "Saving…" : line.link ? "Save change" : match?.activity_code && choice === match.activity_code ? "Approve" : "Save"}
                         </button>
                         {(pending || line.link) && match && <button type="button" className="button-quiet" onClick={() => reject(line)} disabled={busy !== ""}>Reject</button>}
-                        {line.link && <button type="button" className="button-quiet" onClick={() => undo(line)} disabled={busy !== ""}>Undo</button>}
+                        {line.link && <button type="button" className="button-quiet" onClick={() => void undo(line)} disabled={busy !== ""}>Undo</button>}
                       </div>
                     </div>
                   )}
@@ -240,5 +245,52 @@ export default function LogbookActivityLinks({ projectId, initial, canEdit }: Pr
         </>
       )}
     </section>
+  );
+}
+
+type PickerProps = {
+  activities: LinkableActivity[];
+  query: string;
+  onQuery: (query: string) => void;
+  choice: string;
+  onChoose: (code: string) => void;
+  disabled: boolean;
+};
+
+// The PERT-CPM activity for a line: a search box (code or words of the description) that narrows
+// the dropdown below it; Enter in the box picks the first match, Clear shows every activity again.
+function ActivityPicker({ activities, query, onQuery, choice, onChoose, disabled }: PickerProps) {
+  const shown = searchActivities(activities, query, choice);
+  const matches = shown.filter((item) => item.code !== choice || searchActivities([item], query).length > 0);
+  return (
+    <div className="pg-picker">
+      <label className="pg-search">
+        <span>Search activity</span>
+        <span className="pg-search-box">
+          <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" strokeWidth="2" /><path d="M13 13l4.5 4.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" /></svg>
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => onQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter") return;
+              event.preventDefault();
+              if (matches[0]) onChoose(matches[0].code);
+            }}
+            placeholder="Type a code or a word, e.g. steel, 9021, ceiling"
+            disabled={disabled}
+          />
+          {query && <button type="button" className="pg-search-clear" onClick={() => onQuery("")} disabled={disabled} aria-label="Clear the search">×</button>}
+        </span>
+        {query && <small>{matches.length === 0 ? "No activity matches." : `${matches.length} of ${activities.length} activities${matches.length > 0 ? " · Enter picks the first" : ""}`}</small>}
+      </label>
+      <label>
+        <span>PERT-CPM activity</span>
+        <select value={choice} onChange={(event) => onChoose(event.target.value)} disabled={disabled}>
+          <option value="">{query && matches.length === 0 ? "No match: clear the search" : "Choose…"}</option>
+          {shown.map((item) => <option key={item.code} value={item.code}>{item.code} — {item.description}</option>)}
+        </select>
+      </label>
+    </div>
   );
 }

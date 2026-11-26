@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import ProgressCurve from "@/components/ProgressCurve";
 import {
+  actualSourceText,
   formatPercent,
   formatSigned,
   hasApprovedWorkDays,
@@ -96,8 +97,7 @@ function Figures({ progress, projectId, recorded }: { progress: Progress; projec
       </dl>
       <p className="pd-card-note">
         {progress.weighting ? `${WEIGHTING_LABELS[progress.weighting]}. ` : ""}
-        {statusRule(progress.thresholds)} Actual progress is estimated only from verified daily logbooks
-        ({progress.verified_logbooks} verified{progress.last_verified_date ? `, latest ${formatProjectDate(progress.last_verified_date)}` : ""}).
+        {statusRule(progress.thresholds)} {actualSourceText(progress, formatProjectDate)}
       </p>
       {late.length > 0 && (
         <p className="pd-card-note" role="status">

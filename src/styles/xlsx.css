@@ -21,16 +21,24 @@
 .xlsx-text.wrap > span { overflow-wrap: break-word; white-space: pre-wrap; width: 100%; }
 .xlsx-shape-text { box-sizing: border-box; display: flex; flex-direction: column; font-family: Calibri, Carlito, sans-serif; height: 100%; line-height: 1.2; overflow-wrap: break-word; width: 100%; }
 .xlsx-shape-text p { margin: 0; }
-.xlsx-status { align-items: center; background: #f3f3f3; border-top: 1px solid #d4d4d4; color: #333; display: flex; flex-wrap: wrap; font: 12px "Segoe UI", system-ui, sans-serif; gap: 4px 16px; justify-content: space-between; min-height: 32px; padding: 0 8px; }
-.xlsx-tabs { display: flex; flex-wrap: wrap; }
-.xlsx-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: #444; cursor: pointer; font: inherit; padding: 7px 14px 5px; }
+/* As in Excel: the sheet tabs on one row that scrolls sideways (a workbook may have dozens, e.g. a
+   monthly SWA with a sheet per month), the zoom bar always at the right. */
+.xlsx-status { align-items: center; background: #f3f3f3; border-top: 1px solid #d4d4d4; color: #333; display: flex; font: 12px "Segoe UI", system-ui, sans-serif; gap: 4px 16px; justify-content: space-between; min-height: 34px; padding: 0 8px; }
+.xlsx-tabs { display: flex; flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.xlsx-tab { background: none; border: 0; border-bottom: 2px solid transparent; color: #444; cursor: pointer; flex: none; font: inherit; padding: 7px 14px 5px; user-select: none; white-space: nowrap; }
+.xlsx-tab:hover { background: #e8e8e8; }
 .xlsx-tab.active { background: #fff; border-bottom-color: #217346; color: #217346; font-weight: 600; }
-.xlsx-zoombar { align-items: center; display: flex; gap: 6px; }
+.xlsx-zoombar { align-items: center; display: flex; flex: none; gap: 6px; }
 .xlsx-zoombar button { background: none; border: 1px solid transparent; border-radius: 3px; color: #333; cursor: pointer; font: inherit; min-width: 24px; padding: 2px 6px; }
 .xlsx-zoombar button:hover, .xlsx-zoombar button:focus-visible { background: #e3e3e3; border-color: #c8c8c8; }
 .xlsx-zoombar input { accent-color: #217346; width: 120px; }
 .xlsx-zoom-value { min-width: 48px !important; text-align: right; }
 .xlsx-error { color: var(--muted, #555); font-size: .9rem; margin: 0; }
+
+@media (max-width: 640px) {
+  .xlsx-status { flex-wrap: wrap; }
+  .xlsx-tabs { flex-basis: 100%; }
+}
 
 @media print {
   .xlsx-window { border: 0; box-shadow: none; }

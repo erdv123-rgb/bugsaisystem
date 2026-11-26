@@ -207,11 +207,14 @@ class OcrLogbookReader:
     model_name), so the upload route works with either. The OCR engines are tried in order; the
     first text read is used."""
 
-    def __init__(self, engines: list, structurer: LlmLogbookStructurer) -> None:
+    def __init__(self, engines: list, structurer: "LlmLogbookStructurer | list[LlmLogbookStructurer]") -> None:
         self.engines = engines
-        self.structurer = structurer
+        # The LLMs that place the text, in order: when one is busy or fails, the next one is tried.
+        self.structurers = list(structurer) if isinstance(structurer, (list, tuple)) else [structurer]
+        self.structurer = self.structurers[0]
         # Stored with each logbook (daily_logbooks.extraction_model, at most 100 characters).
-        self.model_name = f"{' / '.join(engine.name for engine in engines)} + {structurer.model}"[:100]
+        llms = " / ".join(item.model for item in self.structurers)
+        self.model_name = f"{' / '.join(engine.name for engine in engines)} + {llms}"[:100]
 
     async def read_text(self, content: bytes, extension: str) -> tuple[str, str]:
         """(OCR text, engine name) from the first engine that reads the scan."""
@@ -235,9 +238,20 @@ class OcrLogbookReader:
         if len(content) > MAX_SCAN_BYTES:
             raise LogbookExtractionUnavailableError("The scan is too large to read.")
         text, _engine = await self.read_text(content, extension)
-        answer = await self.structurer.structure(text)
+        answer = await self.structure(text)
         # OCR text has no colours: the weather is never taken from it (the reviewer fills it in).
         return answer.model_copy(update={"clock_found": False, "weather": []})
+
+    async def structure(self, text: str) -> LlmLogbook:
+        """The form from the first LLM that answers (busy, slow or failing ones are skipped)."""
+        failures = []
+        for structurer in self.structurers:
+            try:
+                return await structurer.structure(text)
+            except LogbookExtractionUnavailableError as error:
+                logger.warning("Logbook OCR: %s could not place the text (%s); trying the next model.", structurer.model, error)
+                failures.append(str(error))
+        raise LogbookExtractionUnavailableError("; ".join(failures))
 
     async def read_with_model(self, content: bytes, extension: str) -> tuple[LlmLogbook, str]:
         return await self.read(content, extension), self.model_name
@@ -257,10 +271,13 @@ def build_ocr_logbook_reader(settings) -> OcrLogbookReader:
             key_name="OPENAI_API_KEY", reasoning_effort=settings.openai_reasoning_effort, temperature=None,
         )
     elif settings.logbook_llm_provider == "gemini":
-        structurer = LlmLogbookStructurer(
-            settings.google_api_key, model=settings.logbook_gemini_llm_model, url=GEMINI_OPENAI_CHAT_URL, provider="Gemini",
-            key_name="GOOGLE_API_KEY", reasoning_effort="low", temperature=0.1,
-        )
+        structurer = [
+            LlmLogbookStructurer(
+                settings.google_api_key, model=model, url=GEMINI_OPENAI_CHAT_URL, provider="Gemini",
+                key_name="GOOGLE_API_KEY", reasoning_effort="low", temperature=0.1,
+            )
+            for model in settings.logbook_gemini_llm_model_list
+        ]
     else:
         structurer = LlmLogbookStructurer(settings.groq_api_key, model=settings.groq_model, reasoning_effort=settings.groq_reasoning_effort)
     return OcrLogbookReader(engines, structurer)

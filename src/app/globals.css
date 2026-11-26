@@ -12,12 +12,12 @@
   --line: #d8dfd5;
   --accent: #e06d45;
 
-  /* Buttons: one look everywhere, taken from the "Delete project" button
-     (shared rule in src/styles/components.css). */
+  /* Buttons: one look everywhere, white with the site's dark green (shared rule in
+     src/styles/components.css). Only "Delete project" is red (project-deletion.css). */
   --button-bg: #fff;
-  --button-line: #d03b3b;
-  --button-ink: #8a1f1f;
-  --button-hover: #fbe9e7;
+  --button-line: #306844;
+  --button-ink: #1f4a30;
+  --button-hover: #e6f0e8;
 
   /* Text placed directly on the darkened page background (not inside a card). */
   --on-image: #ffffff;

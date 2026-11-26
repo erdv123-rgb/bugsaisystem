@@ -92,16 +92,16 @@
 /* Small outlined button in tables (Delete, Activate / Deactivate). */
 .button-quiet { font-family: ui-sans-serif, system-ui, sans-serif; font-size: .9rem; padding: 6px 10px; text-align: left; width: auto; }
 
-/* Every action button has the look of the "Delete project" button: white, red outline,
-   dark-red text, 6px corners, pale red on hover. Plain <button>s get it from globals.css;
+/* Every action button has one look: white, dark green outline and text, 6px corners, pale
+   green on hover (colours in globals.css). Only "Delete project" is red (project-deletion.css). Plain <button>s get it from globals.css;
    the classes below (and links shown as buttons) get it here, so their own files set only
    size and spacing. The back links (.pd-back, .form-back) look the same. Viewer toolbars, toggles, selectable lists, the sidebar and the solid
    final "Delete" in the confirmation dialog keep their own styles. */
-.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pd-card .pa-button-link, .pdel-button, .pd-back, .form-back a {
+.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pd-card .pa-button-link, .pdel-button, .pd-back, .form-back a, .pd-link-button {
   background: var(--button-bg); border: 1px solid var(--button-line); border-radius: 6px; color: var(--button-ink); cursor: pointer; text-decoration: none;
 }
 button:not([class]):hover:not(:disabled), button:not([class]):focus-visible,
-:is(.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pa-button-link, .pdel-button, .pd-back, .form-back a):is(:hover, :focus-visible):not(:disabled) {
+:is(.button-quiet, .pd-small-button, .insight-button, .pr-view-button, .lb-confirm, .doc-names-button, .project-card-action, .pa-button-link, .pdel-button, .pd-back, .form-back a, .pd-link-button):is(:hover, :focus-visible):not(:disabled) {
   background: var(--button-hover);
 }
 
@@ -199,3 +199,66 @@ button:not([class]):hover:not(:disabled), button:not([class]):focus-visible,
   .workspace { grid-template-columns: 1fr; margin-top: 40px; }
   .section, .stats { margin-top: 40px; }
 }
+
+/* Everything clickable shows it on hover (and keyboard focus), so it is clear it can be clicked.
+   The buttons above, the cards and the sidebar have their own hover; these cover the rest:
+   plain text links, dropdowns, date and file fields, check boxes, "show more" sections and the
+   few buttons styled on their own. Disabled controls do not react. */
+a:not([class]) { text-underline-offset: 2px; transition: color .15s ease, text-decoration-color .15s ease; }
+a:not([class]):hover, a:not([class]):focus-visible { color: var(--accent); text-decoration-thickness: 2px; }
+.pp-download { text-underline-offset: 2px; transition: color .15s ease; }
+.pp-download:hover, .pp-download:focus-visible { color: var(--accent); text-decoration: underline; }
+.pdel-delete { transition: background-color .15s ease, border-color .15s ease; }
+.pdel-delete:hover:not(:disabled), .pdel-delete:focus-visible { background: #a52a2a; border-color: #a52a2a; }
+
+select, input[type="date"], input[type="file"], input[type="checkbox"], input[type="radio"], summary { cursor: pointer; }
+select, input[type="date"], input[type="file"] { transition: border-color .15s ease, box-shadow .15s ease; }
+select:hover:not(:disabled), input[type="date"]:hover:not(:disabled), input[type="file"]:hover:not(:disabled) {
+  border-color: var(--button-line); box-shadow: 0 0 0 3px var(--button-hover);
+}
+input[type="file"]::file-selector-button {
+  background: var(--button-bg); border: 1px solid var(--button-line); border-radius: 6px; color: var(--button-ink); cursor: pointer;
+  font: inherit; margin-right: 10px; padding: 6px 12px; transition: background-color .15s ease;
+}
+input[type="file"]:hover:not(:disabled)::file-selector-button { background: var(--button-hover); }
+input[type="checkbox"], input[type="radio"] { accent-color: #306844; }
+input[type="checkbox"]:hover:not(:disabled), input[type="radio"]:hover:not(:disabled) { outline: 2px solid var(--button-hover); outline-offset: 1px; }
+label:has(> input[type="checkbox"]:not(:disabled)), label:has(> input[type="radio"]:not(:disabled)) { cursor: pointer; }
+label:has(> input[type="checkbox"]:not(:disabled)):hover, label:has(> input[type="radio"]:not(:disabled)):hover { color: var(--ink); }
+summary { transition: color .15s ease; }
+summary:hover, summary:focus-visible { color: var(--accent); }
+select:disabled, input:disabled { cursor: not-allowed; }
+
+/* In-app OK / Cancel question (src/lib/confirm-dialog.ts): a box in the middle of the screen over
+   the dimmed page. Cancel has the shared button look; OK is solid green (red for a destructive action). */
+/* margin: auto + fixed inset 0 centre it on the screen (the base styles reset every margin to 0,
+   which removed the browser's own centring of dialogs). Its contents are centred too. */
+.confirm-dialog { height: fit-content; inset: 0; margin: auto; position: fixed; width: fit-content; text-align: center; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 24px 60px -16px rgba(0, 0, 0, .45); color: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; max-width: min(440px, calc(100vw - 32px)); padding: 22px 24px 18px; }
+.confirm-dialog::backdrop { background: rgba(10, 18, 14, .55); backdrop-filter: blur(2px); }
+.confirm-dialog[open] { animation: confirm-in .16s ease-out; }
+@keyframes confirm-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .confirm-dialog[open] { animation: none; } }
+.confirm-dialog h2 { font-size: 1.1rem; margin: 0 0 8px; }
+.confirm-dialog p { color: var(--muted); font-size: .92rem; line-height: 1.5; margin: 0; }
+.confirm-dialog-actions { display: flex; gap: 12px; justify-content: center; margin-top: 22px; }
+.confirm-dialog-actions button { font-size: .9rem; min-width: 96px; padding: 8px 16px; transition: background-color .15s ease, border-color .15s ease; }
+.confirm-dialog-actions button[data-role="ok"] { background: #306844; border-color: #306844; color: #fff; }
+.confirm-dialog-actions button[data-role="ok"]:hover, .confirm-dialog-actions button[data-role="ok"]:focus-visible { background: #24533a; border-color: #24533a; }
+.confirm-dialog--danger .confirm-dialog-actions button[data-role="ok"] { background: #d03b3b; border-color: #d03b3b; }
+.confirm-dialog--danger .confirm-dialog-actions button[data-role="ok"]:hover, .confirm-dialog--danger .confirm-dialog-actions button[data-role="ok"]:focus-visible { background: #a52a2a; border-color: #a52a2a; }
+
+/* Every dialog (OK / Cancel questions, Delete project, the contractor's letter reader) in the
+   middle of the screen: the base styles reset margins to 0, which pinned them to the top-left. */
+dialog[open] { height: fit-content; inset: 0; margin: auto; position: fixed; }
+
+
+
+/* Back to top (components/BackToTop.tsx), bottom right once the page is scrolled down. */
+.back-to-top { align-items: center; background: #306844; border: 0; border-radius: 50%; bottom: 24px; box-shadow: 0 6px 18px rgba(0, 0, 0, .22);
+  color: #fff; cursor: pointer; display: inline-flex; height: 46px; justify-content: center; position: fixed; right: 24px; width: 46px; z-index: 50;
+  animation: back-to-top-in .18s ease-out; transition: background-color .15s ease, transform .15s ease; }
+.back-to-top:hover, .back-to-top:focus-visible { background: #1f4a30; transform: translateY(-2px); }
+.back-to-top svg { fill: none; height: 22px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.2; width: 22px; }
+@keyframes back-to-top-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .back-to-top { animation: none; transition: none; } }
+@media print { .back-to-top, .pd-sections { display: none !important; } }

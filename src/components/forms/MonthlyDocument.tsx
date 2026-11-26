@@ -8,15 +8,14 @@ import type { FormProject } from "@/lib/forms/form-data";
 import { formatLongDate } from "@/lib/forms/schedule";
 import { fitCells } from "@/lib/forms/weekly";
 import type { WeeklyLine } from "@/lib/forms/weekly";
-import { contractChangePayload, contractInputs, monthlyContractUrl, monthlyProject, parseMonthlyReport, statementTexts, swaFromContent } from "@/lib/monthly-reports";
+import { contractChangePayload, contractInputs, monthlyContractUrl, monthlyProject, parseMonthlyReport, statementTexts } from "@/lib/monthly-reports";
 import type { ContractInputs, MonthlyReportContent } from "@/lib/monthly-reports";
 import ContinuationSheet from "./ContinuationSheet";
 import FormDocument from "./FormDocument";
 import { PageNumber, Placed, SignatoryName, TemplatePage, Value } from "./FormView";
-import SwaPages, { swaPageCount } from "./SwaPages";
 import { ProjectDetailValues } from "./WeeklyDocument";
 
-// Monthly Progress Report: page 1 (statement), the SWA page(s) and the photo page, on the
+// Monthly Progress Report: page 1 (statement) and the photo page, on the
 // official templates (points, portrait pages 612 x 936). A generated report's values were all
 // computed by the backend (services/monthly_reports.py); this only places them. Concerns that do
 // not fit their row go to a continuation sheet after page 1. The manager edits the three contract
@@ -25,8 +24,10 @@ import { ProjectDetailValues } from "./WeeklyDocument";
 
 const W = 612;
 const H = 936;
-const STATEMENT_ROWS = [284.5, 298.5, 313.5, 327.5, 342.5, 356.5, 370.5, 385.5, 399.5, 413.5, 428.5, 442.5, 457.5, 471.5];
-const CONCERN_ROWS: [number, number][] = [[513.5, 538.5], [538.5, 566.5], [566.5, 591.5], [591.5, 617.5]];
+// Planned, Actual and Slippage are rows 11-13; everything below the Actual row (added to the
+// template) sits one row (14 pt) lower than on the original form.
+const STATEMENT_ROWS = [284.5, 298.5, 313.5, 327.5, 342.5, 356.5, 370.5, 385.5, 399.5, 413.5, 428.5, 442.5, 457.5, 471.5, 485.5];
+const CONCERN_ROWS: [number, number][] = [[527.5, 552.5], [552.5, 580.5], [580.5, 605.5], [605.5, 631.5]];
 const CONCERN_X: [number, number] = [194, 548];
 const CONCERN_PAD = 2;
 
@@ -87,12 +88,12 @@ export default function MonthlyDocument({ report: saved, edit }: Props) {
     setDone(true);
   }
 
-  const swa = report ? swaFromContent(report) : null;
+  // No SWA pages: the manager uploads the official SWA (Excel), and its total is the statement's
+  // Actual Accomplishment. The report is the statement page, the concerns' continuation sheet (if
+  // needed) and the photo page.
   const concerns = report ? concernCells(report) : null;
   const continuation = concerns !== null && concerns.fitted.continued.length > 0;
-  const swaPages = swaPageCount("monthly", swa?.rows);
-  const total = swaPages + 2 + (continuation ? 1 : 0);
-  const swaFirst = continuation ? 3 : 2;
+  const total = 2 + (continuation ? 1 : 0);
   const project = report ? monthlyProject(report) : null;
 
   return (
@@ -112,11 +113,11 @@ export default function MonthlyDocument({ report: saved, edit }: Props) {
       <FormDocument signatories={FORM_SIGNATORIES["monthly-report"]} hasData={report !== undefined} reviewable={false} reviewItems={[]}>
         <TemplatePage width={W} height={H} src="/forms/templates/monthly-1.png" label={`Monthly Progress Report, page 1 of ${total}`}>
           {report && project && concerns && <Page1Values report={report} project={project} lines={concerns.fitted.lines} fontSize={concerns.fitted.mode.rowFont} lineHeight={concerns.fitted.mode.rowLine} editor={editor} />}
-          <SignatoryName box={[71.5, 672.6, 210, 686.2]} role="siteEngineer" />
-          <SignatoryName box={[323.5, 672.6, 462, 686.2]} role="piuHead" />
-          <SignatoryName box={[71.5, 754.4, 210, 768.1]} role="ecoDirector" />
-          <SignatoryName box={[323.5, 754.4, 462, 768.1]} role="vpAdminFinance" />
-          <SignatoryName box={[71.5, 836.3, 210, 849.9]} role="president" />
+          <SignatoryName box={[71.5, 686.6, 210, 700.2]} role="siteEngineer" />
+          <SignatoryName box={[323.5, 686.6, 462, 700.2]} role="piuHead" />
+          <SignatoryName box={[71.5, 768.4, 210, 782.1]} role="ecoDirector" />
+          <SignatoryName box={[323.5, 768.4, 462, 782.1]} role="vpAdminFinance" />
+          <SignatoryName box={[71.5, 850.3, 210, 863.9]} role="president" />
           <PageNumber box={[440, 886.2, 540, 898.5]} text={`Page 1 of ${total}`} />
         </TemplatePage>
 
@@ -132,13 +133,6 @@ export default function MonthlyDocument({ report: saved, edit }: Props) {
             total={total}
           />
         )}
-
-        <SwaPages
-          variant="monthly"
-          extracted={report && project && swa ? { project, data: { period: { start: report.period_start, end: report.as_of }, rows: swa.rows, lowConfidence: {} } } : undefined}
-          computed={swa ? { items: swa.items, totals: swa.totals } : undefined}
-          pageNumbering={{ first: swaFirst, total }}
-        />
 
         <TemplatePage width={W} height={H} src="/forms/templates/monthly-3.png" label={`Monthly Progress Report, page ${total} of ${total}`}>
           <SignatoryName box={[71.5, 613.5, 210, 627.1]} role="siteEngineer" />
@@ -192,7 +186,7 @@ function Page1Values({ report, project, lines, fontSize, lineHeight, editor }: P
           </Fragment>
         );
       })}
-      <Value box={[324, 471.5, 547, 485.5]} field={remarks} size={8.5} title={calculated} />
+      <Value box={[324, 485.5, 547, 499.5]} field={remarks} size={8.5} title={calculated} />
       {lines.map((cell, row) => cell.map((line, index) => {
         const top = CONCERN_ROWS[row][0] + CONCERN_PAD + index * lineHeight;
         return (

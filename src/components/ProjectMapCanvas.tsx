@@ -40,10 +40,27 @@ export default function ProjectMapCanvas({ saved, draft, label, onPick }: Props)
           <Tooltip permanent direction="top">New location (not saved)</Tooltip>
         </CircleMarker>
       )}
+      <FitToBox />
       {focus && <FollowMarker latitude={focus.latitude} longitude={focus.longitude} />}
       {onPick && <PickOnClick onPick={onPick} />}
     </MapContainer>
   );
+}
+
+/** Leaflet measures its box once, often before the page has finished laying out (the card was
+ * narrower then), and draws tiles only for that size: the rest stayed grey. Measure again whenever
+ * the box changes size. */
+function FitToBox() {
+  const map = useMap();
+  useEffect(() => {
+    const box = map.getContainer();
+    const fit = () => map.invalidateSize();
+    const frame = requestAnimationFrame(fit);
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    return () => { cancelAnimationFrame(frame); observer.disconnect(); };
+  }, [map]);
+  return null;
 }
 
 /** Moves the map to the marker when it changes (for example after choosing a search result). */

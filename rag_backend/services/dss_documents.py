@@ -40,7 +40,7 @@ from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from rag_backend.services.llm_service import call_with_schema
+from rag_backend.services.llm_service import call_with_fallbacks
 from rag_backend.services.logbook_matching import INVALID, QUOTA, TIMEOUT, UNAVAILABLE, failure_kind
 from rag_backend.services.progress import STATUS_PHRASES, ActivityProgress, ProjectProgress, actual_percent_on, status_for
 from rag_backend.services.project_records import (
@@ -110,6 +110,9 @@ FAILURE_MESSAGES = {
     UNAVAILABLE: "The service is unavailable right now. Try again later.",
 }
 NO_WORK_APPROVED = "No logbook line was approved as PERT-CPM work for this date."
+# Failures after which the next model writes the letter instead (an answer that is not the schema
+# or fails the check is not a busy model, so it ends the generation as before).
+SWITCH_KINDS = frozenset({QUOTA, TIMEOUT, UNAVAILABLE})
 
 _RULES = (
     "Use ONLY the numbered facts provided. Do not use general knowledge to add facts. Never invent activities, "
@@ -550,12 +553,16 @@ class DssWriter:
     model must call (llm_service.call_with_schema, which logs a reply that is not the schema)."""
 
     def __init__(
-        self, llm, *, model_name: str, timeout_seconds: float = GENERATION_TIMEOUT_SECONDS, thinking_budget: int | None = None
+        self, llm, *, model_name: str, timeout_seconds: float = GENERATION_TIMEOUT_SECONDS, thinking_budget: int | None = None,
+        fallbacks: list[tuple[str, object]] | None = None,
     ) -> None:
         self.llm = llm
         self.model_name = model_name
         self.timeout_seconds = timeout_seconds
         self.thinking_budget = thinking_budget
+        # (model name, client) pairs tried one after another when a model is busy, out of quota or slow.
+        self.fallbacks = list(fallbacks or [])
+        self.used_model = model_name  # the model that wrote the last answer (stored with the letter)
 
     async def write(
         self, schema: type[BaseModel], system_prompt: str, prompt: str, *, label: str, max_output_tokens: int | None = None
@@ -569,7 +576,10 @@ class DssWriter:
         options = {"generation_config": config} if config else {}
         started = time.monotonic()
         try:
-            answer = await call_with_schema(self.llm, schema, messages, options=options, timeout_seconds=self.timeout_seconds, label=label)
+            answer, self.used_model = await call_with_fallbacks(
+                [(self.model_name, self.llm), *self.fallbacks], schema, messages, options=options,
+                timeout_seconds=self.timeout_seconds, label=label, switch=lambda error: failure_kind(error) in SWITCH_KINDS,
+            )
         except Exception as error:
             kind = failure_kind(error)
             # WARNING, so the size and time are in the Docker log (no INFO logging is configured).

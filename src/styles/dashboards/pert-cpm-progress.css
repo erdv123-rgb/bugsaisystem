@@ -28,12 +28,14 @@
 
 .ps-scroll { background: var(--ps-backdrop); border: 1px solid var(--ps-grid); border-radius: 8px; max-height: 80vh; overflow: auto; }
 .ps-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.ps-table { background: var(--ps-paper); border-collapse: separate; border-spacing: 0; color: var(--ps-ink); font-size: .74rem; table-layout: fixed; }
+/* width: max-content keeps the column widths below (the sheet scrolls sideways); without it the
+   browser squeezed the columns to the card's width and the descriptions wrapped on every word. */
+.ps-table { background: var(--ps-paper); border-collapse: separate; border-spacing: 0; color: var(--ps-ink); font-size: .76rem; table-layout: fixed; width: max-content; }
 .ps-table th, .ps-table td { background: var(--ps-paper); border-bottom: 1px solid var(--ps-grid); border-right: 1px solid var(--ps-grid); padding: 3px 5px; vertical-align: top; }
 .ps-table thead th { background: var(--ps-head); font-weight: 600; position: sticky; text-align: center; top: 0; z-index: 2; }
 .ps-table thead tr:nth-child(2) th { top: 22px; }
 .ps-col-item { width: 64px; }
-.ps-col-desc { width: 240px; }
+.ps-col-desc { width: 280px; }
 .ps-col-unit { width: 52px; }
 .ps-col-num { width: 70px; }
 .ps-col-money { width: 104px; }

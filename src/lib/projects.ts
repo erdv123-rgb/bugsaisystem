@@ -12,6 +12,8 @@ import { parseProgressSheet } from "./progress-sheet";
 import type { ProgressSheet } from "./progress-sheet";
 import type { LogbookLinks, ProjectProgress } from "./progress";
 import type { ProjectSummary } from "./types";
+import { parseSwaDetail } from "./swa-uploads";
+import type { SwaDetail } from "./swa-uploads";
 import { parseProjectWeather, WEATHER_UNAVAILABLE } from "./weather";
 import type { ProjectWeather } from "./weather";
 
@@ -107,6 +109,20 @@ export async function loadLogbook(projectId: string, logbookId: string): Promise
   if (!response.ok) return failed;
   try {
     return parseLogbookDetail(await response.json()) ?? failed;
+  } catch {
+    return failed;
+  }
+}
+
+/** A saved SWA (GET .../swa/{id}): its figures, checks, items and whether its Excel is kept. */
+export async function loadSwaUpload(projectId: string, uploadId: string): Promise<SwaDetail | "not-found" | { error: string }> {
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/swa/${uploadId}`);
+  if (response.status === 401) redirect("/");
+  if (response.status === 404 || response.status === 403 || response.status === 422) return "not-found";
+  const failed = { error: "The SWA could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    return parseSwaDetail(await response.json()) ?? failed;
   } catch {
     return failed;
   }

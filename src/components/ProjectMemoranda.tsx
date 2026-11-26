@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import { manilaDate } from "@/lib/local-date";
 import { formatProjectDate } from "@/lib/project-home";
 import { userLabel } from "@/lib/project-assignment";
@@ -236,14 +237,14 @@ function MemorandumDraft({ item, projectId, canEdit, contractors, onChange, onRe
   }
 
   async function discard() {
-    if (!window.confirm("Delete this letter? This cannot be undone.")) return;
+    if (!(await confirmDialog("Delete this letter? This cannot be undone.", { title: "Delete letter", okLabel: "Delete", danger: true }))) return;
     if ((await call(memorandaUrl(projectId, item.id), { method: "DELETE" }, "The letter could not be deleted.")) !== null) onRemove(item.id);
   }
 
   async function send() {
     const to = contractors.find((member) => member.user_id === (recipient || item.recipient_id));
     if (!to) return setError("Choose the contractor to send it to.");
-    if (!window.confirm(`Send this ${item.title} to ${userLabel(to)}? It cannot be edited after sending.`)) return;
+    if (!(await confirmDialog(`Send this ${item.title} to ${userLabel(to)}? It cannot be edited after sending.`, { title: "Send letter", okLabel: "Send" }))) return;
     const updated = parseMemorandum(await call(memorandaUrl(projectId, item.id, "send"), { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ recipient_id: to.user_id }) }, "The letter could not be sent."));
     if (updated) onChange(updated); // it moves to the sent letters
   }
@@ -310,7 +311,7 @@ function SentHistory({ items, projectId, canEdit, onRemove }: SentProps) {
   const shown = items.find((item) => item.id === open);
 
   async function remove(item: Memorandum) {
-    if (!window.confirm("Delete this sent letter and the contractor's copy? This cannot be undone.")) return;
+    if (!(await confirmDialog("Delete this sent letter and the contractor's copy? This cannot be undone.", { title: "Delete sent letter", okLabel: "Delete", danger: true }))) return;
     setBusy(true);
     setError("");
     const response = await requestJson<unknown>(memorandaUrl(projectId, item.id), { method: "DELETE" }, "The letter could not be deleted.");

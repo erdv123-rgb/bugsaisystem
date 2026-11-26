@@ -43,6 +43,11 @@ class Settings(BaseSettings):
     # (empty = the model's default; 0 = no thinking; -1 = the model decides).
     gemini_dss_model: str | None = Field(default=None, alias="GEMINI_DSS_MODEL")
     gemini_dss_thinking_budget: int | None = Field(default=None, ge=-1, alias="GEMINI_DSS_THINKING_BUDGET")
+    # When the model writing a letter or matching logbook lines is busy, out of today's quota or too
+    # slow, these models take over one after another (comma-separated, each tried once).
+    gemini_fallback_models: str = Field(
+        default="gemini-3.5-flash,gemini-flash-lite-latest,gemini-4-hydrogen,gemini-3.8-flash", alias="GEMINI_FALLBACK_MODELS"
+    )
     # The sender in every memorandum's signature block: the office, not the manager.
     eco_office_name: str = Field(default="Engineering and Construction Office", alias="ECO_OFFICE_NAME")
     eco_official_email: str = Field(default="", alias="ECO_OFFICIAL_EMAIL")
@@ -50,9 +55,10 @@ class Settings(BaseSettings):
     # Daily Logbook reading: "gemini" (default) reads the scan image itself; "ocr" transcribes it,
     # then the LLM of LOGBOOK_LLM_PROVIDER fills in the form.
     logbook_reader: str = Field(default="gemini", pattern="^(ocr|gemini)$", alias="LOGBOOK_READER")
-    # LOGBOOK_READER=gemini: when GEMINI_CHAT_MODEL answers 503 (overloaded), this model reads the
-    # scan once instead, with this thinking level (minimal, low, medium, high). Empty: no fallback.
-    logbook_fallback_model: str = Field(default="gemini-4-hydrogen", alias="LOGBOOK_FALLBACK_MODEL")
+    # LOGBOOK_READER=gemini: when GEMINI_CHAT_MODEL is busy (503/429) or too slow, these models read
+    # the scan instead, one after another (comma-separated, each tried once), with this thinking
+    # level (minimal, low, medium, high). Empty: no fallback.
+    logbook_fallback_model: str = Field(default="gemini-3.5-flash,gemini-flash-lite-latest,gemini-4-hydrogen", alias="LOGBOOK_FALLBACK_MODEL")
     logbook_fallback_thinking_level: str = Field(
         default="low", pattern="^(minimal|low|medium|high)$", alias="LOGBOOK_FALLBACK_THINKING_LEVEL"
     )
@@ -131,6 +137,23 @@ class Settings(BaseSettings):
         known = ("gemini", "mistral")
         names = [name.strip().lower() for name in self.logbook_ocr_engines.split(",")]
         return [name for name in dict.fromkeys(names) if name in known] or ["gemini"]
+
+    def gemini_fallback_models_for(self, main_model: str) -> list[str]:
+        """GEMINI_FALLBACK_MODELS in order, without main_model or repeats."""
+        models = [name.strip() for name in self.gemini_fallback_models.split(",")]
+        return [name for name in dict.fromkeys(models) if name and name != main_model]
+
+    @property
+    def logbook_fallback_model_list(self) -> list[str]:
+        """The fallback reading models in order, without the main model or repeats."""
+        models = [name.strip() for name in self.logbook_fallback_model.split(",")]
+        return [name for name in dict.fromkeys(models) if name and name != self.gemini_chat_model]
+
+    @property
+    def logbook_gemini_llm_model_list(self) -> list[str]:
+        """LOGBOOK_GEMINI_LLM_MODEL in order (comma-separated): the next one places the OCR text when one is busy."""
+        models = [name.strip() for name in self.logbook_gemini_llm_model.split(",")]
+        return [name for name in dict.fromkeys(models) if name] or ["gemini-3.5-flash"]
 
     @property
     def gemini_ocr_model_list(self) -> list[str]:

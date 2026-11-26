@@ -37,6 +37,12 @@
 .md-feed-open:focus-visible { outline: 2px solid #6b8f7b; outline-offset: 4px; }
 .md-reader { background: #fff; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); max-height: calc(100vh - 32px); max-width: min(820px, calc(100vw - 32px)); padding: 20px 24px; width: 100%; }
 .md-reader::backdrop { background: rgba(0, 0, 0, .45); }
+/* A memorandum shown as its document (components/LetterPdfView.tsx): wide enough for the A4 page. */
+.md-reader--document { max-width: min(980px, calc(100vw - 32px)); }
+.letter-pdf { display: grid; gap: 10px; margin-top: 12px; }
+.letter-pdf-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.letter-pdf-frame { background: #525659; border: 1px solid var(--line); border-radius: 6px; height: calc(100vh - 220px); min-height: 420px; width: 100%; }
+.letter-pdf-text summary { color: var(--muted); cursor: pointer; font-size: .84rem; }
 .md-reader-head { align-items: center; display: flex; gap: 12px; justify-content: space-between; }
 .md-reader-title { font-size: 1.05rem; font-weight: 700; letter-spacing: .12em; margin: 0; }
 .md-reader-fields { border-bottom: 1px solid var(--line); display: grid; font-size: .9rem; gap: 4px; margin: 14px 0 0; padding-bottom: 12px; }

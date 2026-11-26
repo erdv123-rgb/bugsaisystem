@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import { blankRow, datesFromCpm, editActivitiesUrl, editPayload, rowsFromActivities, rowsTotal } from "@/lib/activity-editor";
 import type { ActivityRow } from "@/lib/activity-editor";
 import { formatAmount, WORK_SETTING_LABELS } from "@/lib/project-activities";
@@ -50,7 +51,7 @@ export default function ActivityEditor({ projectId, activities, source }: Props)
   async function save() {
     const checked = editPayload(rows, source);
     if (!checked.ok) return setError(checked.message);
-    if (!window.confirm("Save the edited schedule? It replaces the current activities, and the planned progress, the SWA and the reports are calculated again from it. The original PERT-CPM file is not changed.")) return;
+    if (!(await confirmDialog("It replaces the current activities, and the planned progress, the SWA and the reports are calculated again from it. The original PERT-CPM file is not changed.", { title: "Save the edited schedule?", okLabel: "Save schedule" }))) return;
     setBusy(true);
     setError("");
     const response = await requestJson<unknown>(

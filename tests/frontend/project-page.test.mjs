@@ -91,7 +91,7 @@ describe("project page", () => {
 
   it("places weather and the map beside the PERT-CPM, from the project's location", () => {
     assert.match(page, /const coordinates = projectCoordinates\(project\);\s*const \[weather, sheet\] = await Promise\.all\(\[loadProjectWeather\(project\.id, coordinates !== null\), loadProgressSheet\(project\.id\)\]\);/);
-    assert.match(page, /<aside className="pd-side">\s*<ProjectWeather weather=\{weather\} location=\{project\.location\} \/>\s*<ProjectLocation projectId=\{project\.id\} name=\{project\.name\} location=\{project\.location\} coordinates=\{coordinates\} canEdit=\{canEditProjectLocation\(user\.role\)\} \/>/);
+    assert.match(page, /<aside id="weather" className="pd-side pd-anchor">\s*<ProjectWeather weather=\{weather\} location=\{project\.location\} \/>\s*<ProjectLocation projectId=\{project\.id\} name=\{project\.name\} location=\{project\.location\} coordinates=\{coordinates\} canEdit=\{canEditProjectLocation\(user\.role\)\} \/>/);
   });
 
   it("shows no invented progress or site logs: progress comes from the backend only", () => {

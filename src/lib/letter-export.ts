@@ -27,12 +27,19 @@ export function longDate(value: string | null | undefined): string {
 // section starts with a "Heading:" line; lists are numbered or indented; tables keep their
 // columns) and the closing. Downloaded, they are laid out as a formal document (below).
 
-/** The letter head as blocks: the letterhead centred, then the date, address, subject and salutation. */
-export function headerBlocks(header: string): DocBlock[] {
+/** The letterhead's text lines (the head's first part: "Republic of the Philippines", ...). */
+export function letterheadLines(header: string): string[] {
+  const first = header.split(/\n\s*\n/).map((part) => part.trim()).find(Boolean) ?? "";
+  return first.split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
+/** The letter head as blocks: the letterhead centred (unless withLetterhead is false: the document
+ *  then shows the letterhead image instead), then the date, address, subject and salutation. */
+export function headerBlocks(header: string, withLetterhead = true): DocBlock[] {
   const parts = header.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) return [];
   const [letterhead, ...rest] = parts;
-  const lines = letterhead.split("\n").map((line) => line.trim()).filter(Boolean);
+  const lines = withLetterhead ? letterhead.split("\n").map((line) => line.trim()).filter(Boolean) : [];
   const blocks: DocBlock[] = lines.map((line, index) => (index === 1 ? { type: "title", text: line } : { type: "subtitle", text: line }));
   for (const part of rest) {
     const subject = /^Subject:\s*([\s\S]*)$/.exec(part);
@@ -109,16 +116,42 @@ export function letterDocument(item: LetterLike, closing?: string | null): DocMo
     }
   }
   const dated = item.memo_date ?? item.as_of;
+  // The letterhead is the office's logo letterhead on every page (as on the Monthly Progress
+  // Report); its text lines are kept for when the image cannot be loaded.
   const blocks: DocBlock[] = [
-    ...(header ? headerBlocks(header) : []),
+    ...(header ? headerBlocks(header, false) : []),
     { type: "title", text: item.title.toUpperCase() },
     ...(dated ? [{ type: "subtitle" as const, text: `${item.memo_date ? "For" : "As of"} ${longDate(dated)}` }] : []),
     ...bodyBlocks(body),
     ...(close ? closingBlocks(close) : []),
   ];
-  return { title: item.subject ?? item.title, blocks };
+  return { title: item.subject ?? item.title, blocks, letterheadText: header ? letterheadLines(header) : undefined };
 }
 
 export function letterFileName(item: LetterLike, extension: "docx" | "pdf"): string {
   return fileName([item.title, item.memo_date ?? item.as_of, item.status === "sent" ? null : "draft"], extension);
+}
+
+// --- The contractor's copy ------------------------------------------------------------------------------
+// A memorandum in the contractor's notifications has the letter as sent and its subject, which is
+// always "<memo title> for <D Month YYYY>" (a Daily Memo, the logbook's date) or "Catch-up Plan
+// Memorandum as of <D Month YYYY>" (services/dss_documents.py subject_for). The title and date come
+// from it, so the contractor's PDF and DOCX are the same document as the manager's.
+
+const MONTH_NUMBERS: Record<string, string> = Object.fromEntries(MONTHS.map((name, index) => [name.toLowerCase(), String(index + 1).padStart(2, "0")]));
+
+type SentLetter = { category: string; subject: string; body: string; sent_at: string };
+
+/** The contractor's memorandum as the LetterLike that letterDocument lays out. */
+export function sentMemorandum(letter: SentLetter): LetterLike {
+  const match = /^(.*?)\s+(for|as of)\s+(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s*$/.exec(letter.subject.trim());
+  const month = match ? MONTH_NUMBERS[match[4].toLowerCase()] : undefined;
+  const day = match && month ? `${match[5]}-${month}-${match[3].padStart(2, "0")}` : null;
+  const catchUp = letter.category === "catch_up_plan";
+  return {
+    title: match ? match[1] : catchUp ? "Catch-up Plan Memorandum" : "Daily Memorandum",
+    subject: letter.subject, header: null, letter: letter.body, body: null, status: "sent",
+    memo_date: day && match?.[2] === "for" ? day : null,
+    as_of: day && match?.[2] === "as of" ? day : catchUp ? letter.sent_at.slice(0, 10) : null,
+  };
 }

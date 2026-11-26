@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 // Window around the sheets drawn by ExcelSheetView, laid out like Excel's: the sheet scrolls in
 // the box, sheet tabs and the zoom bar sit along the bottom. Each sheet opens at its saved zoom.
@@ -10,10 +10,18 @@ type SheetTab = { name: string; zoom: number; /** Sheet width in px at 100%. */ 
 const MIN_ZOOM = 10;
 const MAX_ZOOM = 400;
 
-export default function ExcelWorkbook({ sheets }: { sheets: SheetTab[] }) {
-  const [active, setActive] = useState(0);
+/** initialSheet: the sheet's tab shown first (else the first sheet), e.g. the SWA month that was read. */
+export default function ExcelWorkbook({ sheets, initialSheet }: { sheets: SheetTab[]; initialSheet?: string }) {
+  const [active, setActive] = useState(() => Math.max(0, sheets.findIndex((tab) => tab.name === initialSheet)));
   const [zooms, setZooms] = useState(() => sheets.map((sheet) => sheet.zoom));
   const scroll = useRef<HTMLDivElement>(null);
+  const tabs = useRef<HTMLDivElement>(null);
+  // The open sheet's tab is kept in view in the tab row (it may be far right, e.g. the latest month).
+  useEffect(() => {
+    const row = tabs.current;
+    const tab = row?.children[active] as HTMLElement | undefined;
+    if (row && tab) row.scrollLeft = Math.max(0, tab.offsetLeft - row.offsetLeft - (row.clientWidth - tab.offsetWidth) / 2);
+  }, [active]);
   const sheet = sheets[active];
   const zoom = zooms[active];
   const setZoom = (value: number) => {
@@ -32,7 +40,7 @@ export default function ExcelWorkbook({ sheets }: { sheets: SheetTab[] }) {
         <div className="xlsx-zoom" style={{ zoom: zoom / 100 }}>{sheet.content}</div>
       </div>
       <div className="xlsx-status no-print">
-        <div className="xlsx-tabs" role="tablist" aria-label="Sheets">
+        <div className="xlsx-tabs" role="tablist" aria-label="Sheets" ref={tabs}>
           {sheets.map((tab, i) => (
             <button key={tab.name} type="button" role="tab" aria-selected={i === active} className={i === active ? "xlsx-tab active" : "xlsx-tab"} onClick={() => setActive(i)}>{tab.name}</button>
           ))}

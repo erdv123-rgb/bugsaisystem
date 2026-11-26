@@ -19,7 +19,6 @@ import {
   parseMonthlySummaries,
   parseMonths,
   statementTexts,
-  swaFromContent,
 } from "../../src/lib/monthly-reports.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -104,22 +103,16 @@ describe("monthly report values on the form", () => {
     const { rows, remarks } = statementTexts(STATEMENT, (iso) => `long ${iso}`);
     assert.deepEqual(rows, [
       "98,064,906.95", "98,064,906.95", "long 2026-03-28", "None", "None", "300 C.D.", "long 2027-01-21", "long 2027-01-21",
-      "34 C.D.", "34 C.D.", "11.33%", "6.50%", "-5.25%",
+      "34 C.D.", "34 C.D.", "11.33%", "6.50%", "1.25%", "-5.25%",
     ]);
     assert.equal(remarks, "Behind schedule");
     const changed = statementTexts({ ...STATEMENT, suspension_days: 5, extension_days: 10, slippage: 2, revised_contract_days: 315 }, (iso) => iso);
-    assert.deepEqual([changed.rows[3], changed.rows[4], changed.rows[5], changed.rows[12]], ["5 C.D.", "10 C.D.", "315 C.D.", "+2.00%"]);
-    assert.equal(statementTexts({ ...STATEMENT, slippage: null }, (iso) => iso).rows[12], "—");
+    assert.deepEqual([changed.rows[3], changed.rows[4], changed.rows[5], changed.rows[13]], ["5 C.D.", "10 C.D.", "315 C.D.", "+2.00%"]);
+    assert.equal(statementTexts({ ...STATEMENT, slippage: null }, (iso) => iso).rows[13], "—");
+    assert.equal(statementTexts({ ...STATEMENT, actual_percent: null }, (iso) => iso).rows[12], "—");
   });
 
-  it("draws the saved SWA columns and totals as computed by the backend", () => {
-    const { rows, items, totals } = swaFromContent(CONTENT);
-    assert.deepEqual(rows[0], { kind: "group", label: "PART II. CIVIL" });
-    assert.equal(items[0], null);
-    assert.deepEqual(rows[1], { kind: "item", itemNo: "800", description: "Item 800", unit: "l.s", quantity: 1, unitCost: 100, totalContractCost: 100, previousQty: 0.25, thisPeriodQty: 0.25 });
-    assert.deepEqual(items[1].percent, { previous: 12.5, thisPeriod: 12.5, toDate: 25, balance: 25 });
-    assert.deepEqual(items[1].cost, { previous: 25, thisPeriod: 25, toDate: 50, balance: 50 });
-    assert.deepEqual(totals.percent, { previous: 5, thisPeriod: 10, toDate: 15, balance: 85 });
+  it("reads the project's form values from the saved report", () => {
     assert.equal(monthlyProject(CONTENT).projectId, "25PlU02");
   });
 
@@ -157,7 +150,7 @@ describe("monthly report values on the form", () => {
     assert.match(route, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/monthly-reports\/\$\{reportId\}`, \{ method: "DELETE" \}\)/);
     const section = source("src/components/ProjectMonthlyReports.tsx");
     assert.match(section, /\{canGenerate && \(\s*<>\s*\{" "\}\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(report\.id\)\} disabled=\{busy\}>Delete<\/button>/);
-    assert.match(section, /window\.confirm\("Delete this monthly report\? This cannot be undone\."\)/);
+    assert.match(section, /confirmDialog\("Delete this monthly report\? This cannot be undone\."/);
     assert.match(section, /requestJson<unknown>\(monthlyReportsUrl\(projectId, reportId\), \{ method: "DELETE" \}/);
   });
 

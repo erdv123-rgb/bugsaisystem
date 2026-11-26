@@ -188,7 +188,7 @@ describe("Memoranda (the manager's screen)", () => {
     assert.match(component, /onClick=\{\(\) => void discard\(\)\} disabled=\{busy\}>Delete<\/button>/);
     assert.doesNotMatch(component, />Discard<\/button>/);
     assert.match(component, /\{item\.status === "failed" && <button type="button" className="pd-small-button" onClick=\{\(\) => void tryAgain\(\)\}/);
-    assert.match(component, /window\.confirm\("Delete this letter\? This cannot be undone\."\)/);
+    assert.match(component, /confirmDialog\("Delete this letter\? This cannot be undone\."/);
     assert.match(component, /It cannot be edited after sending\./);
     assert.match(component, /setTimeout\(\(\) => void load\(\), POLL_INTERVAL_MS\)/);
   });
@@ -207,7 +207,7 @@ describe("Memoranda (the manager's screen)", () => {
   it("lets only the manager delete a sent letter, after confirming", () => {
     assert.match(component, /<SentHistory items=\{sent\} projectId=\{projectId\} canEdit=\{canEdit\} onRemove=\{remove\} \/>/);
     assert.match(component, /\{canEdit && \(\s*<>\s*\{" "\}\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(item\)\} disabled=\{busy\}>Delete<\/button>/);
-    assert.match(component, /window\.confirm\("Delete this sent letter and the contractor's copy\? This cannot be undone\."\)/);
+    assert.match(component, /confirmDialog\("Delete this sent letter and the contractor's copy\? This cannot be undone\."/);
     assert.match(component, /requestJson<unknown>\(memorandaUrl\(projectId, item\.id\), \{ method: "DELETE" \}/);
   });
 });
@@ -237,7 +237,7 @@ describe("Memoranda (the contractor's reading view)", () => {
     assert.match(notifications, /item\.letter && isMemorandum\(item\.letter\.category\) \? \(/);
     assert.match(notifications, /<MemorandumLetter item=\{item\} letter=\{item\.letter\} onOpen=\{\(\) => void markRead\(item\)\} \/>/);
     assert.match(notifications, /dialog\.current\?\.showModal\(\);\s*onOpen\(\);/);
-    assert.match(notifications, /<dialog ref=\{dialog\} className="md-reader"/);
+    assert.match(notifications, /<dialog ref=\{dialog\} className="md-reader md-reader--document"/);
     assert.match(notifications, /<pre className="md-reader-text">\{parts\.text\}<\/pre>/);
     assert.match(source("src/styles/dashboards/main-dashboard.css"), /\.md-reader \{[^}]*max-width: min\(820px, calc\(100vw - 32px\)\)/);
   });

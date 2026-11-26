@@ -1228,8 +1228,9 @@ formats it (the former browser-side `computeTimeElapsed` was removed).
 - **Total Number of Calendar Days Elapsed to Date:** as-of date − start date + 1.
 - **Total Number of Contract Time Elapsed:** calendar days elapsed − suspension days.
 - **Percent Time Elapsed:** contract time elapsed / revised contract time.
-- **Planning Accomplishment and Slippage:** from the progress code. The form has no row for the
-  actual %; it appears on the SWA as "Total accomplishment to date".
+- **Planned Accomplishment:** the PERT-CPM's planned % (the progress code).
+- **Actual Accomplishment:** the SWA's total accomplishment to date (also on the SWA page).
+- **Slippage:** actual − planned.
 - **Remarks:** the status from the slippage, with the same thresholds as the progress page:
   Critically behind / Behind / On schedule / Ahead / Far ahead of schedule. Before any approved
   logbook line, it says there is no actual progress yet, and the slippage shows "—".

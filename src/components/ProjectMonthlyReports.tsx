@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import { manilaDate, manilaTime } from "@/lib/local-date";
 import { groupByMonth, monthLabel, monthlyReportPagePath, monthlyReportsUrl, parseMonthlyReport } from "@/lib/monthly-reports";
 import type { MonthlyReportMonth, MonthlyReportSummary } from "@/lib/monthly-reports";
@@ -50,7 +51,7 @@ export default function ProjectMonthlyReports({ projectId, initial, initialError
 
   // Managers only (canGenerate); the backend refuses everyone else. The contract changes stay.
   async function remove(reportId: string) {
-    if (!window.confirm("Delete this monthly report? This cannot be undone.")) return;
+    if (!(await confirmDialog("Delete this monthly report? This cannot be undone.", { title: "Delete monthly report", okLabel: "Delete", danger: true }))) return;
     setBusy(true);
     setError("");
     const response = await requestJson<unknown>(monthlyReportsUrl(projectId, reportId), { method: "DELETE" }, "The report could not be deleted.");
@@ -67,8 +68,8 @@ export default function ProjectMonthlyReports({ projectId, initial, initialError
     <section className="pd-report-part" aria-label="Monthly Progress Reports">
       <h3 className="pd-report-title">Monthly Progress Reports</h3>
       <p className="pd-card-sub">
-        The official monthly report with the Statement of Work Accomplished, for a calendar month, filled in from the verified
-        daily logbooks, the PERT-CPM and the contract changes. Open a report to print it or save it as PDF.
+        The official monthly report for a calendar month: planned from the PERT-CPM, actual from that month&apos;s uploaded monthly
+        Statement of Work Accomplished (SWA), with the verified daily logbooks and the contract changes. Open a report to print it or save it as PDF.
       </p>
 
       {canGenerate && (
@@ -102,7 +103,10 @@ export default function ProjectMonthlyReports({ projectId, initial, initialError
             </thead>
             <tbody>
               {groups.map((group) => (
-                <tr key={group.month_start}>
+                // The whole row pops out on hover and opens the latest report when clicked (the links
+                // and Delete buttons inside still do their own thing; the links serve the keyboard).
+                <tr key={group.month_start} className="pd-report-row"
+                  onClick={(event) => { if (!(event.target as HTMLElement).closest("a, button")) router.push(monthlyReportPagePath(projectId, group.reports[0].id)); }}>
                   <td>{group.mpr_no}</td>
                   <td>{monthLabel(group.month_start)}</td>
                   <td>

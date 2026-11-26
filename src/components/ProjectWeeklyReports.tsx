@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
+import { confirmDialog } from "@/lib/confirm-dialog";
 import { manilaDate, manilaTime } from "@/lib/local-date";
 import { formatProjectDate } from "@/lib/project-home";
 import { groupByWeek, parseReport, weeklyReportPagePath, weeklyReportsUrl } from "@/lib/weekly-reports";
@@ -52,7 +53,7 @@ export default function ProjectWeeklyReports({ projectId, initial, initialError 
 
   // Managers only (canGenerate); the backend refuses everyone else.
   async function remove(reportId: string) {
-    if (!window.confirm("Delete this weekly report? This cannot be undone.")) return;
+    if (!(await confirmDialog("Delete this weekly report? This cannot be undone.", { title: "Delete weekly report", okLabel: "Delete", danger: true }))) return;
     setBusy(true);
     setError("");
     const response = await requestJson<unknown>(weeklyReportsUrl(projectId, reportId), { method: "DELETE" }, "The report could not be deleted.");
@@ -104,7 +105,10 @@ export default function ProjectWeeklyReports({ projectId, initial, initialError 
             </thead>
             <tbody>
               {groups.map((group) => (
-                <tr key={group.week_start}>
+                // The whole row pops out on hover and opens the latest report when clicked (the links
+                // and Delete buttons inside still do their own thing; the links serve the keyboard).
+                <tr key={group.week_start} className="pd-report-row"
+                  onClick={(event) => { if (!(event.target as HTMLElement).closest("a, button")) router.push(weeklyReportPagePath(projectId, group.reports[0].id)); }}>
                   <td>{group.war_no}</td>
                   <td>{period(group.week_start, group.week_end)}</td>
                   <td>

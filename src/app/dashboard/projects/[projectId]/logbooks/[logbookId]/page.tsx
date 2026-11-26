@@ -39,12 +39,12 @@ export default async function LogbookPage({ params }: { params: Promise<{ projec
   return (
     <DashboardShell className="dash-project" kicker="Daily logbook" title={project.name} intro={`${project.project_code} · ${project.location}`} username={user.username} role={user.role}>
       <div className="pd">
-        <p className="pd-back-row">
+        <div className="pd-back-row">
           <Link className="pd-back" href={logbooksPagePath(project.id)}>
             <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5" /></svg>
             Back to the daily logbooks
           </Link>
-        </p>
+        </div>
         <LogbookReview projectId={project.id} project={logbookFormProject(project)} logbook={logbook} canEdit={canEditLogbooks(user.role)} />
         {links && ("error" in links
           ? <p className="pd-card-empty">{links.error}</p>

@@ -12,8 +12,8 @@ page. Built by code, no AI:
   (revise_contract); later reports start from the latest values. Revised Contract Time = original duration + extensions + suspension; Revised
   Expiry Date = original expiry + extensions + suspension; Calendar Days Elapsed = as of - start
   + 1; Contract Time Elapsed = calendar days elapsed - suspension; Percent Time Elapsed =
-  contract time elapsed / revised contract time. Planned % ("Planning Accomplishment") as of the
-  "as of" date from the PERT-CPM (the progress code, services/progress.py); ACTUAL % = the SWA's
+  contract time elapsed / revised contract time. Planned % ("Planned Accomplishment") as of the
+  "as of" date from the PERT-CPM (the progress code, services/progress.py); ACTUAL % ("Actual Accomplishment") = the SWA's
   total "% To Date" (below), as on the official report; Slippage = SWA actual - planned; Remarks =
   the slippage status (progress.status_for).
 - Project concerns: the month's logbook concerns, merged as on the weekly report.
@@ -118,7 +118,7 @@ def statement(project: ReportProject, contract: ContractValues, as_of: date, pro
     """The Statement of Time Elapsed and Work Accomplished (numbers; the form writes "None" for 0
     days). Planned % from the PERT-CPM; actual % = the SWA's total "% To Date" (swa_percent); the
     slippage and the remarks follow from the two."""
-    has_actual = progress.work_days_counted > 0
+    has_actual = progress.work_days_counted > 0 or progress.swa is not None
     actual = round(swa_percent + 0.0, 2)
     slippage = round(actual - progress.planned_percent + 0.0, 2)
     status = status_for(slippage)
@@ -188,7 +188,13 @@ def build_monthly_report(
         "as_of": as_of.isoformat(),
         "project": project_values(project),
         "contract_change": contract_change,
-        "statement": statement(project, contract, as_of, progress, statement_of_work["totals"]["percent"]["to_date"]),
+        # The actual: the uploaded SWA's total (with the site-log work after it) when there is one,
+        # else the total of the SWA generated here from the site logs.
+        "statement": statement(
+            project, contract, as_of, progress,
+            progress.actual_percent if progress.swa is not None else statement_of_work["totals"]["percent"]["to_date"],
+        ),
+        "swa_upload": {"as_of": progress.swa.as_of.isoformat(), "actual_percent": progress.swa.total, "filename": progress.swa.filename} if progress.swa else None,
         "logbook_days": len({d.metadata["date"] for d in documents if d.metadata.get("record_type") == LOGBOOK}),
         "concerns": concerns(documents),
         "swa": statement_of_work,

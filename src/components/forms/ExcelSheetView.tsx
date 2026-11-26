@@ -85,7 +85,7 @@ export default async function ExcelSheetView({ file, title }: Props) {
 }
 
 /** The workbook in `data` (the bytes of an .xlsx file) in the Excel window; a note if it cannot be read. */
-export async function ExcelFileView({ data }: { data: Buffer }) {
+export async function ExcelFileView({ data, initialSheet }: { data: Buffer; initialSheet?: string }) {
   let sheets: Sheet[];
   try {
     sheets = await loadSheets(data);
@@ -94,7 +94,7 @@ export async function ExcelFileView({ data }: { data: Buffer }) {
     return <p className="xlsx-error">This Excel file could not be opened in the browser. Download it to view it in Excel.</p>;
   }
   if (sheets.length === 0) return <p className="xlsx-error">This Excel file has no visible sheets.</p>;
-  return <ExcelWorkbook sheets={sheets.map((sheet, index) => ({ name: sheet.name, zoom: sheet.zoom, width: sheet.width, content: <SheetGrid sheet={sheet} id={`xs${index}`} /> }))} />;
+  return <ExcelWorkbook initialSheet={initialSheet} sheets={sheets.map((sheet, index) => ({ name: sheet.name, zoom: sheet.zoom, width: sheet.width, content: <SheetGrid sheet={sheet} id={`xs${index}`} /> }))} />;
 }
 
 function SheetGrid({ sheet, id }: { sheet: Sheet; id: string }) {
