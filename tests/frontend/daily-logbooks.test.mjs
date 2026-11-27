@@ -84,20 +84,32 @@ describe("logbook upload (checked again by the backend)", () => {
 });
 
 describe("review", () => {
-  it("lists the values below the threshold, like the backend's verify check", () => {
-    assert.deepEqual(valuesNeedingReview(DATA, 0.8), [
-      "Weather pm-1", "Manpower Mason", "Civil/ Structural Works, line 2", "Issues/ Risk",
+  it("reviews only the CL No. and the Others (Specify) rows, like the backend's verify check", () => {
+    // Low-confidence weather, manpower, activities and concerns are kept as read (no "Confirm as read").
+    assert.deepEqual(valuesNeedingReview(DATA, 0.8), []);
+    const unsure = {
+      ...DATA,
+      clNo: read("12", 0.4),
+      date: read("", 0),
+      manpowerOthers: [{ name: read("Welder", 0.5), count: read("2", 0.95) }],
+      equipmentOthers: [{ name: read("Grinder", 0.95), status: read("operational", 0.3), units: read("1", 0.6) }],
+    };
+    assert.deepEqual(valuesNeedingReview(unsure, 0.8), [
+      "CL No.", "Manpower others row 1 (role)", "Equipment others row 1 (status)", "Equipment others row 1 (units)",
     ]);
-    // A slot confidence without a colour (pm-5) and an empty optional visitor field are not counted.
-    const blankHeader = { ...DATA, clNo: read("", 0), date: read("", 0) };
-    assert.deepEqual(valuesNeedingReview(blankHeader, 0.8).slice(0, 2), ["CL No.", "Date"]);
+    // Nothing read from the weather clock still has to be entered.
+    assert.deepEqual(valuesNeedingReview({ ...DATA, weatherUnread: true }, 0.8), [WEATHER_UNREAD_LABEL]);
+    const review = source("src/components/LogbookReview.tsx");
+    assert.match(review, /field\("CL No\.", data\.clNo, .*review: true \}\)/);
+    assert.equal((review.match(/review: true/g) ?? []).length, 5); // CL No. + the four Others (Specify) fields
+    assert.match(review, /<StatusSelect value=\{row\.status\} threshold=\{threshold\} review /);
   });
 
   it("trusts values typed or confirmed by the site engineer", () => {
     assert.deepEqual(typed("5"), { value: "5", confidence: 1 });
     assert.deepEqual(confirmed(read("4", 0.55)), { value: "4", confidence: 1 });
-    const reviewed = { ...DATA, manpower: { ...DATA.manpower, Mason: typed("5") } };
-    assert.equal(valuesNeedingReview(reviewed, 0.8).includes("Manpower Mason"), false);
+    const reviewed = { ...DATA, clNo: typed("12") };
+    assert.equal(valuesNeedingReview(reviewed, 0.8).includes("CL No."), false);
   });
 
   it("accepts whole numbers only in the count columns", () => {
@@ -191,8 +203,8 @@ describe("pages and server routes", () => {
 
   it("links the project page to the logbooks without inventing site logs", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /loadProjectLogbooks\(project\.id\)/);
-    assert.match(page, /<Link className="pd-link-button" href=\{logbooksPagePath\(project\.id\)\}>/);
+    assert.match(page, /loadProjectLogbooks\(projectId\)/);
+    assert.match(page, /<Link className="pd-link-button" href=\{logbooksPagePath\(projectId\)\}>/);
     assert.match(page, /No site logs yet\./);
   });
 
@@ -277,8 +289,9 @@ describe("suggested corrections (spelling and construction abbreviations)", () =
   });
 
   it("does not count as a confirmation: confidence alone decides what needs review", () => {
-    const low = { ...DATA, activities: { "Electrical Works": [{ ...line, confidence: 0.5 }] } };
-    assert.ok(valuesNeedingReview(low, 0.8).includes("Electrical Works, line 1"));
+    // A reviewed field (an "Others (Specify)" role) with a suggestion still needs review while its confidence is low.
+    const low = { ...DATA, manpowerOthers: [{ name: { value: "Steelman", confidence: 0.5, suggestion: "Steel Man" }, count: read("2") }] };
+    assert.ok(valuesNeedingReview(low, 0.8).includes("Manpower others row 1 (role)"));
   });
 
   it("lists the values with an open suggestion", () => {

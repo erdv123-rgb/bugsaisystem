@@ -36,7 +36,10 @@ from rag_backend.api.schemas import (
     ContractorNotificationsResponse,
     CreateDssDocumentRequest,
     CreateProjectRequest,
+    ChangePasswordRequest,
     CurrentUserResponse,
+    ProfileResponse,
+    ProfileUpdate,
     DssDocumentResponse,
     ActivityProgressResponse,
     CurvePointResponse,
@@ -699,6 +702,96 @@ async def password_setup(
     return await _session_for(user, db_session, method="password_setup")
 
 
+# --- The signed-in user's own profile -------------------------------------------------------------
+# Only the display name and the password can be changed here; the username, email and role never
+# (roles are changed by an admin).
+
+
+async def _own_account(users: UserRepository, current_user: CurrentUser) -> User:
+    user = await users.get_by_username(current_user.username)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Please sign in to continue.")
+    return user
+
+
+async def _profile_of(user: User, current_user: CurrentUser, db_session: AsyncSession) -> ProfileResponse:
+    last_login = await AuditLogRepository(db_session).last_sign_in(user.username, other_than_session=current_user.session_id)
+    return ProfileResponse(
+        username=user.username, name=user.name, email=user.email, role=user.role,
+        has_password=bool(user.password_hash), google_linked=user.google_subject_id is not None,
+        created_at=user.created_at, last_login_at=last_login,
+    )
+
+
+@router.get("/auth/profile", response_model=ProfileResponse)
+async def read_profile(
+    current_user: CurrentUser = Depends(require_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProfileResponse:
+    user = await _own_account(UserRepository(db_session), current_user)
+    return await _profile_of(user, current_user, db_session)
+
+
+@router.patch("/auth/profile", response_model=ProfileResponse)
+async def update_profile(
+    payload: ProfileUpdate,
+    current_user: CurrentUser = Depends(require_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> ProfileResponse:
+    """Change the signed-in user's display name (the only editable field)."""
+    users = UserRepository(db_session)
+    user = await _own_account(users, current_user)
+    if payload.name != user.name:
+        user = await users.update_user(user, name=payload.name)
+        await audit.record(db_session, audit.PROFILE_UPDATED, current_user, target_type="user", target_id=user.username, details={"field": "name"})
+    return await _profile_of(user, current_user, db_session)
+
+
+@router.post("/auth/change-password", response_model=LoginResponse, dependencies=[Depends(security.limit_sign_in)])
+async def change_password(
+    payload: ChangePasswordRequest,
+    current_user: CurrentUser = Depends(require_authenticated_user),
+    db_session: AsyncSession = Depends(get_db_session),
+) -> LoginResponse:
+    """Change the signed-in user's password; the current password is required.
+
+    A wrong current password counts like a wrong sign-in (LOCKOUT_MAX_ATTEMPTS lock the account).
+    Afterwards every other session of the user ends (their tokens carry the old password's
+    fingerprint) and this browser gets a new session, so the user stays signed in here.
+    """
+    settings = get_settings()
+    users = UserRepository(db_session)
+    user = await _own_account(users, current_user)
+    if not user.password_hash:
+        raise HTTPException(status_code=409, detail="This account has no password yet. Continue with Google to create one.")
+    attempt = dict(target_type="user", target_id=user.username)
+    locked_for = security.lock_seconds_left(user.locked_until, local_time.now_utc())
+    if locked_for:
+        await audit.record(db_session, audit.LOGIN_FAILED, current_user, **attempt, details={"method": "password_change", "reason": "locked"})
+        raise security.account_locked(locked_for)
+    if not await asyncio.to_thread(verify_password, payload.current_password, user.password_hash):
+        locked = await users.record_failed_login(
+            user, max_attempts=settings.lockout_max_attempts, lock_seconds=settings.lockout_seconds, now=local_time.now_utc()
+        )
+        await audit.record(db_session, audit.LOGIN_FAILED, current_user, **attempt, details={"method": "password_change", "reason": "wrong_password"})
+        if locked:
+            await audit.record(
+                db_session, audit.ACCOUNT_LOCKED, current_user, **attempt,
+                details={"attempts": settings.lockout_max_attempts, "seconds": settings.lockout_seconds},
+            )
+            raise security.account_locked(settings.lockout_seconds)
+        # 400, not 401: the user is still signed in.
+        raise HTTPException(status_code=400, detail="The current password is incorrect.")
+
+    password_hash = await asyncio.to_thread(hash_password, payload.new_password)
+    user = await users.update_user(user, password_hash=password_hash)
+    if user.failed_login_count or user.locked_until is not None:
+        await users.clear_lock(user)
+    ended = await UserSessionRepository(db_session).revoke_all_for_user(user.id, by=user.username, now=local_time.now_utc())
+    await audit.record(db_session, audit.PASSWORD_CHANGED, current_user, **attempt, details={"sessions_ended": ended})
+    return await _session_for(user, db_session, method="password_change")
+
+
 def _admin_summary(user: User) -> AdminUserSummary:
     return AdminUserSummary(
         username=user.username,
@@ -1118,6 +1211,8 @@ async def create_project(
     index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> ProjectResponse:
     _check_location_editor(current_user, payload.latitude, payload.longitude)
+    # The manager who creates the project is its first member (they add only the others).
+    creator = await _signed_in_account(current_user, db_session)
     projects = ProjectRepository(db_session)
     try:
         project = await projects.create_project(
@@ -1129,6 +1224,7 @@ async def create_project(
             latitude=payload.latitude,
             longitude=payload.longitude,
             status=payload.status,
+            creator_id=creator.id,
         )
     except IntegrityError as error:
         await db_session.rollback()
@@ -3296,8 +3392,10 @@ async def _read_schedule(project: Project, filename: str, content: bytes) -> tup
 # --- Project with its PERT-CPM ----------------------------------------------------------
 # A manager creates a project together with its PERT-CPM: the basic project details are
 # typed in the form (never read from the file) and the original file becomes the baseline,
-# in one commit. The schedule is then read from the file (_auto_import_schedule). Managers open
-# every project, so no member is added; members are assigned afterwards with the existing rules.
+# in one commit, with the creating manager as the project's first member (managers open every
+# project anyway; the membership shows who belongs to it, and they add only the others). The
+# schedule is then read from the file (_auto_import_schedule). The other members are assigned
+# afterwards with the existing rules.
 
 _PROJECT_FORM_FIELDS = ("project_code", "name", "location", "start_date", "end_date", "latitude", "longitude", "status")
 
@@ -3341,6 +3439,7 @@ async def create_project_from_pert_cpm(
     projects = ProjectRepository(db_session)
     if await projects.get_project_by_code(details.project_code) is not None:
         raise HTTPException(status_code=409, detail=DUPLICATE_PROJECT_CODE)
+    creator = await _signed_in_account(current_user, db_session)
 
     filename, file_ext, content = await _read_valid_upload(file)
 
@@ -3366,6 +3465,7 @@ async def create_project_from_pert_cpm(
             longitude=details.longitude,
             status=details.status,
             document=document,
+            creator_id=creator.id,
         )
     except IntegrityError as error:
         # Nothing was saved (for example another project took the code meanwhile), so drop the file too.
@@ -3395,9 +3495,9 @@ async def create_project_from_pert_cpm(
 # The project's site engineer uploads the scanned handwritten Daily Construction Logbook Sheet
 # for one date. Gemini reads the scan itself into the form's fields (one call); the backend
 # checks the answer and keeps every value with a confidence, and free-text values with a
-# suggested correction beside them. Nothing is saved unless the reading succeeds. Values below
-# the review threshold must be corrected or confirmed by the site engineer before the logbook
-# can be verified; a verified logbook is never replaced or edited. Admins, managers and site
+# suggested correction beside them. Nothing is saved unless the reading succeeds. The CL No. and
+# the "Others (Specify)" rows below the review threshold must be corrected or confirmed by the
+# site engineer before the logbook can be verified (the other values are kept as read); a verified logbook is never replaced or edited. Admins, managers and site
 # engineers who can open the project may view its logbooks (LOGBOOK_VIEWER_ROLES); contractors
 # see only the progress computed from them. Verified logbooks feed the progress, the project
 # records (Stage 3) and, through them, the Daily Memorandum and Catch-up Plan (Stage 4).

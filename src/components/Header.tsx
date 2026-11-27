@@ -4,9 +4,10 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { requestJson } from "@/lib/api-client";
-import { isNavItemActive, navItemsFor } from "@/lib/navigation";
+import { isNavItemActive, navItemsFor, PROFILE_ITEM } from "@/lib/navigation";
 import { roleLabel } from "@/lib/roles";
 import BrandLogo from "./BrandLogo";
+import "@/styles/sidebar.css";
 import "@/styles/header.css";
 
 // Wide screens show the sidebar all the time (the same width as in src/styles/header.css);
@@ -24,13 +25,14 @@ const ICONS: Record<string, string> = {
   Home: "M3 11.5 12 4l9 7.5M5.5 9.5V20h13V9.5",
   Forms: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6",
   Projects: "M3 7h7l2 2h9v11H3zM3 7V5h7",
+  Profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20a7.5 7.5 0 0 1 15 0",
 };
 
 function NavIcon({ label }: { label: string }) {
   const path = ICONS[label];
   if (!path) return null;
   return (
-    <svg className="site-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <svg className="sb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path d={path} />
     </svg>
   );
@@ -39,8 +41,8 @@ function NavIcon({ label }: { label: string }) {
 // Shared sidebar for signed-in pages: the logo at the top, the main navigation below it.
 // Rendered once by src/app/dashboard/layout.tsx, with the signed-in user's role (items such as
 // Projects are hidden from roles that may not open them; the backend checks again).
-// On wide screens it is always shown, as a white panel on the left with the signed-in user.
-// On narrower screens it is hidden: the Menu button (top-left) slides it in over the page. It
+// The shared sidebar style (src/styles/sidebar.css, the same as the project sidebar): on wide
+// screens always shown on the left; on narrower ones the ☰ button (top-left) slides it in. It
 // closes after navigating, on a click outside it, with Escape, or with the button again.
 export default function Header({ role, username }: { role: string | null; username?: string | null }) {
   const pathname = usePathname();
@@ -73,7 +75,7 @@ export default function Header({ role, username }: { role: string | null; userna
     <>
       <button
         type="button"
-        className="site-nav-toggle"
+        className="site-nav-toggle sb-menu"
         aria-expanded={open}
         aria-controls="site-sidebar"
         aria-label={open ? "Close menu" : "Open menu"}
@@ -82,24 +84,23 @@ export default function Header({ role, username }: { role: string | null; userna
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           <path d={open ? "M6 6l12 12M18 6 6 18" : "M4 7h16M4 12h16M4 17h16"} />
         </svg>
-        <span>{open ? "Close" : "Menu"}</span>
       </button>
-      {open && <div className="site-sidebar-backdrop" onClick={() => setOpenOn(null)} aria-hidden="true" />}
-      <header id="site-sidebar" className={open ? "site-header is-open" : "site-header"} inert={!open && !wide}>
-        <div className="site-header-brand">
-          <BrandLogo />
-          <p className="site-header-name">BUGSAI</p>
+      {open && <div className="site-sidebar-backdrop sb-backdrop" onClick={() => setOpenOn(null)} aria-hidden="true" />}
+      <header id="site-sidebar" className={open ? "site-header sb-panel is-open" : "site-header sb-panel"} inert={!open && !wide}>
+        <div className="sb-brand">
+          <BrandLogo variant="tile" />
+          <p className="sb-brand-name">BUGSAI</p>
         </div>
         {username && (
-          <div className="site-profile">
-            <span className="site-profile-avatar" aria-hidden="true">{username.trim().charAt(0).toUpperCase() || "?"}</span>
+          <Link className="site-profile sb-card" href="/dashboard/profile" title="Open your profile">
+            <span className="sb-avatar" aria-hidden="true">{username.trim().charAt(0).toUpperCase() || "?"}</span>
             <p className="site-profile-welcome">Welcome back,</p>
             <p className="site-profile-name">{username}</p>
             {role !== null && <span className="site-profile-role">{roleLabel(role)}</span>}
-          </div>
+          </Link>
         )}
         <nav className="site-nav" aria-label="Main">
-          <ul className="site-nav-list">
+          <ul className="sb-list">
             {navItemsFor(role).map((item) => {
               const active = isNavItemActive(pathname, item);
               return (
@@ -107,14 +108,14 @@ export default function Header({ role, username }: { role: string | null; userna
                   {item.href ? (
                     <Link
                       href={item.href}
-                      className={active ? "site-nav-link is-active" : "site-nav-link"}
+                      className={active ? "sb-link is-active" : "sb-link"}
                       aria-current={active ? "page" : undefined}
                     >
                       <NavIcon label={item.label} />
                       {item.label}
                     </Link>
                   ) : (
-                    <span className="site-nav-link is-unavailable" aria-disabled="true" title={`${item.label} is not available yet`}>
+                    <span className="sb-link is-unavailable" aria-disabled="true" title={`${item.label} is not available yet`}>
                       <NavIcon label={item.label} />
                       {item.label}
                     </span>
@@ -125,9 +126,20 @@ export default function Header({ role, username }: { role: string | null; userna
           </ul>
         </nav>
         {role !== null && (
-          <div className="site-sidebar-footer">
-            <button type="button" className="site-nav-link site-signout" onClick={() => void signOut()} disabled={signingOut}>
-              <svg className="site-nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <div className="sb-footer">
+            <p className="sb-group-label">Account</p>
+            {PROFILE_ITEM.href && (
+              <Link
+                href={PROFILE_ITEM.href}
+                className={isNavItemActive(pathname, PROFILE_ITEM) ? "sb-link is-active" : "sb-link"}
+                aria-current={isNavItemActive(pathname, PROFILE_ITEM) ? "page" : undefined}
+              >
+                <NavIcon label="Profile" />
+                Profile
+              </Link>
+            )}
+            <button type="button" className="sb-link" onClick={() => void signOut()} disabled={signingOut}>
+              <svg className="sb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10" />
               </svg>
               {signingOut ? "Signing out…" : "Sign out"}

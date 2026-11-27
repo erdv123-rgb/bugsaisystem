@@ -30,9 +30,14 @@
 .masthead { max-width: 820px; }
 .geo-banner + .masthead { margin-top: 30px; }
 
-/* Site logo (public/images/LOGO.png via components/BrandLogo.tsx), top-left of every header.
-   Fixed height; width follows the image's own aspect ratio, so it is never stretched. */
-.brand-logo { display: block; height: 150px; margin: 0 0 20px; max-width: 100%; width: auto; }
+/* Site logo (components/BrandLogo.tsx). The artwork is a mask (public/images/logo-mark.png, the
+   original's shape) filled with currentColor, so its colour is set here: the banner's dark green
+   (--logo-ink), on the banner's cream (--logo-tile) in the tile variant. The height is set where
+   the logo is used; the width follows the artwork's own proportions (404 x 618). */
+.brand-mark { align-items: center; color: var(--logo-ink); display: inline-flex; flex: none; height: 40px; justify-content: center; }
+.brand-mark-art { aspect-ratio: 404 / 618; background-color: currentColor; display: block; height: 100%;
+  -webkit-mask: url("/images/logo-mark.png") center / contain no-repeat; mask: url("/images/logo-mark.png") center / contain no-repeat; }
+.brand-mark-tile { background: var(--logo-tile); border-radius: 10px; padding: 4px 7px; }
 
 /* Page heading, sitting directly on the light page background. */
 .masthead h1 { color: var(--ink); }
@@ -201,7 +206,6 @@ button:not([class]):hover:not(:disabled), button:not([class]):focus-visible,
 
 /* Phones and narrow windows. Keep this block last so it overrides the rules above. */
 @media (max-width: 720px) {
-  .brand-logo { height: 56px; margin-bottom: 16px; }
   .shell { padding-top: 40px; }
   .workspace { grid-template-columns: 1fr; margin-top: 40px; }
   .section, .stats { margin-top: 40px; }
@@ -268,4 +272,4 @@ dialog[open] { height: fit-content; inset: 0; margin: auto; position: fixed; }
 .back-to-top svg { fill: none; height: 22px; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.2; width: 22px; }
 @keyframes back-to-top-in { from { opacity: 0; transform: translateY(8px); } }
 @media (prefers-reduced-motion: reduce) { .back-to-top { animation: none; transition: none; } }
-@media print { .back-to-top, .pd-sections { display: none !important; } }
+@media print { .back-to-top { display: none !important; } }

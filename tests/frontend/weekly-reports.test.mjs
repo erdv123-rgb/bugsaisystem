@@ -18,7 +18,7 @@ import {
 import {
   canGenerateWeeklyReports,
   canViewWeeklyReports,
-  groupByWeek,
+  weeklyReportRows,
   parseReport,
   parseSummaries,
   parseWeeks,
@@ -113,7 +113,8 @@ describe("weekly reports (roles, URLs, answers)", () => {
       { id: "c", week_start: "2026-03-30", week_end: "2026-04-05", war_no: 2, created_by: "ana", created_at: "2026-11-02T03:00:00Z" },
       { id: 5 },
     ]);
-    assert.deepEqual(groupByWeek(summaries).map((group) => [group.war_no, group.reports.map((report) => report.id)]), [[2, ["c", "b"]], [1, ["a"]]]);
+    // One row per WAR No. 1, 2, 3… in order; one row per number; a week made twice keeps the older version under the newest.
+    assert.deepEqual(weeklyReportRows(summaries).map((row) => [row.report.war_no, row.report.id, row.older.map((item) => item.id)]), [[1, "a", []], [2, "c", ["b"]]]);
     assert.equal(parseReport({ id: "a", week_start: "2026-03-23", week_end: "2026-03-29", war_no: 1 }), null); // no content
   });
 
@@ -151,12 +152,29 @@ describe("weekly reports (roles, URLs, answers)", () => {
     assert.match(page, /generateWeeklyReports \? loadWeeklyReportWeeks/); // the weeks: the manager only
   });
 
+  it("has no Photo Documentation page (the system stores no site photos)", () => {
+    const weekly = source("src/components/forms/WeeklyDocument.tsx");
+    assert.doesNotMatch(weekly, /weekly-2\.png/);
+    assert.match(weekly, /const total = continuation \? 2 : 1;/);
+    // The template's printed "Page 1 of 2" is always covered with the real count.
+    assert.match(weekly, /\n\s*<PageNumber box=\{PAGE_NUMBER_BOX\} text=\{`Page 1 of \$\{total\}`\} size=\{9\.5\} italic=\{false\} cover \/>/);
+    const monthly = source("src/components/forms/MonthlyDocument.tsx");
+    assert.doesNotMatch(monthly, /monthly-3\.png/);
+    assert.match(monthly, /const total = 1 \+ \(continuation \? 1 : 0\);/);
+    assert.doesNotMatch(source("src/lib/forms/definitions.ts"), /photos/);
+  });
+
   it("lets only the manager delete a saved report, after confirming", () => {
     const route = source("src/app/api/projects/[projectId]/weekly-reports/[reportId]/route.ts");
     assert.match(route, /export async function DELETE\(/);
     assert.match(route, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/weekly-reports\/\$\{reportId\}`, \{ method: "DELETE" \}\)/);
     const section = source("src/components/ProjectWeeklyReports.tsx");
-    assert.match(section, /\{canGenerate && \(\s*<>\s*\{" "\}\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(report\.id\)\} disabled=\{busy\}>Delete<\/button>/);
+    assert.match(section, /\{canGenerate && \(\s*<td className="pd-report-actions">\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(report\.id\)\} disabled=\{busy\}>Delete<\/button>/);
+    // A numbered list, one row per saved report; the whole row opens that report (with a hover effect).
+    assert.match(section, /<tr key=\{report\.id\} className="pd-report-row"/);
+    assert.match(section, /<td className="pd-report-no">/);
+    assert.match(section, /router\.push\((weekly|monthly)ReportPagePath\(projectId, report\.id\)\)/);
+    assert.match(source("src/styles/dashboards/project-detail.css"), /\.pd-report-row:hover, \.pd-report-row:focus-within \{/);
     assert.match(section, /confirmDialog\("Delete this weekly report\? This cannot be undone\."/);
     assert.match(section, /requestJson<unknown>\(weeklyReportsUrl\(projectId, reportId\), \{ method: "DELETE" \}/);
   });

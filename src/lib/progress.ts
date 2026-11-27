@@ -321,24 +321,9 @@ export function lineState(line: Pick<LogbookLine, "link" | "match">): string {
 
 /** The request body approving a line as work on an activity (optionally its stated completion).
  *  A line that is not PERT-CPM work is rejected instead. */
-export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { code: string; completed: boolean; quantity?: number | null }) {
-  const body = { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
-  // The quantity done that day (measured progress); left out: estimated from the work day.
-  return choice.quantity === undefined || choice.quantity === null ? body : { ...body, quantity: choice.quantity };
-}
-
-/** The typed quantity done: null when blank, or a message when it is not a number of 0 or more. */
-export function quantityInput(text: string): { ok: true; value: number | null } | { ok: false; message: string } {
-  const cleaned = text.replace(/,/g, "").trim();
-  if (cleaned === "") return { ok: true, value: null };
-  const value = Number(cleaned);
-  return Number.isFinite(value) && value >= 0 ? { ok: true, value } : { ok: false, message: "Enter the quantity done as a number (0 or more), or leave it blank." };
-}
-
-/** "45 sq.m. done" / "estimated from the work day" for an approved line. */
-export function quantityLabel(link: Pick<LineLink, "quantity" | "unit"> | null): string {
-  if (!link || link.quantity === null || link.quantity === undefined) return "estimated from the work day (no quantity entered)";
-  return `${link.quantity.toLocaleString("en-US", { maximumFractionDigits: 3 })}${link.unit ? ` ${link.unit}` : ""} done (measured)`;
+export function buildLinkBody(line: Pick<LogbookLine, "category" | "line_index">, choice: { code: string; completed: boolean }) {
+  // The site engineer only picks the activity: no quantity is entered.
+  return { category: line.category, line_index: line.line_index, link_type: "activity", activity_code: choice.code, completed: choice.completed };
 }
 
 /** "Approve all proposed": the lines whose AI match is at or above the threshold and still waits

@@ -235,3 +235,18 @@ async def test_the_next_llm_places_the_text_when_one_is_busy() -> None:
 def test_the_gemini_llm_setting_takes_several_models() -> None:
     settings = get_settings().model_copy(update={"logbook_llm_provider": "gemini", "logbook_gemini_llm_model": "a, b,a"})
     assert [item.model for item in build_ocr_logbook_reader(settings).structurers] == ["a", "b"]
+
+
+def test_equipment_status_is_read_only_from_its_own_status_cell() -> None:
+    """A blank Status cell is never turned into a ✓ because units are written (the reader is told so,
+    and an empty status becomes idle, the form's legend for a blank box)."""
+    from rag_backend.services import logbook_extraction as extraction
+
+    prompt = extraction.build_system_prompt([])
+    assert "read ONLY the mark written in that row's own Status cell" in prompt
+    assert "Never assume a ✓ because units are written" in prompt
+    for model in (extraction.LlmEquipment, extraction.LlmEquipmentOther):
+        assert "Never infer a status from the number of units" in model.model_fields["status"].description
+    issues: list[str] = []
+    blank = extraction._status(extraction.LlmValue(value="", confidence=0.9), "Equipment Backhoe", issues)
+    assert blank["value"] == "idle" and issues == []

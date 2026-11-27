@@ -43,7 +43,7 @@ export default async function WeeklyReportPage({ params }: { params: Promise<{ p
         </p>
       </header>
       <div className="form-back no-print">
-        <Link href={`/dashboard/projects/${encodeURIComponent(projectId)}#reports`}>← Back to the project</Link>
+        <Link href={`/dashboard/projects/${encodeURIComponent(projectId)}?section=reports`}>← Back to the project</Link>
       </div>
       <WeeklyDocument extracted={weeklyFormValues(content, formatLongDate)} generated />
     </main>

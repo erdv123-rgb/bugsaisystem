@@ -7,7 +7,7 @@ import pytest
 from conftest import login
 from sqlalchemy import func, select
 
-from rag_backend.database.models import ProjectMember
+from rag_backend.database.models import ProjectMember, User
 from rag_backend.database.repositories import UserRepository
 from rag_backend.services.auth_service import hash_password
 
@@ -72,8 +72,10 @@ async def add(client, headers, project_id: str, user_id: str):
 
 
 async def membership_count(session_factory) -> int:
+    """Memberships added by assignment: not the creating manager's own (ana, saved with each project)."""
     async with session_factory() as session:
-        return int((await session.execute(select(func.count()).select_from(ProjectMember))).scalar_one())
+        stmt = select(func.count()).select_from(ProjectMember).join(User, ProjectMember.user_id == User.id).where(User.username != "ana")
+        return int((await session.execute(stmt)).scalar_one())
 
 
 # --- Assigning ------------------------------------------------------------------------
@@ -95,7 +97,7 @@ async def test_site_engineer_sees_the_members_but_never_changes_them(client, peo
     await add(client, ana, project_id, people["ids"]["pedro"])
     # A member site engineer lists the members of the project...
     listed = await client.get(members_url(project_id), headers=juan)
-    assert listed.status_code == 200 and [m["username"] for m in listed.json()] == ["juan", "pedro"]
+    assert listed.status_code == 200 and [m["username"] for m in listed.json()] == ["ana", "juan", "pedro"]
     # ...but adding and removing are for managers only, even on the engineer's own project.
     assert (await add(client, juan, project_id, people["ids"]["rosa"])).status_code == 403
     assert (await client.delete(f"{members_url(project_id)}/{people['ids']['pedro']}", headers=juan)).status_code == 403
@@ -200,7 +202,7 @@ async def test_invalid_uuids_in_the_url_are_422(client, people, project_id) -> N
 
 async def test_multiple_members_are_listed(client, people, project_id) -> None:
     ana = people["headers"]["ana"]
-    for username in ("pedro", "juan", "ana"):
+    for username in ("pedro", "juan"):  # ana created the project, so she is already a member
         assert (await add(client, ana, project_id, people["ids"][username])).status_code == 201
     response = await client.get(members_url(project_id), headers=ana)
     assert response.status_code == 200
@@ -228,7 +230,7 @@ async def test_members_can_list_their_own_project_only(client, people, project_i
 async def test_manager_lists_members_of_any_project(client, people, project_id) -> None:
     response = await client.get(members_url(project_id), headers=people["headers"]["ana"])
     assert response.status_code == 200
-    assert response.json() == []
+    assert [m["username"] for m in response.json()] == ["ana"]  # only the manager who created it
 
 
 # --- Removing ---------------------------------------------------------------------------
@@ -244,7 +246,7 @@ async def test_removed_member_disappears_but_account_remains(client, people, pro
     assert response.json() == {"project_id": project_id, "user_id": people["ids"]["juan"]}
 
     members = (await client.get(members_url(project_id), headers=ana)).json()
-    assert [m["username"] for m in members] == ["pedro"]
+    assert [m["username"] for m in members] == ["ana", "pedro"]
 
     async with session_factory() as session:
         account = await UserRepository(session).get_by_username("juan")
@@ -293,8 +295,9 @@ async def test_current_user_sees_only_assigned_projects(client, people, project_
         "id", "project_code", "name", "location", "latitude", "longitude",
         "start_date", "end_date", "status", "created_at", "updated_at",
     }
-    # Creating projects does not make the creator a member.
-    assert (await client.get("/api/v1/projects/me", headers=ana)).json() == []
+    # The manager who creates a project is its member from the start.
+    mine = (await client.get("/api/v1/projects/me", headers=ana)).json()
+    assert sorted(p["project_code"] for p in mine) == ["PRJ-001", "PRJ-002", "PRJ-003"]
 
 
 async def test_my_projects_ignores_a_client_supplied_user_id(client, people, project_id) -> None:

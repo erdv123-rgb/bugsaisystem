@@ -26,7 +26,7 @@
 .login-card .panel-heading { min-height: 0; }
 .login-card .panel-heading h2 { font-size: 1.6rem; font-weight: 800; }
 .login-brand { align-items: center; color: var(--brand-dark); display: flex; font-size: 1rem; font-weight: 800; gap: 8px; justify-content: center; letter-spacing: .08em; }
-.login-brand .brand-logo { height: 30px; margin: 0; }
+.login-brand .brand-mark { height: 30px; }
 .login-title { color: var(--brand-dark); font-size: 2.3rem; font-weight: 800; margin-top: 12px; text-align: center; }
 .login-card .login-sub { color: #3e4f47; font-size: .95rem; margin: 6px 0 0; text-align: center; }
 .login-card .form-stack { gap: 16px; margin-top: 26px; }

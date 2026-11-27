@@ -40,6 +40,8 @@ export const ACTION_LABELS: Record<string, string> = {
   account_unlocked: "Account unlocked",
   logout: "Signed out",
   session_ended: "Session ended by admin",
+  password_changed: "Password changed",
+  profile_updated: "Profile updated",
   account_created: "Account created",
   account_deleted: "Account deleted",
   account_activated: "Account activated",

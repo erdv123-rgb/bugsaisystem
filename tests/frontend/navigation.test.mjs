@@ -11,8 +11,20 @@ const item = (label) => NAV_ITEMS.find((entry) => entry.label === label);
 const labels = (role) => navItemsFor(role).map((entry) => entry.label);
 
 describe("header navigation", () => {
-  it("has Home, Forms and Projects in order, with no Profile item", () => {
-    assert.deepEqual(NAV_ITEMS.map((entry) => entry.label), ["Home", "Forms", "Projects"]);
+  it("has Home, Forms and Projects in order; Profile is in the account area, not the list", () => {
+    assert.deepEqual(NAV_ITEMS.map((entry) => entry.label), ["Home", "Forms", "Projects", "Profile"]);
+    assert.equal(item("Profile").hidden, true);
+    assert.equal(item("Profile").href, "/dashboard/profile");
+    assert.equal(item("Profile").roles, undefined); // every role
+    for (const role of ["admin", "manager", "site_engineer", "contractor", "pending"]) assert.ok(!labels(role).includes("Profile"), role);
+    const header = source("src/components/Header.tsx");
+    assert.match(header, /<div className="sb-footer">\s*<p className="sb-group-label">Account<\/p>\s*\{PROFILE_ITEM\.href && \(/); // beside Sign out
+    assert.match(header, /<Link className="site-profile sb-card" href="\/dashboard\/profile"/);
+  });
+
+  it("marks Profile, not Home, active on the profile page", () => {
+    assert.equal(isNavItemActive("/dashboard/profile", item("Profile")), true);
+    assert.equal(isNavItemActive("/dashboard/profile", item("Home")), false);
   });
 
   it("keeps Forms out of the sidebar while its pages stay", () => {

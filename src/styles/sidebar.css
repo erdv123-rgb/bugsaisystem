@@ -1,0 +1,444 @@
+/* ONE sidebar look for the whole app (design: inspo "Project page, phone drawer").
+   Used by the shared sidebar (src/components/Header.tsx, layout in src/styles/header.css) and the
+   project sidebar (src/components/ProjectSidebar.tsx, layout in dashboards/project-sidebar.css).
+   Every colour and size is a variable here, so both sidebars always look the same.
+   Wide screens (1024px and up): a dark green card always shown on the left; only the page scrolls.
+   Narrower screens: a drawer from the left (rounded right corners), opened with the ☰ button,
+   over a dimmed page. */
+:root {
+  --sidebar-width: 260px;
+  --sidebar-gap: 14px;
+
+  /* Colours */
+  --sb-bg: var(--brand-dark);                 /* deep green */
+  --sb-ink: #ffffff;                          /* items, icons, names */
+  --sb-ink-soft: rgba(255, 255, 255, 0.82);   /* location · status, secondary lines */
+  --sb-muted: #9fbfae;                        /* group labels, small uppercase labels */
+  --sb-card: rgba(255, 255, 255, 0.08);       /* project / profile card */
+  --sb-hover: rgba(255, 255, 255, 0.1);       /* hover on a non-active item */
+  --sb-line: rgba(255, 255, 255, 0.12);       /* divider above the footer */
+  --sb-accent: var(--brand-yellow);           /* "← All projects", focus rings */
+  --sb-active-bg: var(--brand-yellow);        /* the current item */
+  --sb-active-ink: var(--brand-dark);
+  --sb-danger: #f4b6a8;                       /* "Delete project…" (soft peach) */
+  --sb-danger-hover: #ffd5ca;
+  --sb-danger-bg: rgba(244, 182, 168, 0.12);
+  --sb-backdrop: rgba(11, 30, 22, 0.45);
+  --sb-logo-tile: var(--logo-tile);           /* the banner's cream (globals.css) */
+  --sb-logo-ink: var(--logo-ink);             /* the banner's dark green */
+
+  /* Sizes */
+  --sb-radius: 24px;
+  --sb-item-radius: 10px;
+  --sb-item-height: 40px;                     /* 44px on phones (below) */
+  --sb-item-font: 0.875rem;                   /* 14px */
+  --sb-label-font: 0.6875rem;                 /* 11px */
+  --sb-icon: 18px;
+  --sb-shadow: 6px 0 28px rgba(11, 30, 22, 0.28);
+}
+
+/* The panel. Narrow: off-screen until opened. */
+.sb-panel {
+  background: var(--sb-bg);
+  border-radius: 0 var(--sb-radius) var(--sb-radius) 0;
+  box-shadow: var(--sb-shadow);
+  color: var(--sb-ink);
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-sans);
+  gap: 10px;
+  height: 100vh;
+  height: 100dvh;
+  left: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 14px 14px;
+  position: fixed;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+  scrollbar-width: thin;
+  top: 0;
+  transform: translateX(-100%);
+  transition: transform 0.2s ease, visibility 0.2s;
+  visibility: hidden;
+  width: min(300px, 86vw);
+  z-index: 56;
+}
+
+.sb-panel.is-open {
+  transform: translateX(0);
+  visibility: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-panel {
+    transition: none;
+  }
+}
+
+.sb-backdrop {
+  background: var(--sb-backdrop);
+  inset: 0;
+  position: fixed;
+  z-index: 55;
+}
+
+/* The ☰ button (narrow screens). */
+.sb-menu {
+  align-items: center;
+  background: var(--sb-bg);
+  border: 0;
+  border-radius: 12px;
+  box-shadow: 0 6px 16px rgba(11, 61, 46, 0.25);
+  color: var(--sb-ink);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  height: 44px;
+  justify-content: center;
+  padding: 0;
+  width: 44px;
+}
+
+.sb-menu svg {
+  fill: none;
+  height: 22px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-width: 2;
+  width: 22px;
+}
+
+.sb-menu:hover {
+  background: var(--brand);
+}
+
+.sb-menu:focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: 2px;
+}
+
+/* Logo (cream tile, dark green artwork, as in the banner) and name. */
+.sb-brand {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  padding: 0 4px;
+}
+
+.sb-brand .brand-mark {
+  color: var(--sb-logo-ink);
+  height: 36px;
+}
+
+.sb-brand .brand-mark-tile {
+  background: var(--sb-logo-tile);
+}
+
+.sb-brand-name {
+  color: var(--sb-ink);
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  margin: 0;
+}
+
+/* "← All projects" */
+.sb-back {
+  align-items: center;
+  align-self: flex-start;
+  border-radius: 8px;
+  color: var(--sb-accent);
+  display: inline-flex;
+  font-size: var(--sb-item-font);
+  font-weight: 600;
+  gap: 6px;
+  padding: 4px;
+  text-decoration: none;
+}
+
+.sb-back svg {
+  fill: none;
+  height: 15px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  transition: transform 0.15s ease;
+  width: 15px;
+}
+
+.sb-back:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sb-back:hover svg,
+.sb-back:focus-visible svg {
+  transform: translateX(-3px);
+}
+
+/* The slightly lighter rounded box (project card, signed-in user). */
+.sb-card {
+  background: var(--sb-card);
+  border-radius: 12px;
+  color: var(--sb-ink);
+  padding: 11px 14px;
+}
+
+.sb-card p {
+  margin: 0;
+}
+
+.sb-card-label {
+  color: var(--sb-muted);
+  font-size: var(--sb-label-font);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.sb-card-title {
+  color: var(--sb-ink);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-top: 3px !important;
+  overflow-wrap: anywhere;
+}
+
+.sb-card-meta {
+  color: var(--sb-ink-soft);
+  font-size: 0.8rem;
+  margin-top: 3px !important;
+  overflow-wrap: anywhere;
+}
+
+/* Lists of items, with optional group labels ("DOCUMENTS", "REPORTS", "ACCOUNT"). */
+.sb-list {
+  display: grid;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sb-group-label {
+  color: var(--sb-muted);
+  font-size: var(--sb-label-font);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  margin: 2px 0 4px;
+  padding: 0 12px;
+  text-transform: uppercase;
+}
+
+/* An item: the whole row is the link. */
+.sb-link {
+  align-items: center;
+  background: none;
+  border: 0;
+  border-radius: var(--sb-item-radius);
+  color: var(--sb-ink);
+  cursor: pointer;
+  display: flex;
+  font-family: var(--font-sans);
+  font-size: var(--sb-item-font);
+  font-weight: 500;
+  gap: 10px;
+  line-height: 1.2;
+  min-height: var(--sb-item-height);
+  padding: 6px 12px;
+  text-align: left;
+  text-decoration: none;
+  transition: background-color 0.15s ease, color 0.15s ease;
+  width: 100%;
+}
+
+.sb-icon {
+  fill: none;
+  flex-shrink: 0;
+  height: var(--sb-icon);
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  width: var(--sb-icon);
+}
+
+.sb-link:hover {
+  background: var(--sb-hover);
+  color: var(--sb-ink);
+}
+
+/* The current item: solid yellow, dark green text and icon. */
+.sb-link.is-active,
+.sb-link.is-active:hover {
+  background: var(--sb-active-bg);
+  box-shadow: 0 6px 14px -8px rgba(0, 0, 0, 0.5);
+  color: var(--sb-active-ink);
+  font-weight: 600;
+}
+
+.sb-link.is-unavailable,
+.sb-link.is-unavailable:hover {
+  background: none;
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.sb-link:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.sb-link:focus-visible,
+.sb-back:focus-visible,
+.sb-account:focus-visible,
+.sb-card:focus-visible {
+  outline: 2px solid var(--sb-accent);
+  outline-offset: 2px;
+}
+
+/* Bottom of the panel: the signed-in user and the last actions. */
+.sb-footer {
+  border-top: 1px solid var(--sb-line);
+  display: grid;
+  gap: 2px;
+  margin-top: auto;
+  padding-top: 10px;
+}
+
+.sb-avatar {
+  align-items: center;
+  background: linear-gradient(145deg, var(--brand-mid), var(--brand));
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: 50%;
+  color: var(--sb-ink);
+  display: inline-flex;
+  flex: none;
+  font-size: 0.8rem;
+  font-weight: 700;
+  height: 30px;
+  justify-content: center;
+  width: 30px;
+}
+
+/* Name → Profile (white, subtle). */
+.sb-account {
+  align-items: center;
+  border-radius: var(--sb-item-radius);
+  color: var(--sb-ink);
+  display: flex;
+  gap: 10px;
+  min-height: var(--sb-item-height);
+  padding: 4px 10px;
+  text-decoration: none;
+  transition: background-color 0.15s ease;
+}
+
+.sb-account:hover {
+  background: var(--sb-hover);
+}
+
+.sb-account-text {
+  display: grid;
+  line-height: 1.2;
+  min-width: 0;
+}
+
+.sb-account-text span {
+  font-size: var(--sb-item-font);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-account-text small {
+  color: var(--sb-muted);
+  font-size: var(--sb-label-font);
+}
+
+/* "Delete project…": peach text, no box. */
+.sb-danger {
+  background: none;
+  border: 0;
+  border-radius: var(--sb-item-radius);
+  color: var(--sb-danger);
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: var(--sb-item-font);
+  font-weight: 500;
+  min-height: var(--sb-item-height);
+  padding: 6px 12px;
+  text-align: left;
+  width: 100%;
+}
+
+.sb-danger:hover,
+.sb-danger:focus-visible {
+  background: var(--sb-danger-bg);
+  color: var(--sb-danger-hover);
+}
+
+.sb-danger:focus-visible {
+  outline: 2px solid var(--sb-danger);
+  outline-offset: 2px;
+}
+
+/* Phones and tablets (the drawer): larger rows for fingers. */
+@media (max-width: 1023px) {
+  :root {
+    --sb-item-height: 44px;
+  }
+}
+
+/* Wide screens: a floating card that is always there; no ☰ button or backdrop. */
+@media (min-width: 1024px) {
+  .sb-backdrop,
+  .sb-menu {
+    display: none;
+  }
+
+  .sb-panel {
+    border-radius: var(--sb-radius);
+    box-shadow: var(--shadow-card);
+    height: calc(100vh - 2 * var(--sidebar-gap));
+    height: calc(100dvh - 2 * var(--sidebar-gap));
+    left: var(--sidebar-gap);
+    top: var(--sidebar-gap);
+    transform: none;
+    transition: none;
+    visibility: visible;
+    width: var(--sidebar-width);
+  }
+}
+
+/* Short laptop screens (e.g. 1366 x 768 with the browser's bars): slightly tighter, so the whole
+   menu still fits without scrolling. */
+@media (min-width: 1024px) and (max-height: 720px) {
+  :root {
+    --sb-item-height: 36px;
+  }
+
+  .sb-panel {
+    gap: 8px;
+    padding: 14px 12px 10px;
+  }
+
+  .sb-brand .brand-mark {
+    height: 30px;
+  }
+
+  .sb-card {
+    padding: 9px 12px;
+  }
+}
+
+@media print {
+  .sb-panel,
+  .sb-menu,
+  .sb-backdrop {
+    display: none !important;
+  }
+}

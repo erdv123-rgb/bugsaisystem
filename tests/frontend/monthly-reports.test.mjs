@@ -9,7 +9,7 @@ import {
   canViewMonthlyReports,
   contractChangePayload,
   contractInputs,
-  groupByMonth,
+  monthlyReportRows,
   monthLabel,
   monthlyContractUrl,
   monthlyProject,
@@ -75,7 +75,8 @@ describe("monthly reports (roles, URLs, answers)", () => {
       { id: "b", month_start: "2026-04-01", as_of: "2026-04-30", mpr_no: 2, created_by: "ana", created_at: "2026-11-03T02:00:00Z" },
       { id: "c", month_start: "2026-04-01", as_of: "2026-04-30", mpr_no: 2, created_by: "ana", created_at: "2026-11-03T03:00:00Z" },
     ]);
-    assert.deepEqual(groupByMonth(summaries).map((group) => [group.mpr_no, group.reports.map((report) => report.id)]), [[2, ["c", "b"]], [1, ["a"]]]);
+    // One row per MPR No. 1, 2, 3… in order; one row per number; a month made twice keeps the older version under the newest.
+    assert.deepEqual(monthlyReportRows(summaries).map((row) => [row.report.mpr_no, row.report.id, row.older.map((item) => item.id)]), [[1, "a", []], [2, "c", ["b"]]]);
     assert.ok(parseMonthlyReport({ id: "a", month_start: "2026-04-01", as_of: "2026-04-30", mpr_no: 2, content: CONTENT }));
     assert.equal(parseMonthlyReport({ id: "a", month_start: "2026-04-01", as_of: "2026-04-30", mpr_no: 2, content: { project: {} } }), null);
   });
@@ -149,7 +150,12 @@ describe("monthly report values on the form", () => {
     assert.match(route, /export async function DELETE\(/);
     assert.match(route, /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/monthly-reports\/\$\{reportId\}`, \{ method: "DELETE" \}\)/);
     const section = source("src/components/ProjectMonthlyReports.tsx");
-    assert.match(section, /\{canGenerate && \(\s*<>\s*\{" "\}\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(report\.id\)\} disabled=\{busy\}>Delete<\/button>/);
+    assert.match(section, /\{canGenerate && \(\s*<td className="pd-report-actions">\s*<button type="button" className="pd-small-button" onClick=\{\(\) => void remove\(report\.id\)\} disabled=\{busy\}>Delete<\/button>/);
+    // A numbered list, one row per saved report; the whole row opens that report (with a hover effect).
+    assert.match(section, /<tr key=\{report\.id\} className="pd-report-row"/);
+    assert.match(section, /<td className="pd-report-no">/);
+    assert.match(section, /router\.push\((weekly|monthly)ReportPagePath\(projectId, report\.id\)\)/);
+    assert.match(source("src/styles/dashboards/project-detail.css"), /\.pd-report-row:hover, \.pd-report-row:focus-within \{/);
     assert.match(section, /confirmDialog\("Delete this monthly report\? This cannot be undone\."/);
     assert.match(section, /requestJson<unknown>\(monthlyReportsUrl\(projectId, reportId\), \{ method: "DELETE" \}/);
   });

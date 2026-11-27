@@ -69,7 +69,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
     setMessage("");
   };
 
-  const field = (label: string, value: Extracted | undefined, onChange: (next: Extracted) => void, options: { count?: boolean; multiline?: boolean; maxLength?: number } = {}) => (
+  const field = (label: string, value: Extracted | undefined, onChange: (next: Extracted) => void, options: { count?: boolean; multiline?: boolean; maxLength?: number; review?: boolean } = {}) => (
     <Field label={label} field={value} threshold={threshold} disabled={!editable} onChange={onChange} {...options} />
   );
 
@@ -111,11 +111,10 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
   const equipmentRow = (name: string) => {
     const row = data.equipment[name];
     return (
-      <div key={name} className={`lb-row${row && (row.status.confidence < threshold || row.units.confidence < threshold) ? " lb-row-low" : ""}`}>
+      <div key={name} className="lb-row">
         <span className="lb-row-name">{name}</span>
         <StatusSelect
           value={row?.status}
-          threshold={threshold}
           disabled={!editable}
           allowNone
           onChange={(next) => update((draft) => {
@@ -144,7 +143,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
           <p className="pd-card-note">
             {pending.length === 0
               ? "Every value has been checked. The logbook can be verified."
-              : `${pending.length} ${pending.length === 1 ? "value is" : "values are"} below ${Math.round(threshold * 100)}% confidence and highlighted. Correct each one, or confirm it as read, after checking it against the scan.`}
+              : `${pending.length} ${pending.length === 1 ? "value is" : "values are"} below ${Math.round(threshold * 100)}% confidence and highlighted (CL No. and "Others (Specify)" only). Correct each one, or confirm it as read, after checking it against the scan. The other values are kept as read.`}
           </p>
         )}
         {status === "needs_review" && suggestions.length > 0 && (
@@ -179,7 +178,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
           <h2>{editable ? "Review the values" : "Values read from the scan"}</h2>
           <fieldset disabled={!editable || busy !== ""} className="lb-fieldset">
             <Group title="Header">
-              {field("CL No.", data.clNo, (next) => update((draft) => { draft.clNo = next; }), { maxLength: 50 })}
+              {field("CL No.", data.clNo, (next) => update((draft) => { draft.clNo = next; }), { maxLength: 50, review: true })}
               {field("Date (as written)", data.date, (next) => update((draft) => { draft.date = next; }), { maxLength: 100 })}
             </Group>
 
@@ -192,10 +191,8 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
               )}
               <div className="lb-weather">
                 {WEATHER_SLOTS.map((slot) => {
-                  const confidence = slot in data.weather ? data.weatherConfidence[slot] ?? 1 : 1;
-                  const low = confidence < threshold;
                   return (
-                    <div key={slot} className={`lb-slot${low ? " lb-low" : ""}`}>
+                    <div key={slot} className="lb-slot">
                       <label>
                         <span>{slotLabel(slot)}</span>
                         <select
@@ -216,7 +213,6 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
                           {WEATHER_CONDITIONS.map((condition) => <option key={condition.key} value={condition.key}>{condition.legend}</option>)}
                         </select>
                       </label>
-                      {low && editable && <button type="button" className="lb-confirm" onClick={() => update((draft) => { draft.weatherConfidence[slot] = 1; })}>Confirm</button>}
                     </div>
                   );
                 })}
@@ -231,8 +227,8 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
               </div>
               {data.manpowerOthers.map((row, index) => (
                 <div key={index} className="lb-row">
-                  {field(`Others (specify) ${index + 1}`, row.name, (next) => update((draft) => { draft.manpowerOthers[index].name = next; }), { maxLength: 100 })}
-                  {field("No.", row.count, (next) => update((draft) => { draft.manpowerOthers[index].count = next; }), { count: true, maxLength: 4 })}
+                  {field(`Others (specify) ${index + 1}`, row.name, (next) => update((draft) => { draft.manpowerOthers[index].name = next; }), { maxLength: 100, review: true })}
+                  {field("No.", row.count, (next) => update((draft) => { draft.manpowerOthers[index].count = next; }), { count: true, maxLength: 4, review: true })}
                   {editable && <button type="button" className="button-quiet lb-remove" onClick={() => update((draft) => { draft.manpowerOthers.splice(index, 1); })}>Remove</button>}
                 </div>
               ))}
@@ -245,9 +241,9 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
               {[...EQUIPMENT_LEFT, ...EQUIPMENT_RIGHT].map(equipmentRow)}
               {(data.equipmentOthers ?? []).map((row, index) => (
                 <div key={`other-${index}`} className="lb-row">
-                  {field(`Others (specify) ${index + 1}`, row.name, (next) => update((draft) => { equipmentOthers(draft)[index].name = next; }), { maxLength: 100 })}
-                  <StatusSelect value={row.status} threshold={threshold} disabled={!editable} onChange={(next) => update((draft) => { if (next) equipmentOthers(draft)[index].status = next; })} />
-                  {field("No. of units", row.units, (next) => update((draft) => { equipmentOthers(draft)[index].units = next; }), { count: true, maxLength: 4 })}
+                  {field(`Others (specify) ${index + 1}`, row.name, (next) => update((draft) => { equipmentOthers(draft)[index].name = next; }), { maxLength: 100, review: true })}
+                  <StatusSelect value={row.status} threshold={threshold} review disabled={!editable} onChange={(next) => update((draft) => { if (next) equipmentOthers(draft)[index].status = next; })} />
+                  {field("No. of units", row.units, (next) => update((draft) => { equipmentOthers(draft)[index].units = next; }), { count: true, maxLength: 4, review: true })}
                   {editable && <button type="button" className="button-quiet lb-remove" onClick={() => update((draft) => { equipmentOthers(draft).splice(index, 1); })}>Remove</button>}
                 </div>
               ))}
@@ -284,7 +280,7 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
                   {field("Name", visitor.name, (next) => update((draft) => { draft.visitors[index].name = next; }), { maxLength: 150 })}
                   {field("Position/ Designation", visitor.position, (next) => update((draft) => { draft.visitors[index].position = next; }), { maxLength: 150 })}
                   {field("Company", visitor.company, (next) => update((draft) => { draft.visitors[index].company = next; }), { maxLength: 150 })}
-                  <div className={`lb-field${visitor.gender.value && visitor.gender.confidence < threshold ? " lb-low" : ""}`}>
+                  <div className="lb-field">
                     <label>
                       <span>Gender</span>
                       <select value={visitor.gender.value} onChange={(event) => update((draft) => { draft.visitors[index].gender = typed(event.target.value); })}>
@@ -292,9 +288,6 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
                         {VISITOR_GENDERS.map((gender) => <option key={gender} value={gender}>{gender}</option>)}
                       </select>
                     </label>
-                    {editable && visitor.gender.value && visitor.gender.confidence < threshold && (
-                      <button type="button" className="lb-confirm" onClick={() => update((draft) => { draft.visitors[index].gender = confirmed(draft.visitors[index].gender); })}>Confirm as read</button>
-                    )}
                   </div>
                   {editable && <button type="button" className="button-quiet lb-remove" onClick={() => update((draft) => { draft.visitors.splice(index, 1); })}>Remove</button>}
                 </div>
@@ -355,12 +348,16 @@ type FieldProps = {
   count?: boolean;
   multiline?: boolean;
   maxLength?: number;
+  /** Only the CL No. and the "Others (Specify)" rows are reviewed (highlighted below the threshold,
+   *  "Confirm as read"); every other value is kept as read. */
+  review?: boolean;
 };
 
-/** One value: highlighted below the threshold, with "Confirm as read" and any suggested correction for the site engineer. */
-function Field({ label, field, threshold, disabled, onChange, count = false, multiline = false, maxLength }: FieldProps) {
+/** One value, as read. A reviewed value (CL No., "Others (Specify)") below the threshold is
+ *  highlighted with "Confirm as read"; any suggested correction is shown for the site engineer. */
+function Field({ label, field, threshold, disabled, onChange, count = false, multiline = false, maxLength, review = false }: FieldProps) {
   const value = field?.value ?? "";
-  const low = field !== undefined && field.confidence < threshold ? field : null;
+  const low = review && field !== undefined && field.confidence < threshold ? field : null;
   const issue = count ? countProblem(value) : null;
   const props = { value, maxLength, onChange: (event: { target: { value: string } }) => onChange(edited(field, event.target.value)) };
   return (
@@ -391,8 +388,12 @@ function Field({ label, field, threshold, disabled, onChange, count = false, mul
 
 type StatusField = LogbookData["equipment"][string]["status"];
 
-function StatusSelect({ value, threshold, disabled, allowNone = false, onChange }: { value: StatusField | undefined; threshold: number; disabled: boolean; allowNone?: boolean; onChange: (next: StatusField | null) => void }) {
-  const low = value !== undefined && value.confidence < threshold ? value : null;
+type StatusProps = { value: StatusField | undefined; disabled: boolean; allowNone?: boolean; threshold?: number; review?: boolean; onChange: (next: StatusField | null) => void };
+
+// The equipment status, as read. Reviewed ("Confirm as read" below the threshold) only on an
+// "Others (Specify)" row; the official rows are kept as read.
+function StatusSelect({ value, disabled, allowNone = false, threshold = 0, review = false, onChange }: StatusProps) {
+  const low = review && value !== undefined && value.confidence < threshold ? value : null;
   return (
     <div className={`lb-field${low ? " lb-low" : ""}`}>
       <label>

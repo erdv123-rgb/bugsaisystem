@@ -93,13 +93,17 @@ export function parseReport(raw: unknown): WeeklyReport | null {
   return { ...summary, content };
 }
 
-/** The reports grouped by week (latest week first; within a week, the latest generation first). */
-export function groupByWeek(reports: WeeklyReportSummary[]): { week_start: string; week_end: string; war_no: number; reports: WeeklyReportSummary[] }[] {
-  const weeks = new Map<string, WeeklyReportSummary[]>();
-  for (const report of [...reports].sort((a, b) => b.week_start.localeCompare(a.week_start) || b.created_at.localeCompare(a.created_at))) {
-    weeks.set(report.week_start, [...(weeks.get(report.week_start) ?? []), report]);
+/** The saved reports as a list: ONE row per WAR No. (1, 2, 3… in order) showing the week's newest
+ *  report; a week generated more than once keeps its older versions (newest first) under it. */
+export function weeklyReportRows(reports: WeeklyReportSummary[]): { report: WeeklyReportSummary; older: WeeklyReportSummary[] }[] {
+  const sorted = [...reports].sort((a, b) => a.war_no - b.war_no || a.week_start.localeCompare(b.week_start) || b.created_at.localeCompare(a.created_at));
+  const rows: { report: WeeklyReportSummary; older: WeeklyReportSummary[] }[] = [];
+  for (const report of sorted) {
+    const last = rows[rows.length - 1];
+    if (last && last.report.week_start === report.week_start) last.older.push(report);
+    else rows.push({ report, older: [] });
   }
-  return [...weeks.values()].map((items) => ({ week_start: items[0].week_start, week_end: items[0].week_end, war_no: items[0].war_no, reports: items }));
+  return rows;
 }
 
 const STATUSES = new Set<string>(["planning", "ongoing", "on_hold", "completed", "cancelled"]);

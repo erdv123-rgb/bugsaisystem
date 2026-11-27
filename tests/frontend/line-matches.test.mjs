@@ -154,14 +154,13 @@ describe("routes and the panel", () => {
     assert.match(reject, /\/matches\/reject`/);
   });
 
-  it("takes the quantity done that day (measured progress) and no percent", () => {
+  it("asks for no quantity, percent or completion: the actual progress comes only from the manager's SWA", () => {
     const panel = source("src/components/LogbookActivityLinks.tsx");
     assert.doesNotMatch(panel, /percent/i);
-    assert.equal((panel.match(/<input/g) ?? []).length, 3); // the activity search, the quantity done and the completion checkbox
-    assert.match(panel, /<input type="checkbox"/);
-    assert.match(panel, /\{choice !== "" && \(\s*<label className="pg-quantity">/); // once an activity is chosen
-    assert.match(panel, /quantityInput\(quantityOf\(line\)\)/); // checked before it is sent
-    assert.match(panel, /line\.states_completion && choice !== "" && \(/); // only when the line says so
+    assert.equal((panel.match(/<input/g) ?? []).length, 1); // the activity field only
+    assert.doesNotMatch(panel, /type="checkbox"|completedOf|setCompletions/);
+    assert.doesNotMatch(panel, /pg-quantity|Quantity done|quantityOf|quantityInput/);
+    assert.match(panel, /buildLinkBody\(line, \{ code: choice, completed: false \}\)/);
     assert.doesNotMatch(panel, /NOT_ACTIVITY|not_activity|Not a PERT-CPM activity/); // such lines are rejected instead
     const lib = source("src/lib/progress.ts");
     assert.doesNotMatch(lib, /checkAccomplishment|uses_quantity|recorded_percent|suggestMatches|autoMatch/);
@@ -199,26 +198,36 @@ describe("routes and the panel", () => {
     assert.ok(panel.indexOf("matching.message &&") < panel.indexOf("{editing && ("), "shown outside the editing controls");
     // Only the match buttons wait for the run; the activity dropdown and Approve do not.
     assert.equal((panel.match(/disabled=\{busy !== "" \|\| matching\.running\}/g) ?? []).length, 2);
-    assert.match(panel, /<select value=\{choice\} onChange=\{\(event\) => onChoose\(event\.target\.value\)\} disabled=\{disabled\}>\n/);
-    assert.match(panel, /<ActivityPicker[\s\S]*?disabled=\{busy !== ""\}\n\s*\/>/); // the picker waits only for a save
+    assert.doesNotMatch(panel, /<select/); // one searchable field, no separate dropdown
+    assert.match(panel, /<ActivityCombobox[\s\S]*?disabled=\{busy !== ""\}\r?\n\s*\/>/); // the field waits only for a save
     // Choices the site engineer made are kept when new proposals arrive.
     assert.match(panel, /useState<Record<string, string>>\(\{\}\)/);
     assert.match(panel, /send\(MATCHING, \[\], logbookMatchesUrl/);
   });
+
+  it("picks the activity in one searchable field (combobox) with the same search and choice", () => {
+    const panel = source("src/components/LogbookActivityLinks.tsx");
+    const combo = panel.slice(panel.indexOf("function ActivityCombobox("));
+    assert.match(combo, /role="combobox"/);
+    assert.match(combo, /role="listbox"/);
+    assert.match(combo, /role="option"/);
+    assert.match(combo, /aria-activedescendant=/);
+    assert.match(combo, /const matches = searchActivities\(activities, query\);/); // the same search as before
+    assert.match(combo, /event\.key === "ArrowDown" \|\| event\.key === "ArrowUp"/);
+    assert.match(combo, /event\.key === "Enter"/);
+    assert.match(combo, /No matching activity/);
+    assert.match(combo, /onChoose\(item\.code\)/); // a pick sets the same choice as the old dropdown
+    assert.match(combo, /onChoose\(""\)/); // × clears it
+    // The choice is still saved only with Approve / Save (no request in the field itself).
+    assert.doesNotMatch(combo, /requestJson|send\(/);
+  });
 });
 
-describe("the quantity done on an approved line", () => {
-  it("is sent only when entered, and checked first", async () => {
-    const { buildLinkBody, quantityInput, quantityLabel } = await import("../../src/lib/progress.ts");
+describe("an approved line", () => {
+  it("is saved without a quantity", async () => {
+    const { buildLinkBody } = await import("../../src/lib/progress.ts");
     const line = { category: "Civil/ Structural Works", line_index: 0 };
-    assert.deepEqual(buildLinkBody(line, { code: "A1", completed: false, quantity: 45.5 }), { ...line, link_type: "activity", activity_code: "A1", completed: false, quantity: 45.5 });
-    assert.equal("quantity" in buildLinkBody(line, { code: "A1", completed: false, quantity: null }), false); // blank: estimated
-    assert.deepEqual(quantityInput("1,250.5"), { ok: true, value: 1250.5 });
-    assert.deepEqual(quantityInput(" "), { ok: true, value: null });
-    assert.equal(quantityInput("-3").ok, false);
-    assert.equal(quantityInput("abc").ok, false);
-    assert.equal(quantityLabel({ quantity: 45, unit: "sq.m." }), "45 sq.m. done (measured)");
-    assert.match(quantityLabel({ quantity: null, unit: null }), /estimated/);
+    assert.deepEqual(buildLinkBody(line, { code: "A1", completed: false }), { ...line, link_type: "activity", activity_code: "A1", completed: false });
   });
 });
 

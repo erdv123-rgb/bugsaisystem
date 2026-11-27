@@ -208,10 +208,10 @@ def test_0027_follows_0026_and_keeps_the_swa_file() -> None:
     assert len(migration.revision) <= 32
 
 
-def test_0027_is_the_only_head() -> None:
+def test_0028_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0027_swa_upload_files"}
+    assert heads == {"0028_project_creator_members"}

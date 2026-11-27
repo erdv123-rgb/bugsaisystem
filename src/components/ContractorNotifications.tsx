@@ -81,7 +81,7 @@ export default function ContractorNotifications({ initial, error }: { initial: C
                     </summary>
                     <div className="md-letter">
                       <p className="md-letter-body">{item.progress.message}</p>
-                      <p className="pd-card-note"><Link href={`/dashboard/projects/${item.progress.project_id}`}>Open the project&apos;s progress</Link></p>
+                      <p className="pd-card-note"><Link href={`/dashboard/projects/${item.progress.project_id}?section=progress`}>Open the project&apos;s progress</Link></p>
                     </div>
                   </>
                 ) : item.plan_change ? (
@@ -97,7 +97,7 @@ export default function ContractorNotifications({ initial, error }: { initial: C
                     </summary>
                     <div className="md-letter">
                       <p className="md-letter-body">{item.plan_change.message}</p>
-                      <p className="pd-card-note"><Link href={`/dashboard/projects/${item.plan_change.project_id}`}>Open the project&apos;s PERT-CPM and revisions</Link></p>
+                      <p className="pd-card-note"><Link href={`/dashboard/projects/${item.plan_change.project_id}?section=revisions`}>Open the project&apos;s PERT-CPM and revisions</Link></p>
                     </div>
                   </>
                 ) : null}

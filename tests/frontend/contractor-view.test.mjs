@@ -28,9 +28,11 @@ describe("contractors only view (the backend refuses every write)", () => {
 
   it("see no daily logbooks: the project page hides the section and the logbook pages send them back", () => {
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /const showLogbooks = canViewLogbooks\(user\.role\);/);
-    assert.match(page, /showLogbooks \? loadProjectLogbooks\(project\.id\) : null/);
-    assert.match(page, /\{logbooks && \(\s*<section id="site-logs" className="pd-card pd-anchor" aria-label="Site logs">/);
+    // Only roles whose sidebar has "Site logs" may open that section (a typed URL shows Overview).
+    assert.match(source("src/lib/project-sections.ts"), /siteLogs: canViewLogbooks\(role\)/);
+    assert.match(page, /const section = resolveSection\(\(await searchParams\)\.section, groups\);/);
+    assert.match(page, /\{section === "site-logs" && <SiteLogsSection /);
+    assert.match(page, /<section id="site-logs" className="pd-card pd-anchor" aria-label="Site logs">/);
     for (const path of ["src/app/dashboard/projects/[projectId]/logbooks/page.tsx", "src/app/dashboard/projects/[projectId]/logbooks/[logbookId]/page.tsx"]) {
       assert.match(source(path), /if \(!canViewLogbooks\(user\.role\)\) redirect\(`\/dashboard\/projects\/\$\{projectId\}`\);/, path);
     }

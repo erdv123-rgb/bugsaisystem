@@ -128,9 +128,9 @@ describe("Memoranda (who, when, where)", () => {
       assert.equal(canEditMemoranda(role), false, role);
     }
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /const showMemoranda = canViewMemoranda\(user\.role\);/);
-    assert.match(page, /\{showMemoranda && memoranda && \(/);
-    assert.match(page, /showMemoranda \? loadProjectMemoranda\(project\.id\) : null/);
+    assert.match(source("src/lib/project-sections.ts"), /memoranda: canViewMemoranda\(role\)/);
+    assert.match(page, /\{section === "memoranda" && <MemorandaSection /);
+    assert.match(page, /loadProjectMemoranda\(projectId\)/);
   });
 
   it("builds the proxy URLs", () => {

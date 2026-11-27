@@ -1,6 +1,7 @@
 // Server-side only: loads projects for the project homepage and the project assignment page.
 // Import this only from server components.
 import { redirect } from "next/navigation";
+import { cache } from "react";
 import { proxyToBackend } from "./backend";
 import { parseLogbookDetail, parseLogbookList } from "./daily-logbooks";
 import type { LogbookDetail, LogbookSummary } from "./daily-logbooks";
@@ -52,13 +53,14 @@ export async function loadAllProjects(): Promise<MyProjects> {
  * admins and managers on every project and other users on their own projects; everything
  * else is "not found", so the page cannot be used to probe project IDs.
  */
-export async function loadProjectDetail(projectId: string): Promise<ProjectDetail | "not-found" | { error: string }> {
+// cache(): the project layout (sidebar) and the page ask for the same project in one request.
+export const loadProjectDetail = cache(async (projectId: string): Promise<ProjectDetail | "not-found" | { error: string }> => {
   const response = await proxyToBackend(`/api/v1/projects/${projectId}`);
   if (response.status === 401) redirect("/");
   if (response.status === 404 || response.status === 403 || response.status === 422) return "not-found";
   if (!response.ok) return { error: "The project could not be loaded. Please try again." };
   return (await response.json()) as ProjectDetail;
-}
+});
 
 /** The progress in the official PERT-CPM layout (GET /api/v1/projects/{id}/progress/sheet). */
 export async function loadProgressSheet(projectId: string): Promise<ProgressSheet | { error: string }> {

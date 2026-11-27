@@ -17,7 +17,8 @@ import { FillBox, PageNumber, Placed, SignatoryName, TemplatePage, Value } from 
 // Weekly Accomplishment Report (SD-ECO-ECO-009, Rev. 00): the official pages with values
 // in the form's own cells (points, page 612 x 936). Page 1 opens below the accomplishments box
 // and the concern rows when their lines need more room (lib/forms/weekly.ts); items that still do
-// not fit go to a continuation sheet before the photo page.
+// not fit go to a continuation sheet. The form's Photo Documentation page is left out: the system
+// stores no site photos.
 
 const PAGE_1 = "/forms/templates/weekly-1.png";
 const STRIPS = { box: "/forms/templates/weekly-1-strip-box.png", row: "/forms/templates/weekly-1-strip-row.png" };
@@ -69,7 +70,7 @@ export default function WeeklyDocument({ extracted, generated = false }: Props) 
   const data = extracted?.data;
   const layout = data ? layoutWeekly(data.accomplishments.map((line) => line.value), CONCERNS.weekly.map((label) => (data.concerns[label] ?? []).map((item) => item.value))) : null;
   const continuation = layout !== null && layout.continued.length > 0;
-  const total = continuation ? 3 : 2;
+  const total = continuation ? 2 : 1;
   const shift = (y: number) => (layout ? shiftAt(layout, y) : 0);
   const stretched = layout !== null && layout.cuts.length > 0;
   return (
@@ -80,18 +81,11 @@ export default function WeeklyDocument({ extracted, generated = false }: Props) 
         <SignatoryName box={[71.5, 574 + shift(574), 210, 587.7 + shift(574)]} role="siteEngineer" />
         <SignatoryName box={[323.5, 574 + shift(574), 462, 587.7 + shift(574)]} role="piuHead" />
         <SignatoryName box={[71.5, 655.9 + shift(574), 210, 669.5 + shift(574)]} role="ecoDirector" />
-        {continuation && <PageNumber box={PAGE_NUMBER_BOX} text={`Page 1 of ${total}`} size={9.5} italic={false} cover />}
+        {/* Covers the template's printed "Page 1 of 2" (it counted the photo page). */}
+        <PageNumber box={PAGE_NUMBER_BOX} text={`Page 1 of ${total}`} size={9.5} italic={false} cover />
       </TemplatePage>
 
       {continuation && data && layout && <WeeklyContinuation data={data} layout={layout} total={total} />}
-
-      <TemplatePage width={PAGE_W} height={PAGE_H} src="/forms/templates/weekly-2.png" label={`Weekly Accomplishment Report, page ${total} of ${total}`}>
-        {data && <Value box={[500, 121.6, 541, 135]} field={data.warNo} align="center" />}
-        <SignatoryName box={[71.5, 722.1, 210, 735.7]} role="siteEngineer" />
-        <SignatoryName box={[323.5, 722.1, 462, 735.7]} role="piuHead" />
-        <SignatoryName box={[71.5, 803.9, 210, 817.5]} role="ecoDirector" />
-        {continuation && <PageNumber box={PAGE_NUMBER_BOX} text={`Page ${total} of ${total}`} size={9.5} italic={false} cover />}
-      </TemplatePage>
     </FormDocument>
   );
 }

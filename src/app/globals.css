@@ -14,6 +14,10 @@
   --brand-yellow: #f2c230;
   --brand-cream: #faf0cf;
 
+  /* The logo (components/BrandLogo.tsx): the banner's dark green artwork, on the banner's cream. */
+  --logo-ink: var(--brand-dark);
+  --logo-tile: var(--brand-cream);
+
   --ink: #14241d;
   --muted: #5f6f68;
   --paper: #eef0ea;

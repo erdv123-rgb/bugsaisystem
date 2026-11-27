@@ -228,7 +228,8 @@ async def test_site_engineer_member_uploads_and_values_are_extracted(client, peo
     assert data["activities"] == {"Civil/ Structural Works": [{"value": "Pouring of footing F-1 to F-4", "confidence": 0.95}]}
     assert data["visitors"][0]["gender"] == {"value": "Male", "confidence": 0.95}
     assert data["concerns"] == {"Issues/ Risk:": {"value": "Afternoon rain.", "confidence": 0.95}}
-    assert body["values_to_review"] == 2  # weather pm-1 and Mason
+    # Low-confidence weather pm-1 and Mason are kept as read: only the CL No. and "Others (Specify)" are reviewed.
+    assert body["values_to_review"] == 0
 
     # One model call, which received the scan itself with the form rules.
     (messages,) = model.calls
@@ -324,7 +325,7 @@ async def test_member_site_engineers_and_managers_can_view(client, people, proje
         listed = await client.get(url(project_id), headers=headers)
         assert listed.status_code == 200, (username, listed.text)
         assert [item["id"] for item in listed.json()] == [logbook["id"]]
-        assert listed.json()[0]["values_to_review"] == 2
+        assert listed.json()[0]["values_to_review"] == 0
         detail = await client.get(url(project_id, logbook["id"]), headers=headers)
         assert detail.status_code == 200
         assert detail.json()["data"] == logbook["data"]
@@ -408,18 +409,23 @@ async def test_review_and_verify_flow(client, people, project_id, storage, sessi
     logbook = (await upload(client, juan, project_id)).json()
     data = logbook["data"]
 
-    # Values below the threshold block verification.
+    # Only the CL No. and the "Others (Specify)" rows block verification while below the threshold;
+    # low-confidence values elsewhere (weather pm-1, Mason) are kept as read.
+    data["clNo"] = {"value": "0045", "confidence": 0.4}
+    data["manpowerOthers"][0]["name"] = {"value": "Steel Man", "confidence": 0.5}
     refused = await client.post(url(project_id, logbook["id"], "verify"), headers=juan, json={"data": data})
     assert refused.status_code == 409
     assert "2 value(s) still need review" in refused.json()["detail"]
-    assert "Manpower Mason" in refused.json()["detail"] and "Weather pm-1" in refused.json()["detail"]
+    assert "CL No." in refused.json()["detail"] and "Manpower others row 1 (role)" in refused.json()["detail"]
+    assert "Manpower Mason" not in refused.json()["detail"] and "Weather pm-1" not in refused.json()["detail"]
 
-    # The site engineer corrects one value (and confirms it) and saves a draft.
+    # The site engineer corrects values and saves a draft.
     data["manpower"]["Mason"] = {"value": "5", "confidence": 1}
+    data["manpowerOthers"][0]["name"] = {"value": "Steel Man", "confidence": 1}
     saved = await client.put(url(project_id, logbook["id"]), headers=juan, json={"data": data})
     assert saved.status_code == 200, saved.text
     assert saved.json()["status"] == "needs_review"
-    assert saved.json()["values_to_review"] == 1
+    assert saved.json()["values_to_review"] == 1  # the CL No.
     assert saved.json()["reviewed_by"] == "juan"
     assert saved.json()["data"]["manpower"]["Mason"] == {"value": "5", "confidence": 1.0}
     assert saved.json()["extracted"]["manpower"]["Mason"] == {"value": "4", "confidence": 0.55}  # the reading is kept
@@ -841,7 +847,8 @@ def test_bad_numbers_are_kept_as_read_but_flagged() -> None:
     assert data["manpowerOthers"] == [{"name": {"value": "", "confidence": 0.0}, "count": {"value": "3", "confidence": 0.95}}]
     assert sum("is not a whole number" in issue for issue in issues) == 4
     assert any("status 'broken' is not on the legend" in issue for issue in issues)
-    assert {"Manpower Laborer", "Manpower Mason", "Equipment Dump Truck (status)", "Manpower others row 1 (role)"} <= set(values_needing_review(data))
+    # Flagged values stay as read; only the "Others (Specify)" row blocks verification.
+    assert values_needing_review(data) == ["Manpower others row 1 (role)"]
 
 
 def test_missing_values_stay_empty() -> None:
@@ -852,7 +859,7 @@ def test_missing_values_stay_empty() -> None:
         "weatherUnread": True,  # the model did not say it saw the clock
     }
     assert issues == ["Weather: the clock was not found on the scan; left empty for review."]
-    assert values_needing_review(data) == ["CL No.", "Date", WEATHER_UNREAD_LABEL]  # the reviewer confirms even blank header fields
+    assert values_needing_review(data) == ["CL No.", WEATHER_UNREAD_LABEL]  # the reviewer confirms even a blank CL No.
     # Blank values the model returned are dropped too, never filled in.
     answer = sample_answer(manpower=[LlmManpower(role="Laborer", count=v(""))], activities=[LlmActivity(category="Electrical Works", text=t("  "))],
                            equipment=[LlmEquipment(equipment="Backhoe", status=v(""), units=v(""))], visitors=[LlmVisitor(name=v(""), position=v(""), company=v(""), gender=v(""))])

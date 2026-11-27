@@ -63,7 +63,7 @@ describe("activities on the project page", () => {
     assert.equal(canEditActivities("manager"), true);
     for (const role of ["admin", "site_engineer", "contractor", "pending"]) assert.equal(canEditActivities(role), false, role);
     const page = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(page, /<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\} canSetUp=\{canEditActivities\(user\.role\) && project\.pert_cpm !== null\} \/>/);
+    assert.match(page, /<PertCpmProgress projectId=\{project\.id\} sheet=\{sheet\} canSetUp=\{canEditActivities\(role\) && project\.pert_cpm !== null\} \/>/);
     const sheet = source("src/components/PertCpmProgress.tsx");
     // The schedule is read when the baseline is uploaded: no "Re-import schedule" once it exists.
     assert.match(sheet, /const setup = blank && canSetUp && sheet\.has_baseline && \(/);

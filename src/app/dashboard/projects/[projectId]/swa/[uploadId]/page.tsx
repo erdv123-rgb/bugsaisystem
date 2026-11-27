@@ -36,7 +36,7 @@ export default async function SwaFilePage({ params }: { params: Promise<{ projec
       username={user.username} role={user.role}>
       <div className="pd">
         <div className="pd-back-row">
-          <Link className="pd-back" href={`/dashboard/projects/${project.id}#swa`}>
+          <Link className="pd-back" href={`/dashboard/projects/${project.id}?section=swa`}>
             <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5" /></svg>
             Back to the project
           </Link>

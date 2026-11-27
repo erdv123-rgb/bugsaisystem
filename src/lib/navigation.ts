@@ -23,7 +23,13 @@ export const NAV_ITEMS: NavItem[] = [
   // The roles that work with projects (canOpenProjects): the admin manages accounts and
   // security only and has no project pages.
   { label: "Projects", href: "/dashboard/projects/assign", matches: ["/dashboard/projects"], roles: ["manager", "site_engineer", "contractor"] },
+  // Every role: shown in the account area at the bottom of the sidebar (with Sign out), not in
+  // this list. Kept here so Home is not marked active on /dashboard/profile.
+  { label: "Profile", href: "/dashboard/profile", matches: ["/dashboard/profile"], hidden: true },
 ];
+
+/** The account area's Profile item (src/components/Header.tsx). */
+export const PROFILE_ITEM = NAV_ITEMS.find((item) => item.label === "Profile") as NavItem;
 
 /** The sidebar items a signed-in user with this role sees (null: role unknown, only items for everyone). */
 export function navItemsFor(role: string | null): NavItem[] {

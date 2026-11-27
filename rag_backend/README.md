@@ -442,10 +442,13 @@ logbook's scan with that logbook).
 | `POST /auth/password-setup/info` | setup token | Username and email of the account being set up |
 | `POST /auth/password-setup` | setup token | `{ "setup_token", "password", "password_confirmation" }` creates the first password, returns a session token |
 | `GET /auth/me` | any signed-in user | Username, role and name |
+| `GET /auth/profile` | any signed-in user | Own profile: username, name, email, role, `has_password`, `google_linked`, `created_at`, `last_login_at` (latest sign-in other than this session, from the audit log) |
+| `PATCH /auth/profile` | any signed-in user | `{ "name" }` changes only the display name (1-100 characters, spaces collapsed); audit `profile_updated` |
+| `POST /auth/change-password` | any signed-in user | `{ "current_password", "new_password", "new_password_confirmation" }` (10-256 characters, must differ). A wrong current password is a failed sign-in (counts toward the lockout, 400). Ends every session of the user and returns a new session token for this browser; audit `password_changed` |
 | `GET /dashboards/{admin,site-engineer,manager,contractor,pending}` | that role only | Dashboard data (the admin also gets the system overview) |
-| `POST /projects` | manager | Create a project (with optional `latitude`/`longitude`) |
+| `POST /projects` | manager | Create a project (with optional `latitude`/`longitude`); the creating manager becomes its first member |
 | `POST`, `DELETE /projects/{id}/members…`, `GET /projects/{id}/assignable-users` | manager | Add or remove a member (never an admin or a pending user); `GET /projects/{id}/members` for everyone who can open the project |
-| `POST /projects/pert-cpm` | manager | Multipart project details + `file`: the project and its PERT-CPM baseline in one commit (no member is added) |
+| `POST /projects/pert-cpm` | manager | Multipart project details + `file`: the project and its PERT-CPM baseline in one commit, with the creating manager as its first member |
 | `POST /projects/{id}/documents` | manager | Multipart `document_type=pert_cpm` + `file`: the baseline of a project created without one (409 when it already has one) |
 | `POST /projects/{id}/pert-cpm/revisions` | manager | Multipart `file` + optional `change_summary`: a revision awaiting review |
 | `POST /projects/{id}/pert-cpm/revisions/{revision_id}/review` | manager, member site engineer | `{ "decision", "note" }`, once; "confirmed_significant" alerts the managers and notifies the contractors |

@@ -7,7 +7,7 @@ import { requestJson } from "@/lib/api-client";
 import { confirmDialog } from "@/lib/confirm-dialog";
 import { manilaDate, manilaTime } from "@/lib/local-date";
 import { formatProjectDate } from "@/lib/project-home";
-import { groupByWeek, parseReport, weeklyReportPagePath, weeklyReportsUrl } from "@/lib/weekly-reports";
+import { parseReport, weeklyReportPagePath, weeklyReportRows, weeklyReportsUrl } from "@/lib/weekly-reports";
 import type { WeeklyReportSummary, WeeklyReportWeek } from "@/lib/weekly-reports";
 
 type Props = {
@@ -31,7 +31,7 @@ export default function ProjectWeeklyReports({ projectId, initial, initialError 
   const [week, setWeek] = useState(weeks[0]?.week_start ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
-  const groups = groupByWeek(initial ?? []);
+  const rows = weeklyReportRows(initial ?? []);
 
   async function generate() {
     setBusy(true);
@@ -95,39 +95,43 @@ export default function ProjectWeeklyReports({ projectId, initial, initialError 
       {error && <p className="pd-location-error" role="alert">{error}</p>}
 
       <h4 className="pd-memo-heading">Saved reports ({initial?.length ?? 0})</h4>
-      {groups.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="pd-card-empty">No weekly report has been generated yet.</p>
       ) : (
         <div className="pd-memo-history">
-          <table>
+          <table className="pd-report-table">
             <thead>
-              <tr><th>WAR No.</th><th>Reporting period</th><th>Generated</th></tr>
+              <tr><th>WAR No.</th><th>Reporting period</th><th>Generated</th>{canGenerate && <th aria-label="Actions" />}</tr>
             </thead>
             <tbody>
-              {groups.map((group) => (
-                // The whole row pops out on hover and opens the latest report when clicked (the links
-                // and Delete buttons inside still do their own thing; the links serve the keyboard).
-                <tr key={group.week_start} className="pd-report-row"
-                  onClick={(event) => { if (!(event.target as HTMLElement).closest("a, button")) router.push(weeklyReportPagePath(projectId, group.reports[0].id)); }}>
-                  <td>{group.war_no}</td>
-                  <td>{period(group.week_start, group.week_end)}</td>
+              {rows.map(({ report, older }) => (
+                // One row per WAR No. (its newest report): the whole row lights up on hover and opens it
+                // when clicked (Delete and the older versions do their own thing; the link serves the keyboard).
+                <tr key={report.id} className="pd-report-row"
+                  onClick={(event) => { if (!(event.target as HTMLElement).closest("a, button, details")) router.push(weeklyReportPagePath(projectId, report.id)); }}>
+                  <td className="pd-report-no">{report.war_no}.</td>
                   <td>
-                    {group.reports.map((report, index) => (
-                      <span key={report.id}>
-                        {index > 0 && " · "}
-                        <Link href={weeklyReportPagePath(projectId, report.id)}>
-                          {formatProjectDate(manilaDate(report.created_at))} {manilaTime(report.created_at)}
-                        </Link>
-                        {index === 0 && group.reports.length > 1 && " (latest)"}
-                        {canGenerate && (
-                          <>
-                            {" "}
-                            <button type="button" className="pd-small-button" onClick={() => void remove(report.id)} disabled={busy}>Delete</button>
-                          </>
-                        )}
-                      </span>
-                    ))}
+                    <Link href={weeklyReportPagePath(projectId, report.id)}>{period(report.week_start, report.week_end)}</Link>
+                    {older.length > 0 && (
+                      <details className="pd-report-older">
+                        <summary>{older.length} older {older.length === 1 ? "version" : "versions"}</summary>
+                        <ul>
+                          {older.map((item) => (
+                            <li key={item.id}>
+                              <Link href={weeklyReportPagePath(projectId, item.id)}>{formatProjectDate(manilaDate(item.created_at))} {manilaTime(item.created_at)}</Link>
+                              {canGenerate && <button type="button" className="pd-small-button" onClick={() => void remove(item.id)} disabled={busy}>Delete</button>}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
                   </td>
+                  <td data-label="Generated">{formatProjectDate(manilaDate(report.created_at))} {manilaTime(report.created_at)}</td>
+                  {canGenerate && (
+                    <td className="pd-report-actions">
+                      <button type="button" className="pd-small-button" onClick={() => void remove(report.id)} disabled={busy}>Delete</button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

@@ -15,7 +15,7 @@ import FormDocument from "./FormDocument";
 import { PageNumber, Placed, SignatoryName, TemplatePage, Value } from "./FormView";
 import { ProjectDetailValues } from "./WeeklyDocument";
 
-// Monthly Progress Report: page 1 (statement) and the photo page, on the
+// Monthly Progress Report: page 1 (statement), with a continuation sheet when needed, on the
 // official templates (points, portrait pages 612 x 936). A generated report's values were all
 // computed by the backend (services/monthly_reports.py); this only places them. Concerns that do
 // not fit their row go to a continuation sheet after page 1. The manager edits the three contract
@@ -89,11 +89,11 @@ export default function MonthlyDocument({ report: saved, edit }: Props) {
   }
 
   // No SWA pages: the manager uploads the official SWA (Excel), and its total is the statement's
-  // Actual Accomplishment. The report is the statement page, the concerns' continuation sheet (if
-  // needed) and the photo page.
+  // Actual Accomplishment. The report is the statement page and the concerns' continuation sheet (if
+  // needed). The form's Photo Documentation page is left out: the system stores no site photos.
   const concerns = report ? concernCells(report) : null;
   const continuation = concerns !== null && concerns.fitted.continued.length > 0;
-  const total = 2 + (continuation ? 1 : 0);
+  const total = 1 + (continuation ? 1 : 0);
   const project = report ? monthlyProject(report) : null;
 
   return (
@@ -133,15 +133,6 @@ export default function MonthlyDocument({ report: saved, edit }: Props) {
             total={total}
           />
         )}
-
-        <TemplatePage width={W} height={H} src="/forms/templates/monthly-3.png" label={`Monthly Progress Report, page ${total} of ${total}`}>
-          <SignatoryName box={[71.5, 613.5, 210, 627.1]} role="siteEngineer" />
-          <SignatoryName box={[323.5, 613.5, 462, 627.1]} role="piuHead" />
-          <SignatoryName box={[71.5, 695.3, 210, 709]} role="ecoDirector" />
-          <SignatoryName box={[323.5, 695.3, 462, 709]} role="vpAdminFinance" />
-          <SignatoryName box={[71.5, 774.4, 210, 788.1]} role="president" />
-          <PageNumber box={[440, 886.2, 540, 898.5]} text={`Page ${total} of ${total}`} />
-        </TemplatePage>
       </FormDocument>
     </>
   );

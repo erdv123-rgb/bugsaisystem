@@ -213,7 +213,7 @@ describe("contractor notifications and manager letters", () => {
 
   it("loads the contractor members for the manager, who sends the memoranda to them", () => {
     const projectPage = source("src/app/dashboard/projects/[projectId]/page.tsx");
-    assert.match(projectPage, /editMemoranda \? loadProjectMembers\(project\.id\) : null/);
+    assert.match(projectPage, /editMemoranda \? loadProjectMembers\(projectId\) : null/);
     assert.match(projectPage, /members\?\.ok \? members\.data\.filter\(\(member\) => member\.role === "contractor"\) : \[\]/);
   });
 });

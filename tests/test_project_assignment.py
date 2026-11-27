@@ -30,10 +30,20 @@ async def test_the_manager_gets_assignable_users(client, people, project_id) -> 
     assert response.status_code == 200
     users = response.json()
     assert all(set(user) == FIELDS for user in users)
-    # Every active user with a project role; never the admin, the pending or the deactivated account.
-    assert [user["username"] for user in users] == ["ana", "juan", "pedro", "rosa"]
+    # Every active user with a project role who is not a member yet; never the admin, the pending
+    # or the deactivated account, and not ana, who created the project and so is already a member.
+    assert [user["username"] for user in users] == ["juan", "pedro", "rosa"]
     assert {user["username"]: user["role"] for user in users}["pedro"] == "contractor"
     assert {user["username"]: user["user_id"] for user in users}["juan"] == people["ids"]["juan"]
+
+
+async def test_the_creating_manager_is_a_member_from_the_start(client, people, project_id) -> None:  # noqa: F811
+    members = (await client.get(f"/api/v1/projects/{project_id}/members", headers=people["headers"]["ana"])).json()
+
+    assert [(member["username"], member["role"]) for member in members] == [("ana", "manager")]
+    # So adding themselves again is refused, like any member.
+    response = await add(client, people["headers"]["ana"], project_id, people["ids"]["ana"])
+    assert response.status_code == 409
 
 
 async def test_an_admin_is_never_a_project_member(client, people, project_id) -> None:  # noqa: F811
@@ -78,7 +88,7 @@ async def test_assignment_flow_add_then_remove(client, people, project_id) -> No
     # Add with the user_id returned by assignable-users (the existing member endpoint).
     assert (await add(client, manager, project_id, rosa["user_id"])).status_code == 201
     members = (await client.get(f"/api/v1/projects/{project_id}/members", headers=manager)).json()
-    assert [member["username"] for member in members] == ["rosa"]
+    assert [member["username"] for member in members] == ["ana", "rosa"]
     assert "rosa" not in [user["username"] for user in (await assignable(client, manager, project_id)).json()]
     # The new member now sees the project on their homepage.
     assert [project["id"] for project in (await client.get("/api/v1/projects/me", headers=people["headers"]["rosa"])).json()] == [project_id]
@@ -86,7 +96,7 @@ async def test_assignment_flow_add_then_remove(client, people, project_id) -> No
     # Remove with the existing member endpoint.
     response = await client.delete(f"/api/v1/projects/{project_id}/members/{rosa['user_id']}", headers=manager)
     assert response.status_code == 200
-    assert (await client.get(f"/api/v1/projects/{project_id}/members", headers=manager)).json() == []
+    assert [member["username"] for member in (await client.get(f"/api/v1/projects/{project_id}/members", headers=manager)).json()] == ["ana"]
     assert "rosa" in [user["username"] for user in (await assignable(client, manager, project_id)).json()]
     assert (await client.get("/api/v1/projects/me", headers=people["headers"]["rosa"])).json() == []
 

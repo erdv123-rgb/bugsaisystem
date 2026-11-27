@@ -7,13 +7,20 @@ import { afterDeletionPath, confirmsDeletion, deletionLines, deletionSummaryUrl,
 import type { DeletionSummary } from "@/lib/project-deletion";
 import "@/styles/dashboards/project-deletion.css";
 
-type Props = { projectId: string; projectCode: string; projectName: string };
+type Props = {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  /** The opening button's text and class (the project sidebar shows "Delete project…" as a menu item). */
+  label?: string;
+  className?: string;
+};
 
 // "Delete project" for managers: a confirmation dialog lists everything that will be removed
 // and enables Delete only when the exact project code is typed. The backend allows only
 // managers and deletes everything in one transaction; afterwards the manager is sent to the
 // project list with "Project <code> was deleted."
-export default function DeleteProjectButton({ projectId, projectCode, projectName }: Props) {
+export default function DeleteProjectButton({ projectId, projectCode, projectName, label = "Delete project", className = "pdel-button" }: Props) {
   const router = useRouter();
   const dialog = useRef<HTMLDialogElement>(null);
   const [summary, setSummary] = useState<DeletionSummary | null>(null);
@@ -56,7 +63,7 @@ export default function DeleteProjectButton({ projectId, projectCode, projectNam
 
   return (
     <>
-      <button type="button" className="pdel-button" onClick={open}>Delete project</button>
+      <button type="button" className={className} onClick={open}>{label}</button>
       <dialog ref={dialog} className="pdel-dialog" aria-labelledby={`pdel-title-${projectId}`} onClose={() => setBusy((current) => (current === "deleting" ? current : ""))}>
         <h2 id={`pdel-title-${projectId}`}>Delete {projectName} ({projectCode})?</h2>
         <p>This permanently removes the project and everything recorded for it. It cannot be undone.</p>

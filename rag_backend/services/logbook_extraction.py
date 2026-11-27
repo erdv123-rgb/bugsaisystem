@@ -126,13 +126,19 @@ class LlmManpowerOther(BaseModel):
 
 class LlmEquipment(BaseModel):
     equipment: str = Field(description="An official equipment row name, exactly as printed on the form.")
-    status: LlmValue = Field(description="operational (✓), idle (status box left blank), breakdown (x) or not_applicable (N/A).")
+    status: LlmValue = Field(
+        description="Exactly the mark written in this row's own Status cell: operational (✓), breakdown (x) or not_applicable "
+        "(N/A). If that cell is empty, give an empty value (it means idle). Never infer a status from the number of units."
+    )
     units: LlmValue
 
 
 class LlmEquipmentOther(BaseModel):
     name: LlmText = Field(description="The equipment written under 'Others (Specify)'.")
-    status: LlmValue
+    status: LlmValue = Field(
+        description="Exactly the mark in this row's own Status cell (✓, x or N/A); an empty value when the cell is empty. "
+        "Never infer a status from the number of units."
+    )
     units: LlmValue
 
 
@@ -245,10 +251,14 @@ def build_system_prompt(glossary: list[tuple[str, str]], *, source: str = "scan"
         f"{_bullets(MANPOWER_ROLES)}\n"
         "- manpower_others: roles written under 'Others (Specify):' with their number. When only a number is "
         "written there, give the number with an empty name; never guess or suggest a role that is not written.\n"
-        "- equipment: official rows that have a status mark or a number of units. Status: operational (✓), "
-        "breakdown (x), not_applicable (N/A), idle (status box blank but units written). Official rows:\n"
+        "- equipment: official rows that have a status mark or a number of units. Status: read ONLY the mark written "
+        "in that row's own Status cell (the column left of the equipment name): ✓ = operational, x = breakdown, "
+        "N/A = not_applicable. If the Status cell is empty, the status value is empty (the form's legend: blank = idle), "
+        "even when units are written. Never assume a ✓ because units are written, and never copy the legend printed "
+        "above the table. Official rows:\n"
         f"{_bullets(EQUIPMENT_TYPES)}\n"
-        "- equipment_others: equipment written under 'Others (Specify):' with status and units. When no name is "
+        "- equipment_others: equipment written under 'Others (Specify):' with status and units (the same status rule: "
+        "only the mark in its own Status cell, empty when blank). When no name is "
         "written, leave the name empty; never guess or suggest one.\n"
         "- activities: each handwritten line of the Construction Activities blocks, one item per line, with its block:\n"
         f"{_bullets(ACTIVITY_CATEGORIES)}\n"
@@ -914,7 +924,10 @@ def without_suggestions(data: Any) -> Any:
 
 
 def values_needing_review(data: dict) -> list[str]:
-    """Labels of the values still below REVIEW_THRESHOLD (they block verification)."""
+    """Labels of the values that still block verification: the CL No. and the handwritten "Others
+    (Specify)" rows below REVIEW_THRESHOLD, and the weather when the clock could not be read at all.
+    Every other value is kept as read (Construction activities keep their spelling suggestions,
+    which do not block)."""
     pending: list[str] = []
 
     def check(label: str, field: dict | None) -> None:
@@ -922,30 +935,12 @@ def values_needing_review(data: dict) -> list[str]:
             pending.append(label)
 
     check("CL No.", data.get("clNo"))
-    check("Date", data.get("date"))
     if data.get("weatherUnread"):
         pending.append(WEATHER_UNREAD_LABEL)
-    for slot, confidence in data.get("weatherConfidence", {}).items():
-        if slot in data.get("weather", {}) and confidence < REVIEW_THRESHOLD:
-            pending.append(f"Weather {slot}")
-    for role, field in data.get("manpower", {}).items():
-        check(f"Manpower {role}", field)
     for index, row in enumerate(data.get("manpowerOthers", []), start=1):
         check(f"Manpower others row {index} (role)", row["name"])
         check(f"Manpower others row {index} (number)", row["count"])
-    for name, row in data.get("equipment", {}).items():
-        check(f"Equipment {name} (status)", row["status"])
-        check(f"Equipment {name} (units)", row["units"])
     for index, row in enumerate(data.get("equipmentOthers", []), start=1):
         for field in ("name", "status", "units"):
             check(f"Equipment others row {index} ({field})", row[field])
-    for category, lines in data.get("activities", {}).items():
-        for index, line in enumerate(lines, start=1):
-            check(f"{category}, line {index}", line)
-    for index, visitor in enumerate(data.get("visitors", []), start=1):
-        for field in ("name", "position", "company", "gender"):
-            if visitor[field]["value"] or field == "name":
-                check(f"Visitor {index} ({field})", visitor[field])
-    for label, field in data.get("concerns", {}).items():
-        check(label.rstrip(":"), field)
     return pending

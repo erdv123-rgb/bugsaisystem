@@ -1,4 +1,5 @@
-"""A manager creates a project together with its PERT-CPM file (project + baseline, no member)."""
+"""A manager creates a project together with its PERT-CPM file (project + baseline, with the
+creating manager as its first member)."""
 
 import pytest
 from sqlalchemy import func, select, text
@@ -84,7 +85,8 @@ async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, sto
         members = (await session.execute(select(ProjectMember))).scalars().all()
         [document] = (await session.execute(select(DocumentMetadata))).scalars().all()
     assert str(project.id) == body["id"]
-    assert members == []  # managers open every project; members are assigned afterwards
+    # The creating manager is the first member (saved with the project); the others are added afterwards.
+    assert [(member.project_id, str(member.user_id)) for member in members] == [(project.id, people["ids"]["ana"])]
     assert document.project_id == project.id and document.document_type == "pert_cpm"
     assert stored(storage) == [PDF]  # original file, unchanged
     assert no_ai_pipeline.synced == [body["id"]]  # the project's records are re-indexed
@@ -110,7 +112,7 @@ async def test_the_project_and_its_baseline_are_saved_with_foreign_keys_enforced
     again = await submit(client, people["headers"]["ana"], {**DETAILS, "name": "Same code"}, content=PDF + b"% again")
     assert again.status_code == 409
     assert again.json()["detail"] == "A project with this project code already exists."
-    assert await counts(session_factory) == (1, 0, 1)
+    assert await counts(session_factory) == (1, 1, 1)  # project, its creator's membership, baseline
 
 
 async def test_the_assigned_contractor_can_open_the_new_project(client, people, storage) -> None:  # noqa: F811
@@ -136,7 +138,7 @@ async def test_each_submission_creates_its_own_project(client, people, storage, 
         ids.append(response.json()["id"])
 
     assert len(set(ids)) == 3
-    assert await counts(session_factory) == (3, 0, 3)
+    assert await counts(session_factory) == (3, 3, 3)
     for project_id, content in zip(ids, [PDF, PDF + b"% B", PDF + b"% C"]):
         assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=ana)).content == content
 
@@ -148,7 +150,7 @@ async def test_duplicate_project_code_is_rejected_without_changes(client, people
 
     assert second.status_code == 409
     assert second.json()["detail"] == "A project with this project code already exists."
-    assert await counts(session_factory) == (1, 0, 1)
+    assert await counts(session_factory) == (1, 1, 1)  # project, its creator's membership, baseline
     assert stored(storage) == [PDF]
     assert (await client.get(f"/api/v1/projects/{first.json()['id']}", headers=people["headers"]["ana"])).json()["name"] == DETAILS["name"]
 
@@ -164,7 +166,7 @@ async def test_code_taken_at_the_last_moment_leaves_nothing_behind(client, peopl
     response = await submit(client, people["headers"]["ana"], content=PDF + b"% race")
 
     assert response.status_code == 409
-    assert await counts(session_factory) == (1, 0, 1)
+    assert await counts(session_factory) == (1, 1, 1)  # project, its creator's membership, baseline
     assert stored(storage) == [PDF]  # the second file was removed again
 
 

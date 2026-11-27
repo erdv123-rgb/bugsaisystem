@@ -138,13 +138,17 @@ export function parseMonthlyReport(raw: unknown): MonthlyReport | null {
   return { ...summary, content };
 }
 
-/** The reports grouped by month (latest month first; within a month, the latest generation first). */
-export function groupByMonth(reports: MonthlyReportSummary[]): { month_start: string; mpr_no: number; reports: MonthlyReportSummary[] }[] {
-  const months = new Map<string, MonthlyReportSummary[]>();
-  for (const report of [...reports].sort((a, b) => b.month_start.localeCompare(a.month_start) || b.created_at.localeCompare(a.created_at))) {
-    months.set(report.month_start, [...(months.get(report.month_start) ?? []), report]);
+/** The saved reports as a list: ONE row per MPR No. (1, 2, 3… in order) showing the month's newest
+ *  report; a month generated more than once keeps its older versions (newest first) under it. */
+export function monthlyReportRows(reports: MonthlyReportSummary[]): { report: MonthlyReportSummary; older: MonthlyReportSummary[] }[] {
+  const sorted = [...reports].sort((a, b) => a.mpr_no - b.mpr_no || a.month_start.localeCompare(b.month_start) || b.created_at.localeCompare(a.created_at));
+  const rows: { report: MonthlyReportSummary; older: MonthlyReportSummary[] }[] = [];
+  for (const report of sorted) {
+    const last = rows[rows.length - 1];
+    if (last && last.report.month_start === report.month_start) last.older.push(report);
+    else rows.push({ report, older: [] });
   }
-  return [...months.values()].map((items) => ({ month_start: items[0].month_start, mpr_no: items[0].mpr_no, reports: items }));
+  return rows;
 }
 
 export type ContractInputs = { amount: string; suspension: string; extension: string };

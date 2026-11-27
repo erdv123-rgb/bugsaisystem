@@ -179,37 +179,24 @@ export function parseLogbookDetail(raw: unknown): LogbookDetail | null {
 
 /** Labels of the values still below the threshold (the same rule as the backend's verify check). */
 export function valuesNeedingReview(data: LogbookData, threshold: number): string[] {
+  // Only the CL No. and the handwritten "Others (Specify)" rows are reviewed; every other value is
+  // kept as read (Construction activities keep their spelling suggestions, which do not block). The
+  // weather must still be entered when the clock could not be read at all (nothing was read).
   const pending: string[] = [];
   const check = (label: string, field: Extracted | undefined) => {
     if (field && field.confidence < threshold) pending.push(label);
   };
   check("CL No.", data.clNo);
-  check("Date", data.date);
   if (data.weatherUnread) pending.push(WEATHER_UNREAD_LABEL);
-  for (const [slot, confidence] of Object.entries(data.weatherConfidence)) {
-    if (slot in data.weather && confidence < threshold) pending.push(`Weather ${slot}`);
-  }
-  for (const [role, field] of Object.entries(data.manpower)) check(`Manpower ${role}`, field);
   data.manpowerOthers.forEach((row, index) => {
     check(`Manpower others row ${index + 1} (role)`, row.name);
     check(`Manpower others row ${index + 1} (number)`, row.count);
   });
-  for (const [name, row] of Object.entries(data.equipment)) {
-    check(`Equipment ${name} (status)`, row.status);
-    check(`Equipment ${name} (units)`, row.units);
-  }
   (data.equipmentOthers ?? []).forEach((row, index) => {
     check(`Equipment others row ${index + 1} (name)`, row.name);
     check(`Equipment others row ${index + 1} (status)`, row.status);
     check(`Equipment others row ${index + 1} (units)`, row.units);
   });
-  for (const [category, lines] of Object.entries(data.activities)) lines.forEach((line, index) => check(`${category}, line ${index + 1}`, line));
-  data.visitors.forEach((visitor, index) => {
-    for (const field of ["name", "position", "company", "gender"] as const) {
-      if (visitor[field].value || field === "name") check(`Visitor ${index + 1} (${field})`, visitor[field]);
-    }
-  });
-  for (const [label, field] of Object.entries(data.concerns)) check(label.replace(/:$/, ""), field);
   return pending;
 }
 

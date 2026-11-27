@@ -46,7 +46,7 @@ export default async function MonthlyReportPage({ params }: { params: Promise<{ 
         </p>
       </header>
       <div className="form-back no-print">
-        <Link href={`/dashboard/projects/${encodeURIComponent(projectId)}#reports`}>← Back to the project</Link>
+        <Link href={`/dashboard/projects/${encodeURIComponent(projectId)}?section=reports`}>← Back to the project</Link>
       </div>
       <MonthlyDocument report={content} edit={canEditContractChanges(user.role) ? { projectId, reportId } : undefined} />
     </main>

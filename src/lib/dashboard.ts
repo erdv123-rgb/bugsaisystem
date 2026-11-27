@@ -4,6 +4,8 @@
 import { cache } from "react";
 import { redirect } from "next/navigation";
 import { getSessionToken, proxyToBackend } from "./backend";
+import { parseProfile } from "./profile";
+import type { Profile } from "./profile";
 import { dashboardPathFor } from "./roles";
 import type { DashboardSlug } from "./roles";
 import type { DashboardData } from "./types";
@@ -21,6 +23,20 @@ export const getSignedInUser = cache(async (): Promise<{ username: string; role:
     return null;
   }
 });
+
+/** The signed-in user's own profile (GET /api/v1/auth/profile); signed out: to the sign-in page. */
+export async function loadProfile(): Promise<Profile | { error: string }> {
+  if (!(await getSessionToken())) redirect("/");
+  const response = await proxyToBackend("/api/v1/auth/profile");
+  if (response.status === 401) redirect("/");
+  const failed = { error: "Your profile could not be loaded. Please try again." };
+  if (!response.ok) return failed;
+  try {
+    return parseProfile(await response.json()) ?? failed;
+  } catch {
+    return failed;
+  }
+}
 
 /** The signed-in user's role from the backend, or null when not signed in. */
 export async function getSignedInRole(): Promise<string | null> {

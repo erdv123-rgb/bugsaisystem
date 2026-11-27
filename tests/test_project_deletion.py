@@ -139,7 +139,8 @@ async def test_a_manager_deletes_the_project_and_all_its_data(client, people, tw
     assert summary.status_code == 200, summary.text
     assert summary.json()["project_code"] == "PRJ-LOG"
     expected = summary.json()["counts"]
-    assert expected["members"] == 2 and expected["documents"] == 3 and expected["daily logbooks"] == 1 and expected["logbook links"] == 1
+    # 3 members: the two assigned users and ana, the manager who created it (migration 0028).
+    assert expected["members"] == 3 and expected["documents"] == 3 and expected["daily logbooks"] == 1 and expected["logbook links"] == 1
 
     with caplog.at_level(logging.INFO, logger="rag_backend.api.routes"):
         response = await client.delete(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])

@@ -232,6 +232,15 @@ class UserSessionRepository:
         user_session.revoked_at, user_session.revoked_by = now, by
         await self.session.commit()
 
+    async def revoke_all_for_user(self, user_id: uuid.UUID, *, by: str, now: datetime, keep: str | None = None) -> int:
+        """End every active session of one user (after a password change), except `keep`."""
+        conditions = [UserSession.user_id == user_id, UserSession.revoked_at.is_(None), UserSession.expires_at > now]
+        if keep is not None:
+            conditions.append(UserSession.id != keep)
+        result = await self.session.execute(update(UserSession).where(*conditions).values(revoked_at=now, revoked_by=by))
+        await self.session.commit()
+        return int(result.rowcount or 0)
+
     async def list_active(self, now: datetime) -> list[UserSession]:
         result = await self.session.execute(
             select(UserSession)
@@ -285,6 +294,16 @@ class AuditLogRepository:
         )
         return list(result.scalars().all()), int(total)
 
+    async def last_sign_in(self, username: str, *, other_than_session: str | None) -> datetime | None:
+        """When the user last signed in, not counting the sign-in of the given session."""
+        conditions = [AuditLogEntry.action == "login_success", AuditLogEntry.actor == username]
+        if other_than_session:
+            conditions.append(or_(AuditLogEntry.target_id.is_(None), AuditLogEntry.target_id != other_than_session))
+        result = await self.session.execute(
+            select(AuditLogEntry.created_at).where(*conditions).order_by(AuditLogEntry.created_at.desc()).limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def count_by(self, column, action: str, since: datetime, limit: int) -> list[tuple[str | None, int, datetime]]:
         """(value, entries, latest) of one action since a time, grouped by actor or IP, most first."""
         result = await self.session.execute(
@@ -314,8 +333,13 @@ class ProjectRepository:
         latitude: float | None = None,
         longitude: float | None = None,
         status: str = "planning",
+        *,
+        creator_id: uuid.UUID | None = None,
     ) -> Project:
+        """Create a project; with creator_id, the manager who creates it becomes its first member
+        in the same commit (both are saved, or neither)."""
         project = Project(
+            id=uuid.uuid4(),
             project_code=project_code,
             name=name,
             location=location,
@@ -325,8 +349,15 @@ class ProjectRepository:
             end_date=end_date,
             status=status,
         )
-        self.session.add(project)
-        await self.session.commit()
+        try:
+            self.session.add(project)
+            if creator_id is not None:
+                await self.session.flush()  # the project row first: the membership refers to it
+                self.session.add(ProjectMember(project_id=project.id, user_id=creator_id))
+            await self.session.commit()
+        except Exception:
+            await self.session.rollback()
+            raise
         await self.session.refresh(project)
         return project
 
@@ -356,12 +387,15 @@ class ProjectRepository:
         longitude: float | None,
         status: str,
         document: DocumentMetadata,
+        creator_id: uuid.UUID | None = None,
     ) -> Project:
-        """Create a project and its baseline document in ONE commit.
+        """Create a project and its baseline document in ONE commit (with creator_id, also the
+        creating manager's membership).
 
-        Either both exist afterwards or neither does (a duplicate project code raises
+        Either all exist afterwards or none does (a duplicate project code raises
         IntegrityError and nothing is saved). The project row is inserted first: the document
-        refers to it, and the models have no relationship() that would order the inserts.
+        and the membership refer to it, and the models have no relationship() that would order
+        the inserts.
         """
         project = Project(
             id=uuid.uuid4(),
@@ -379,6 +413,8 @@ class ProjectRepository:
             self.session.add(project)
             await self.session.flush()  # the project row first, in the same transaction
             self.session.add(document)
+            if creator_id is not None:
+                self.session.add(ProjectMember(project_id=project.id, user_id=creator_id))
             await self.session.commit()
         except Exception:
             await self.session.rollback()

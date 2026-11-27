@@ -1,0 +1,84 @@
+/* The project sidebar (src/components/ProjectSidebar.tsx). Its look and its wide/narrow behaviour
+   are the shared sidebar style (src/styles/sidebar.css, the same as the main sidebar); only the
+   phone top bar, the spacing of the sections and the page beside the sidebar are here.
+   Class prefix "psb-" (project sidebar): "ps-" belongs to the PERT-CPM progress sheet. */
+
+/* Narrow screens: the sticky top bar with the ☰ button and the project's name. */
+.psb-topbar {
+  align-items: center;
+  backdrop-filter: blur(8px);
+  background: rgba(238, 240, 234, 0.92);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 12px;
+  min-height: 60px;
+  padding: 8px 16px;
+  position: sticky;
+  top: 0;
+  z-index: 45;
+}
+
+.psb-topbar-title {
+  color: var(--ink);
+  font-size: 0.98rem;
+  font-weight: 700;
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.psb-topbar-title span {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.psb-nav {
+  display: grid;
+  gap: 10px;
+}
+
+/* The page beside the sidebar. */
+.project-content {
+  min-width: 0;
+}
+
+.project-content > .shell {
+  padding-top: 20px;
+}
+
+@media (min-width: 1024px) {
+  .psb-topbar {
+    display: none;
+  }
+
+  .project-content {
+    padding-left: calc(var(--sidebar-width) + var(--sidebar-gap));
+  }
+
+  .project-content > .shell {
+    padding-top: var(--sidebar-gap);
+  }
+}
+
+@media (max-width: 720px) {
+  .psb-topbar {
+    padding: 8px 12px;
+  }
+
+  .project-content > .shell {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}
+
+@media print {
+  .psb-topbar {
+    display: none !important;
+  }
+
+  .project-content {
+    padding-left: 0 !important;
+  }
+}

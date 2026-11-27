@@ -63,7 +63,7 @@ async def test_deleting_a_contractor_keeps_the_letter_and_the_project(client, pe
         ("Site meeting", "pedro", None, True)
     ]
     members = (await client.get(f"/api/v1/projects/{project}/members", headers=people["headers"]["ana"])).json()
-    assert [m["username"] for m in members] == ["juan"]
+    assert [m["username"] for m in members] == ["ana", "juan"]  # ana created the project, so she is a member
     assert await count(session_factory, ProjectLetter) == 1
 
 

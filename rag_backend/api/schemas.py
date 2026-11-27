@@ -101,6 +101,59 @@ class PasswordSetupRequest(BaseModel):
         return self
 
 
+# --- The signed-in user's own profile (GET/PATCH /auth/profile, POST /auth/change-password) ---------
+
+DISPLAY_NAME_MAX_LENGTH = 100
+
+
+class ProfileResponse(BaseModel):
+    username: str
+    name: str | None
+    email: str | None
+    role: RoleName
+    has_password: bool
+    google_linked: bool
+    created_at: datetime | None
+    # The latest sign-in other than the one of this session (from the audit log), if any.
+    last_login_at: datetime | None
+
+
+class ProfileUpdate(BaseModel):
+    """Only the display name; the username, email and role are never changed here."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=DISPLAY_NAME_MAX_LENGTH * 4)
+
+    @field_validator("name")
+    @classmethod
+    def _valid_name(cls, value: str) -> str:
+        name = " ".join(value.split())  # trimmed, inner runs of spaces collapsed
+        if not name:
+            raise ValueError("Enter your name.")
+        if len(name) > DISPLAY_NAME_MAX_LENGTH:
+            raise ValueError(f"Names can be at most {DISPLAY_NAME_MAX_LENGTH} characters.")
+        if any(ord(character) < 32 or ord(character) == 127 for character in name):
+            raise ValueError("The name contains characters that are not allowed.")
+        return name
+
+
+class ChangePasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    current_password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    new_password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+    new_password_confirmation: str = Field(max_length=MAX_PASSWORD_LENGTH)
+
+    @model_validator(mode="after")
+    def _passwords_match(self) -> "ChangePasswordRequest":
+        if self.new_password != self.new_password_confirmation:
+            raise ValueError("The new passwords do not match.")
+        if self.new_password == self.current_password:
+            raise ValueError("The new password must be different from the current one.")
+        return self
+
+
 class AdminUserSummary(BaseModel):
     username: str
     email: str | None

@@ -40,7 +40,7 @@ export default async function ScheduleSetupPage({ params }: { params: Promise<{ 
         <section className="pd-card" aria-label="Schedule setup">
           <div className="pd-card-head">
             <h2>{saved.activities.length ? "Re-import schedule" : "Set up schedule"}</h2>
-            <Link className="pd-back" href={`/dashboard/projects/${project.id}`}>
+            <Link className="pd-back" href={`/dashboard/projects/${project.id}?section=progress`}>
               <svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5" /></svg>
               Back to the project
             </Link>

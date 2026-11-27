@@ -11,7 +11,9 @@ describe("the SWA the manager uploads (Excel)", () => {
   it("is offered to the manager only, on the project page", () => {
     assert.equal(canUploadSwa("manager"), true);
     for (const role of ["site_engineer", "contractor", "admin", "pending"]) assert.equal(canUploadSwa(role), false);
-    assert.match(source("src/app/dashboard/projects/[projectId]/page.tsx"), /\{canUploadSwa\(user\.role\) && <div id="swa" className="pd-anchor"><ProjectSwaUploads projectId=\{project\.id\} startDate=\{swaRange\?\.start \?\? project\.start_date\} endDate=\{swaRange\?\.end \?\? project\.end_date\} today=\{today\} \/><\/div>\}/);
+    // Only the manager's sidebar has "Monthly SWA"; a typed ?section=swa shows Overview to the others.
+    assert.match(source("src/lib/project-sections.ts"), /swa: canUploadSwa\(role\)/);
+    assert.match(source("src/app/dashboard/projects/[projectId]/page.tsx"), /<ProjectSwaUploads projectId=\{project\.id\} startDate=\{swaRange\?\.start \?\? project\.start_date\} endDate=\{swaRange\?\.end \?\? project\.end_date\} today=\{today\} \/>/);
     assert.equal(swaUrl("p 1"), "/api/projects/p%201/swa");
     assert.equal(swaUrl("p", "preview"), "/api/projects/p/swa/preview");
   });
