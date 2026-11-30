@@ -5,9 +5,9 @@ import {
   actualSourceText,
   formatPercent,
   formatSigned,
-  hasApprovedWorkDays,
+  hasSwaActual,
   matchLinesPath,
-  NO_APPROVED_LOGBOOK,
+  NO_SWA_YET,
   plannedOnly,
   PROGRESS_STATUS_LABELS,
   statusRule,
@@ -29,18 +29,19 @@ const STATUS_ICONS: Record<ProgressStatus, string> = { far_ahead: "⇈", ahead: 
 
 // The project's Progress section, in this order: planned / actual / slippage as of today, the
 // activities planned vs. actual in the PERT-CPM layout (children), and the S-curve. Planned
-// comes from the baseline PERT-CPM, actual is estimated from the work days of VERIFIED Daily
-// Logbooks. Every number comes from the backend (services/progress.py); nothing is calculated
-// here, and the S-curve is drawn only from the backend's daily values. Before the first approved
-// logbook match, actual, slippage and status show "—" and the S-curve has the planned line only.
+// comes from the baseline PERT-CPM; actual comes only from the SWA the Manager uploads, as encoded
+// (the verified daily logbooks are site records). Every number comes from the backend
+// (services/progress.py); nothing is calculated here, and the S-curve is drawn only from the
+// backend's daily values. Before the first SWA, actual, slippage and status show "—" and the
+// S-curve has the planned line only.
 export default function ProjectProgress({ progress, projectId, children }: Props) {
   const ready = !("error" in progress) && progress.available && progress.status !== null ? progress : null;
-  const recorded = ready !== null && hasApprovedWorkDays(ready);
+  const recorded = ready !== null && hasSwaActual(ready);
   return (
     <section className="pd-card pg" aria-label="Progress">
       <div className="pd-card-head">
         <h2>{ready ? `Progress as of ${formatProjectDate(ready.as_of)}` : "Progress"}</h2>
-        {ready?.status && !recorded && <strong className="pg-status" title={NO_APPROVED_LOGBOOK}>—</strong>}
+        {ready?.status && !recorded && <strong className="pg-status" title={NO_SWA_YET}>—</strong>}
         {ready?.status && recorded && (
           <strong className={`pg-status pg-${ready.status}`}>
             <span aria-hidden="true">{STATUS_ICONS[ready.status]}</span> {PROGRESS_STATUS_LABELS[ready.status]}
@@ -51,7 +52,7 @@ export default function ProjectProgress({ progress, projectId, children }: Props
         <p className="pd-card-empty">{progress.error}</p>
       ) : !ready ? (
         <p className="pd-card-empty">
-          Progress is not available yet. It needs the PERT-CPM schedule (read from the baseline the manager uploads), and verified daily logbooks whose activity lines the site engineer approved as PERT-CPM activities.
+          Progress is not available yet. It needs the PERT-CPM schedule (read from the baseline the manager uploads); the actual comes from the SWA the manager uploads.
         </p>
       ) : (
         <Figures progress={ready} projectId={projectId} recorded={recorded} />
@@ -64,13 +65,13 @@ export default function ProjectProgress({ progress, projectId, children }: Props
         <>
           <ProgressCurve points={recorded ? ready.curve : plannedOnly(ready.curve)} asOf={ready.as_of} />
           <p className="pd-card-note">
-            S-curve: the planned line is the cumulative plan of the baseline PERT-CPM. The actual line is estimated day by day from verified daily logbooks
-            (approved activity lines, less heavy rain in working hours); it stops at the latest verified logbook, and each dot is a verified logbook.
-            {!recorded && ` ${NO_APPROVED_LOGBOOK}: only the planned line is drawn.`}
+            S-curve: the planned line is the cumulative plan of the baseline PERT-CPM. The actual line is the total accomplishment to date of the
+            uploaded SWAs as encoded: 0 before the first SWA, then each SWA&apos;s total until the next one. Each dot is a verified logbook (a site record).
+            {!recorded && ` ${NO_SWA_YET}: only the planned line is drawn.`}
           </p>
         </>
       ) : (
-        <p className="pd-card-empty">No S-curve yet. It is drawn only from the baseline PERT-CPM schedule and the verified daily logbooks, once the schedule exists.</p>
+        <p className="pd-card-empty">No S-curve yet. It is drawn from the baseline PERT-CPM schedule and the uploaded SWAs, once the schedule exists.</p>
       )}
     </section>
   );
@@ -90,7 +91,7 @@ function Figures({ progress, projectId, recorded }: { progress: Progress; projec
           </>
         ) : (
           <>
-            <div><dt>Actual</dt><dd>— <small>{NO_APPROVED_LOGBOOK}</small></dd></div>
+            <div><dt>Actual</dt><dd>— <small>{NO_SWA_YET}</small></dd></div>
             <div><dt>Slippage</dt><dd>—</dd></div>
           </>
         )}
@@ -104,13 +105,13 @@ function Figures({ progress, projectId, recorded }: { progress: Progress; projec
           <strong className="pg-late">▲ Late critical:</strong> {late.map((row) => `${row.code} ${row.description}`).join("; ")}.
         </p>
       )}
-      {!recorded && <p className="pd-card-empty">No work day has been approved yet: approve the service&apos;s matches of the activity lines on verified daily logbooks.</p>}
+      {!recorded && <p className="pd-card-empty">No SWA has been uploaded yet: the manager uploads the SWA (Excel) on the SWA page.</p>}
       {unmatched.length > 0 && (
         <div className="pd-card-note" role="status">
           <strong>
             {unmatched.length} verified {unmatched.length === 1 ? "logbook has" : "logbooks have"} lines that were never matched to the PERT-CPM.
           </strong>{" "}
-          They count only after their lines are matched and approved; matching runs only when requested.
+          Matching them to the PERT-CPM keeps the site records complete (it does not change the actual); matching runs only when requested.
           <ul className="pg-unmatched">
             {unmatched.map((logbook) => (
               <li key={logbook.id}>
@@ -122,7 +123,7 @@ function Figures({ progress, projectId, recorded }: { progress: Progress; projec
       )}
       {progress.orphaned.length > 0 && (
         <p className="pd-card-note" role="status">
-          Work days on {progress.orphaned.map((item) => item.code).join(", ")} are kept but not counted: {progress.orphaned.length === 1 ? "that activity is" : "those activities are"} no longer in the PERT-CPM.
+          Work days on {progress.orphaned.map((item) => item.code).join(", ")} are kept as site records: {progress.orphaned.length === 1 ? "that activity is" : "those activities are"} no longer in the PERT-CPM.
         </p>
       )}
     </>

@@ -1,39 +1,40 @@
 """The Monthly Progress Report and the contract changes (Stage 6): the month, MPR No. and "as of"
 date, the Statement of Time Elapsed with and without contract changes (entered on a saved
-report's statement), the SWA columns from the activities' actual %, the saved history and the
-roles.
+report's statement), the SWA page and the actual % taken from the month's uploaded SWA as encoded,
+the saved history and the roles.
 
 The API tests use the project of test_weekly_reports (PRJ-LOG, 2026-01-05 to 2026-12-20, A1
 "Excavation for footings" 50 cu.m. x 250 = 12,500, B2 a lump sum of 4,000.50): the 01-10 logbook
-is verified with its line approved as A1 (one work day: 10% of A1's 10 days); the 01-12 logbook is
-verified with no approved line. January 2026 is MPR No. 1.
+is verified with its line approved as A1 (a site record: no progress); the 01-12 logbook is
+verified with no approved line. January 2026 is MPR No. 1; its SWA (with_swa) is dated 01-15:
+A1 at 10%, total 2.5%.
 """
 
 from datetime import date, datetime, timezone
 
 import pytest
-from conftest import audit_log
+from conftest import add_swa, audit_log
 from sqlalchemy import select
 
 from rag_backend.database.models import ContractChange, MonthlyReport
 from rag_backend.services import local_time
-from rag_backend.services.boq import BoqItem
 from rag_backend.services.monthly_reports import (
     BEFORE_START_MONTH,
     FUTURE_MONTH,
-    NO_ACTUAL,
+    NO_SWA_FOR_MONTH,
     NO_VERIFIED_LOGBOOK_MONTH,
     NOT_FIRST_OF_MONTH,
     ContractValues,
+    MonthSwa,
     as_of_date,
     month_end,
     mpr_no,
     report_months,
     revise_contract,
     statement,
-    swa,
+    swa_page,
 )
-from rag_backend.services.progress import ApprovedMatch, PlannedActivity, project_progress
+from rag_backend.services.progress import PlannedActivity, SwaAnchor, project_progress
 from rag_backend.services.roles import CONTRACT_CHANGE_ROLES, MONTHLY_REPORT_EDITOR_ROLES, MONTHLY_REPORT_VIEWER_ROLES
 from rag_backend.services.weekly_reports import ReportProject
 
@@ -43,6 +44,13 @@ from test_project_records import embedder, store  # noqa: F401
 from test_weekly_reports import reported  # noqa: F401
 
 JANUARY = "2026-01-01"
+
+
+@pytest.fixture
+async def with_swa(reported, session_factory):  # noqa: F811
+    """The reported project with January's SWA uploaded (dated 2026-01-15: A1 10%, total 2.5%)."""
+    await add_swa(session_factory, reported, "2026-01-15", {"A1": 10.0}, 2.5, filename="SWA January.xlsx")
+    return reported
 
 
 def reports_url(project: str, *parts: str) -> str:
@@ -84,13 +92,12 @@ ACTIVITIES = [
 ]
 
 
-def progress_on(as_of: date, matches: list[ApprovedMatch]):
-    logbooks = {match.log_date: None for match in matches}
-    return project_progress(ACTIVITIES, matches, as_of, logbooks=logbooks, actual_through=max(logbooks, default=None), project_start=date(2026, 3, 28))
+def progress_on(as_of: date, swas: list[SwaAnchor] = ()):
+    return project_progress(ACTIVITIES, [], as_of, project_start=date(2026, 3, 28), swas=swas)
 
 
 def test_the_statement_without_and_with_contract_changes() -> None:
-    progress = progress_on(date(2026, 4, 30), [ApprovedMatch("A1", date(2026, 3, 30))])
+    progress = progress_on(date(2026, 4, 30), [SwaAnchor(date(2026, 4, 30), 7.5, {"A1": 10})])
     plain = statement(PROJECT, ContractValues(), date(2026, 4, 30), progress, 7.5)  # the SWA's total "% To Date"
     assert (plain["original_contract_amount"], plain["revised_contract_amount"], plain["change_order"]) == (98064906.95, 98064906.95, False)
     assert (plain["suspension_days"], plain["extension_days"]) == (0, 0)
@@ -111,7 +118,7 @@ def test_the_statement_without_and_with_contract_changes() -> None:
 
 
 def test_a_saved_report_is_revised_with_the_contract_values_entered_on_it() -> None:
-    progress = progress_on(date(2026, 4, 30), [ApprovedMatch("A1", date(2026, 3, 30))])
+    progress = progress_on(date(2026, 4, 30), [SwaAnchor(date(2026, 4, 30), 7.5, {"A1": 10})])
     content = {
         "as_of": "2026-04-30", "project": {"start_date": "2026-03-28", "completion_date": "2027-01-21"},
         "statement": statement(PROJECT, ContractValues(), date(2026, 4, 30), progress, 7.5), "contract_change": None, "swa": {"rows": []},
@@ -126,38 +133,28 @@ def test_a_saved_report_is_revised_with_the_contract_values_entered_on_it() -> N
     assert back["statement"] == content["statement"]
 
 
-def test_without_an_approved_line_there_is_no_actual_progress() -> None:
-    result = statement(PROJECT, ContractValues(), date(2026, 3, 31), progress_on(date(2026, 3, 31), []), 0.0)
-    assert (result["actual_percent"], result["slippage"], result["status"], result["remarks"]) == (None, None, None, NO_ACTUAL)
+# --- The SWA page: the uploaded SWA as encoded ---------------------------------------------------------
 
 
-# --- The SWA ------------------------------------------------------------------------------------------
-
-
-def test_the_swa_columns_come_from_the_activities_actual_percent() -> None:
-    # A1: one work day in March (10%) and two in April (20%); B2: completed in April.
-    matches = [ApprovedMatch("A1", date(2026, 3, 30)), ApprovedMatch("A1", date(2026, 4, 1)), ApprovedMatch("A1", date(2026, 4, 2)),
-               ApprovedMatch("B2", date(2026, 4, 1), completed=True)]
-    items = [BoqItem("801", "Excavation", "cu.m.", 50, 140, 7500, "A1", "PART II. CIVIL"), BoqItem("1027", "Plastering", "l.s.", 1, 2500, 2500, "B2", "PART II. CIVIL")]
-    result = swa(items, progress_on(date(2026, 4, 30), matches), date(2026, 4, 1), date(2026, 4, 30))
-    group, a1, b2 = result["rows"]
-    assert group == {"kind": "group", "label": "PART II. CIVIL"}  # one group row where the work group starts
-    assert a1["weight"] == pytest.approx(75) and b2["weight"] == pytest.approx(25)
-    assert a1["qty"] == pytest.approx({"previous": 5, "this_period": 10, "to_date": 15})  # 50 x 10%, 20%, 30%
-    assert a1["percent"] == pytest.approx({"previous": 7.5, "this_period": 15, "to_date": 22.5, "balance": 52.5})  # share x Wt.%
-    assert a1["cost"] == pytest.approx({"previous": 750, "this_period": 1500, "to_date": 2250, "balance": 5250})  # amount x share
-    assert a1["unit_cost"] == 140  # as written in the BOQ (the cost columns use the amount)
-    assert b2["percent"] == pytest.approx({"previous": 0, "this_period": 25, "to_date": 25, "balance": 0})
-    totals = result["totals"]
-    assert totals["total_contract_cost"] == 10000 and totals["weight"] == pytest.approx(100)
-    assert totals["percent"] == pytest.approx({"previous": 7.5, "this_period": 40, "to_date": 47.5, "balance": 52.5})
-    assert totals["cost"] == pytest.approx({"previous": 750, "this_period": 4000, "to_date": 4750, "balance": 5250})
+def test_the_swa_page_is_the_uploaded_swa_as_encoded() -> None:
+    rows = [
+        {"kind": "group", "label": "PART II. CIVIL"},
+        {"kind": "item", "item_no": "801", "quantity": 50, "weight": 75, "qty": {"previous": 5, "this_period": None, "to_date": None, "balance": None},
+         "percent": {"previous": 7.5, "this_period": None, "to_date": 7.5, "balance": None}, "percent_done": 10},
+    ]
+    content = {"sheet": "April", "rows": rows, "printed": {"total_to_date": 7.5}, "computed": {"actual_percent": 7.5, "this_period_percent": None}}
+    page = swa_page(MonthSwa(date(2026, 4, 30), "SWA April.xlsx", 7.5, content))
+    assert page["rows"] == rows  # blank cells stay blank: nothing is filled in or recomputed
+    assert (page["as_of"], page["filename"], page["sheet"], page["printed"], page["computed"]) == (
+        "2026-04-30", "SWA April.xlsx", "April", {"total_to_date": 7.5}, content["computed"],
+    )
 
 
 # --- The API -----------------------------------------------------------------------------------------
 
 
-async def test_the_manager_enters_the_contract_values_on_a_report(client, people, reported, session_factory) -> None:  # noqa: F811
+async def test_the_manager_enters_the_contract_values_on_a_report(client, people, with_swa, session_factory) -> None:  # noqa: F811
+    reported = with_swa
     ana = people["headers"]["ana"]
     report = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
     values = {"revised_contract_amount": 17000, "suspension_days": 2, "extension_days": 5}
@@ -192,7 +189,8 @@ async def test_the_manager_enters_the_contract_values_on_a_report(client, people
     assert (await client.put(contract_url(reported, missing), headers=ana, json={})).status_code == 404
 
 
-async def test_the_manager_generates_the_month_and_each_generation_is_saved(client, people, reported, embedder, session_factory) -> None:  # noqa: F811
+async def test_the_manager_generates_the_month_and_each_generation_is_saved(client, people, with_swa, embedder, session_factory) -> None:  # noqa: F811
+    reported = with_swa
     ana = people["headers"]["ana"]
     months = (await client.get(reports_url(reported, "months"), headers=ana)).json()
     assert months == [{"month_start": JANUARY, "as_of": "2026-01-31", "mpr_no": 1, "logbook_days": 2}]
@@ -208,14 +206,13 @@ async def test_the_manager_generates_the_month_and_each_generation_is_saved(clie
     assert (st["revised_contract_amount"], st["suspension_days"], st["extension_days"]) == (16500.5, 0, 0)
     assert (st["calendar_days_elapsed"], st["original_contract_days"]) == (27, 350)
     progress = (await client.get(f"/api/v1/projects/{reported}/progress?as_of=2026-01-31", headers=ana)).json()
-    swa_to_date = round(content["swa"]["totals"]["percent"]["to_date"], 2)  # the actual: the SWA's total
-    assert (st["planned_percent"], st["actual_percent"]) == (progress["planned_percent"], swa_to_date)
-    assert st["slippage"] == round(swa_to_date - progress["planned_percent"], 2)
+    # The actual: the month's uploaded SWA's total as encoded (the approved 01-10 line adds nothing).
+    assert (st["planned_percent"], st["actual_percent"], progress["actual_percent"]) == (progress["planned_percent"], 2.5, 2.5)
+    assert st["slippage"] == round(2.5 - progress["planned_percent"], 2)
     assert content["concerns"]["Issues/ Risk:"] == [{"text": "Afternoon rain. (on 2 days)", "days": 2}]
-    rows = {row["item_no"]: row for row in content["swa"]["rows"]}
-    assert rows["A1"]["qty"] == pytest.approx({"previous": 0, "this_period": 5, "to_date": 5})  # 50 cu.m. x 10%
-    assert rows["A1"]["cost"]["to_date"] == pytest.approx(1250)
-    assert content["swa"]["totals"]["percent"]["to_date"] == pytest.approx(st["actual_percent"], abs=0.01)
+    assert content["swa_upload"] == {"as_of": "2026-01-15", "actual_percent": 2.5, "filename": "SWA January.xlsx"}
+    assert content["swa"]["rows"] == [{"kind": "item", "item_no": "A1", "percent_done": 10.0}]  # the SWA's rows, as saved
+    assert (content["swa"]["as_of"], content["swa"]["printed"]) == ("2026-01-15", {"total_to_date": 2.5})
     assert len(embedder.queries) == queries  # no AI and no embedding search
     # With contract values entered on another report, then generated again: a new row (history),
     # latest first, that starts from the latest values (they carry forward).
@@ -233,7 +230,8 @@ async def test_the_manager_generates_the_month_and_each_generation_is_saved(clie
         assert len((await session.execute(select(ContractChange))).scalars().all()) == 1
 
 
-async def test_a_month_not_over_is_reported_as_of_today(client, people, reported, monkeypatch) -> None:  # noqa: F811
+async def test_a_month_not_over_is_reported_as_of_today(client, people, with_swa, monkeypatch) -> None:  # noqa: F811
+    reported = with_swa
     today_is(monkeypatch, date(2026, 1, 20))
     ana = people["headers"]["ana"]
     assert (await client.get(reports_url(reported, "months"), headers=ana)).json()[0]["as_of"] == "2026-01-20"
@@ -252,10 +250,16 @@ async def test_months_that_cannot_be_reported_are_refused(client, people, report
     assert (response := await generate("2026-01-02")).status_code == 422 and response.json()["detail"] == NOT_FIRST_OF_MONTH
     assert (response := await generate("2025-12-01")).status_code == 422 and response.json()["detail"] == BEFORE_START_MONTH
     assert (response := await generate("2026-03-01")).status_code == 422 and response.json()["detail"] == NO_VERIFIED_LOGBOOK_MONTH
+    # January has verified logbooks but no SWA uploaded (the setup's SWA is deleted first): nothing
+    # is generated from the site logs.
+    for upload in (await client.get(f"/api/v1/projects/{reported}/swa", headers=ana)).json():
+        assert (await client.delete(f"/api/v1/projects/{reported}/swa/{upload['id']}", headers=ana)).status_code == 200
+    assert (response := await generate(JANUARY)).status_code == 422 and response.json()["detail"] == NO_SWA_FOR_MONTH == "Upload the SWA for this month first."
     assert (await client.get(reports_url(reported), headers=ana)).json() == []
 
 
-async def test_members_only_view_and_the_admin_has_no_access(client, people, reported) -> None:  # noqa: F811
+async def test_members_only_view_and_the_admin_has_no_access(client, people, with_swa) -> None:  # noqa: F811
+    reported = with_swa
     headers = people["headers"]
     assert set(MONTHLY_REPORT_EDITOR_ROLES) == set(CONTRACT_CHANGE_ROLES) == {"manager"}
     assert set(MONTHLY_REPORT_VIEWER_ROLES) == {"manager", "site_engineer", "contractor"}
@@ -274,7 +278,8 @@ async def test_members_only_view_and_the_admin_has_no_access(client, people, rep
         assert (await client.put(contract_url(reported, report["id"]), headers=headers[refused], json={})).status_code == 403
 
 
-async def test_only_the_manager_deletes_a_report_and_the_contract_changes_stay(client, people, reported, session_factory) -> None:  # noqa: F811
+async def test_only_the_manager_deletes_a_report_and_the_contract_changes_stay(client, people, with_swa, session_factory) -> None:  # noqa: F811
+    reported = with_swa
     headers = people["headers"]
     ana = headers["ana"]
     first = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
@@ -294,17 +299,3 @@ async def test_only_the_manager_deletes_a_report_and_the_contract_changes_stay(c
     assert (actor, target, details["mpr_no"]) == ("ana", first["id"], 1)
     again = (await client.post(reports_url(reported), headers=ana, json={"month_start": JANUARY})).json()
     assert again["content"]["statement"]["revised_contract_amount"] == 17000  # later reports still start from it
-
-
-def test_the_generated_swa_counts_the_quantities_measured_on_the_site_logs() -> None:
-    """A1 (50 cu.m., 10 days): 30 cu.m. measured on 03-30, then a day without a quantity (one tenth):
-    70% done, partly measured; B2 never worked on."""
-    matches = [ApprovedMatch("A1", date(2026, 3, 30), quantity=30), ApprovedMatch("A1", date(2026, 4, 1))]
-    items = [BoqItem("801", "Excavation", "cu.m.", 50, 150, 7500, "A1", None), BoqItem("1027", "Plastering", "l.s.", 1, 2500, 2500, "B2", None)]
-    result = swa(items, progress_on(date(2026, 4, 30), matches), date(2026, 4, 1), date(2026, 4, 30))
-    a1, b2 = result["rows"]
-    assert a1["qty"] == pytest.approx({"previous": 30, "this_period": 5, "to_date": 35})  # 30 measured + one tenth of 50
-    assert (a1["basis"], b2["basis"]) == ("mixed", None)
-    assert result["basis"] == {"measured": 0, "estimated": 0, "mixed": 1}
-    only_measured = swa(items, progress_on(date(2026, 4, 30), matches[:1]), date(2026, 4, 1), date(2026, 4, 30))
-    assert only_measured["rows"][0]["basis"] == "measured" and only_measured["rows"][0]["qty"]["to_date"] == pytest.approx(30)

@@ -3,15 +3,18 @@
 Pure part: a project from 2026-03-20 to 2026-05-31 with
 - A "Mobilization" (10 days, 03-20..03-29, 60,000) and B "Excavation" (20 days, 04-25..05-14,
   40,000), weighted by amount 0.6 / 0.4, and the milestone M (05-31, weight 0);
-- verified logbooks on 03-20, 03-21, 03-22 (5 hours of heavy rain) and 04-30 (the latest).
+- verified logbooks on 03-20, 03-21, 03-22 (5 hours of heavy rain) and 04-30 (the latest): site
+  records (work days, manpower, equipment) that earn no progress;
+- the SWA as of 04-30: A 25%, B 5%, total 17% (the only actual).
 """
 
 from datetime import date
 
 import pytest
+from conftest import add_swa
 
 from rag_backend.services.logbook_extraction import EQUIPMENT_TYPES, MANPOWER_ROLES
-from rag_backend.services.progress import WORK_HOUR_SLOTS, ApprovedMatch, project_progress
+from rag_backend.services.progress import WORK_HOUR_SLOTS, ApprovedMatch, SwaAnchor, project_progress
 from rag_backend.services.progress_sheet import (
     PeriodInput,
     SheetActivity,
@@ -54,13 +57,14 @@ MATCHES = [
     ApprovedMatch("A", date(2026, 3, 22), "Mobilization"),
     ApprovedMatch("B", date(2026, 4, 30), "Excavation at grid A"),
 ]
+SWAS = [SwaAnchor(date(2026, 4, 30), 17.0, {"A": 25.0, "B": 5.0}, "swa-april.xlsx")]
 
 
-def sheet(*, saved_periods=(), show_lines=True, matches=MATCHES, logbooks=LOGBOOKS):
+def sheet(*, saved_periods=(), show_lines=True, matches=MATCHES, logbooks=LOGBOOKS, swas=SWAS):
     latest = max(logbooks, default=None)
     progress = project_progress(
         [a.planned() for a in ACTIVITIES], matches, END,
-        logbooks={day: data.get("weather") for day, data in logbooks.items()}, actual_through=latest, project_start=START,
+        logbooks={day: data.get("weather") for day, data in logbooks.items()}, project_start=START, swas=swas,
     )
     return build_sheet(
         project_name="Gents Dormitory", location="Butuan City", project_start=START, project_end=END, activities=ACTIVITIES,
@@ -106,18 +110,19 @@ def test_the_header_item_columns_and_planned_rows_come_from_the_baseline() -> No
     assert (result.planned_amount, result.planned_amount_cumulative) == ([72_000, 28_000], [72_000, 100_000])
 
 
-def test_the_actual_rows_come_from_the_work_days_and_future_periods_stay_blank() -> None:
+def test_the_actual_rows_come_from_the_swa_and_future_periods_stay_blank() -> None:
     result = sheet()
     a, b, m = result.rows
-    # A: 10% + 10% + 5% (half the working hours lost to heavy rain) = 25% x 0.6 = 15. B: one day = 5% x 0.4 = 2.
+    # The SWA of 04-30: A 25% x 0.6 = 15, B 5% x 0.4 = 2.
     assert (a.actual_periods, b.actual_periods, m.actual_periods) == ([15, None], [2, None], [0, None])
-    assert (result.actual_percent, result.actual_cumulative) == ([17, None], [17, None])  # May is after the latest logbook
+    assert (result.actual_percent, result.actual_cumulative) == ([17, None], [17, None])  # May is after the latest SWA
     assert (result.actual_amount, result.actual_amount_cumulative) == ([17_000, None], [17_000, None])
-    assert (a.actual_percent, b.actual_percent, result.latest_verified_date) == (25, 5, date(2026, 4, 30))
-    assert [(d.log_date, d.day, d.weather_factor, d.heavy_rain_hours, d.credit, d.lines) for d in a.work_days] == [
-        (date(2026, 3, 20), 0, 1.0, 0, 10, ["Mobilization of equipment"]),
-        (date(2026, 3, 21), 1, 1.0, 0, 10, ["Mobilization cont'd"]),
-        (date(2026, 3, 22), 2, 0.5, 5, 5, ["Mobilization"]),
+    assert (a.actual_percent, b.actual_percent, result.latest_verified_date, result.latest_swa_date) == (25, 5, date(2026, 4, 30), date(2026, 4, 30))
+    # The approved logbook lines are work days drawn on the sheet (site records, no credit).
+    assert [(d.log_date, d.day, d.heavy_rain_hours, d.lines) for d in a.work_days] == [
+        (date(2026, 3, 20), 0, 0, ["Mobilization of equipment"]),
+        (date(2026, 3, 21), 1, 0, ["Mobilization cont'd"]),
+        (date(2026, 3, 22), 2, 5, ["Mobilization"]),
     ]
     assert a.late_critical is True  # critical and only 25% done after its planned finish
     # Without logbook access (contractors) the lines are left out; the numbers stay.
@@ -125,11 +130,13 @@ def test_the_actual_rows_come_from_the_work_days_and_future_periods_stay_blank()
     assert [d.lines for d in hidden.work_days] == [[], [], []] and hidden.actual_periods == [15, None]
 
 
-def test_without_a_verified_logbook_every_actual_value_is_blank() -> None:
-    result = sheet(matches=[], logbooks={})
+def test_without_an_swa_every_actual_value_is_blank_whatever_the_logbooks_say() -> None:
+    result = sheet(swas=[])
     assert result.actual_percent == [None, None] and result.actual_cumulative == [None, None]
     assert all(row.actual_periods == [None, None] for row in result.rows)
-    assert result.manpower == [] and result.logbook_days == [0, 0]
+    assert result.latest_swa_date is None and len(result.rows[0].work_days) == 3  # the work days are still shown
+    empty = sheet(matches=[], logbooks={}, swas=[])
+    assert empty.manpower == [] and empty.logbook_days == [0, 0]
 
 
 def test_manpower_and_equipment_are_the_average_per_verified_logbook_day() -> None:
@@ -150,7 +157,7 @@ def test_the_bar_charts_own_period_headers_are_used_when_saved() -> None:
 
 def test_a_duration_weighted_schedule_has_no_amounts() -> None:
     unpriced = [SheetActivity(a.code, a.item_no, a.work_group, a.description, a.unit, a.quantity, None, None, a.duration_days, a.planned_start, a.planned_finish, a.is_critical) for a in ACTIVITIES]
-    progress = project_progress([a.planned() for a in unpriced], MATCHES, END, actual_through=date(2026, 4, 30))
+    progress = project_progress([a.planned() for a in unpriced], MATCHES, END, swas=SWAS)
     result = build_sheet(
         project_name="P", location="L", project_start=START, project_end=END, activities=unpriced, saved_periods=[], progress=progress,
         counts=[], latest=date(2026, 4, 30), show_lines=True,
@@ -167,7 +174,7 @@ def sheet_url(project: str) -> str:
     return f"/api/v1/projects/{project}/progress/sheet"
 
 
-async def test_the_sheet_endpoint_shows_planned_and_logbook_based_actual(client, people, project_id, model) -> None:  # noqa: F811
+async def test_the_sheet_endpoint_shows_planned_and_the_swa_actual(client, people, project_id, model, session_factory) -> None:  # noqa: F811
     # No schedule yet: the blank form, with the project's calendar months and nothing else.
     blank = (await client.get(sheet_url(project_id), headers=people["headers"]["juan"])).json()
     assert (blank["available"], blank["first_day"], blank["total_days"], blank["duration_days"]) == (False, "2026-01-05", 350, 350)
@@ -179,6 +186,11 @@ async def test_the_sheet_endpoint_shows_planned_and_logbook_based_actual(client,
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 excavation of footings"]))["id"]
     juan = people["headers"]["juan"]
     assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
+    # The approved line alone is a site record: no actual yet.
+    before = (await client.get(sheet_url(project_id), headers=juan)).json()
+    assert before["latest_swa_date"] is None and before["actual_percent"][:2] == [None, None]
+    assert before["rows"][0]["work_days"][0]["lines"] == ["A1 excavation of footings"]
+    await add_swa(session_factory, project_id, "2026-01-31", {"A1": 10.0}, 6.67)
 
     body = (await client.get(sheet_url(project_id), headers=juan)).json()
     assert body["available"] is True and body["periods_from_file"] is False and body["shows_logbook_lines"] is True
@@ -186,8 +198,8 @@ async def test_the_sheet_endpoint_shows_planned_and_logbook_based_actual(client,
     assert (body["project_start"], body["duration_days"], body["latest_verified_date"]) == ("2026-01-05", 350, "2026-01-10")
     first, second = body["periods"][:2]
     assert (first["label"], first["has_actual"], second["label"], second["has_actual"]) == ("January 5 - 31, 2026", True, "February 1 - 28, 2026", False)
-    # One work day of A1 (10% x 2/3) in January; February has no actual value yet.
-    assert body["actual_percent"][:2] == [6.67, None]
+    # A1 at 10% on the SWA of 01-31 (x 2/3) in January; February has no actual value yet.
+    assert body["actual_percent"][:2] == [6.67, None] and body["latest_swa_date"] == "2026-01-31"
     a1 = body["rows"][0]
     assert (a1["code"], a1["actual_percent"], a1["work_days"][0]["lines"]) == ("A1", 10, ["A1 excavation of footings"])
     assert [(row["name"], row["periods"][0]) for row in body["manpower"]] == [("Laborer", 18), ("Mason", 4), ("Steel Man", 5)]

@@ -9,7 +9,7 @@ import type { ActivityAtRisk } from "./weather";
 
 export type AlertKind = "pert_cpm_uploaded" | "plan_change_confirmed" | "slippage_behind" | "slippage_critical" | "weather_storm" | "weather_heat";
 
-/** The progress card's figures as of today; actual progress counts verified logbooks only. */
+/** The progress card's figures as of today; the actual is the latest uploaded SWA's (the logbooks are site records). */
 export type SlippageFacts = {
   as_of: string;
   planned_percent: number;
@@ -17,6 +17,8 @@ export type SlippageFacts = {
   slippage: number;
   latest_verified_date: string | null;
   verified_logbooks: number;
+  /** The latest SWA's date (null or absent: no SWA uploaded yet). */
+  latest_swa_date?: string | null;
 };
 
 export type WeatherFacts = {
@@ -106,13 +108,11 @@ export function daysBetween(from: string, to: string): number | null {
   return start === null || end === null ? null : Math.round((end - start) / 86_400_000);
 }
 
-/** The Note of a slippage alert, with dates written by formatDate ("Apr 7, 2026"): no verified
- *  logbook at all, or a latest one 2 or more days before the as-of date; null otherwise. */
+/** The Note of a slippage alert, with dates written by formatDate ("Apr 7, 2026"): no SWA uploaded
+ *  yet, or the date of the SWA the actual comes from (held until the next SWA). */
 export function slippageNote(facts: SlippageFacts, formatDate: (value: string) => string): string | null {
-  if (!facts.latest_verified_date) return "No verified logbooks yet: actual progress counts verified logbooks only.";
-  const gap = daysBetween(facts.latest_verified_date, facts.as_of);
-  if (gap === null || gap < 2) return null;
-  return `The latest verified logbook is from ${formatDate(facts.latest_verified_date)}, ${gap} days before ${formatDate(facts.as_of)}: days without a verified logbook add no actual progress.`;
+  if (!facts.latest_swa_date) return "No SWA uploaded yet: the actual progress comes only from the SWA the Manager uploads.";
+  return `Actual from the SWA as of ${formatDate(facts.latest_swa_date)}; it is held until the next SWA is uploaded.`;
 }
 
 /** "Revision 2 · plan.pdf", "plan.pdf", or "" when the source is unknown. */

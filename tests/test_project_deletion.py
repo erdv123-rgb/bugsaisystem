@@ -38,6 +38,8 @@ from test_project_documents import assign
 from test_project_members import create_project, people  # noqa: F401
 from test_progress_api import CIVIL, link, links_url, logbook_with_lines, save_activities
 
+from conftest import add_swa
+
 # Every table that holds project data, with how to find a project's rows in it.
 PROJECT_TABLES = {
     "members": (ProjectMember, lambda pid: ProjectMember.project_id == pid),
@@ -73,9 +75,10 @@ async def rows(session_factory, project: str) -> dict[str, int]:
 
 async def full_project(client, people, project, model, session_factory) -> None:  # noqa: F811
     """Members, PERT-CPM baseline, activities and bar chart periods, a revision, a verified logbook
-    with the AI's matches and links (and their history, a progress status and notice), and a
-    manager's letter (with its notification)."""
+    with the AI's matches and links (and their history), the manager's SWA (a progress status and
+    notice), and a manager's letter (with its notification)."""
     await save_activities(client, people, project)  # uploads the baseline file, then the activities
+    await add_swa(session_factory, project, "2026-01-10", {"A1": 50.0}, 20.0)  # the actual progress
     async with session_factory() as session:  # as saved with a bar chart's period headers
         session.add(ProjectSchedulePeriod(project_id=uuid.UUID(project), sort_order=0, label="January 2026", start_date=date(2026, 1, 1), end_date=date(2026, 1, 31)))
         await session.commit()
@@ -91,6 +94,8 @@ async def full_project(client, people, project, model, session_factory) -> None:
     await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")
     rejected = await client.post(links_url(project, logbook).replace("/links", "/matches/reject"), headers=juan, json={"category": CIVIL, "line_index": 1})
     assert rejected.status_code == 200, rejected.text
+    # Today's progress read records the status (from the SWA) and the contractor's notice.
+    assert (await client.get(f"/api/v1/projects/{project}/progress", headers=people["headers"]["ana"])).status_code == 200
     await existing_letter(session_factory, project, people["ids"]["pedro"], category="project_concern", subject="Slippage", body="Catch-up plan, please.")
 
 

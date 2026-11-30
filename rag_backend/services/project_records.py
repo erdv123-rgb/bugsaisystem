@@ -291,7 +291,7 @@ def line_match_record(project: Project, link: LogbookLineLink, descriptions: dic
         f"as work on {activity} by {link.updated_by}."
     )
     if link.completed:
-        text += " The line says the activity was completed (approved: 100% from this date)."
+        text += " The line says the activity was completed (a site record; the actual % comes from the SWA)."
     return _record(
         project, LINE_MATCH, str(link.id), text, source_id=str(link.id), day=link.log_date,
         activity_code=link.activity_code, logbook_id=str(link.logbook_id), completed=bool(link.completed),
@@ -316,17 +316,17 @@ def remaining(duration_days: int, amount: float | None, actual_percent: float, *
 def progress_records(
     project: Project, progress: ProjectProgress, activities: list[ProjectActivity], *, verified_logbooks: int, last_verified: date | None
 ) -> list[ProjectRecord]:
-    """The project's and each activity's progress as of progress.as_of. Before the first approved
-    logbook match there is no actual progress: only the planned % is given, and nothing is
-    marked behind (as the progress page shows "—")."""
-    has_actual = progress.work_days_counted > 0
+    """The project's and each activity's progress as of progress.as_of. The actual is the latest
+    uploaded SWA's, as encoded; before the first SWA there is no actual progress: only the planned
+    % is given, and nothing is marked behind (as the progress page shows "—")."""
+    has_actual = progress.has_actual
     as_of = progress.as_of
     if has_actual:
         text = (
             f"As of {as_of.isoformat()}, project {project.project_code}: planned {_percent(progress.planned_percent)}, actual "
             f"{_percent(progress.actual_percent)}, slippage {progress.slippage:g} percentage points ({STATUS_PHRASES[progress.status]}). "
-            f"Weighted by {'planned amount' if progress.weighting == 'amount' else 'duration'}; {progress.work_days_counted} work days counted "
-            f"on {verified_logbooks} verified Daily Logbooks"
+            f"Actual from the SWA as of {progress.swa.as_of.isoformat()}; planned weighted by "  # type: ignore[union-attr]
+            f"{'planned amount' if progress.weighting == 'amount' else 'duration'}. {verified_logbooks} verified Daily Logbooks"
             + (f", the latest of {last_verified.isoformat()}." if last_verified else ".")
         )
         late = [row.code for row in progress.late_critical]
@@ -337,8 +337,8 @@ def progress_records(
             text += f" {len(behind)} activities behind schedule: {', '.join(behind)}."
     else:
         text = (
-            f"As of {as_of.isoformat()}, project {project.project_code}: planned {_percent(progress.planned_percent)}. No logbook line "
-            f"has been approved as PERT-CPM work yet, so there is no actual progress ({verified_logbooks} verified Daily Logbooks)."
+            f"As of {as_of.isoformat()}, project {project.project_code}: planned {_percent(progress.planned_percent)}. No SWA has been "
+            f"uploaded yet, so there is no actual progress ({verified_logbooks} verified Daily Logbooks)."
         )
     records = [
         _record(
@@ -354,18 +354,18 @@ def progress_records(
         behind = has_actual and is_behind(row)
         text = f"As of {as_of.isoformat()}, activity {row.code} ({row.description})" + (" on the critical path" if row.is_critical else "") + ": "
         if has_actual:
-            # From the unrounded actual % (row.actual_percent has 2 decimals): the counted work days' credits.
-            days_left, amount_left = remaining(activity.duration_days, activity.amount, actual_percent_on(row.work_days, as_of))
+            # From the unrounded actual % (row.actual_percent has 2 decimals): the activity's SWA %.
+            days_left, amount_left = remaining(activity.duration_days, activity.amount, actual_percent_on(row.swa_steps, as_of))
             text += (
                 f"planned {_percent(row.planned_percent)}, actual {_percent(row.actual_percent)}, slippage {row.slippage:g} percentage points "
-                f"({STATUS_PHRASES[status_for(row.slippage)]}); {len(row.work_days)} work days counted."
+                f"({STATUS_PHRASES[status_for(row.slippage)]}); {len(row.work_days)} logbook work days recorded."
             )
             if row.actual_finish is not None:
                 text += f" Finished {row.actual_finish.isoformat()}."
             elif row.actual_start is not None:
                 text += f" Started {row.actual_start.isoformat()}" + (f"; forecast finish {row.forecast_finish.isoformat()}." if row.forecast_finish else ".")
             else:
-                text += " No work day recorded yet."
+                text += " Not started on the SWA yet."
             if row.delay_days > 0:
                 text += f" {row.delay_days} days late."
             if row.late_critical:
@@ -373,7 +373,7 @@ def progress_records(
             text += f" Remaining (estimated from the actual %): {days_left} of {activity.duration_days} work days"
             text += f", amount {_amount(amount_left)} of {_amount(activity.amount)}." if amount_left is not None and activity.amount is not None else "."
         else:
-            text += f"planned {_percent(row.planned_percent)}; no actual progress yet (no approved logbook line)."
+            text += f"planned {_percent(row.planned_percent)}; no actual progress yet (no SWA uploaded)."
         records.append(
             _record(
                 project, ACTIVITY_PROGRESS, row.code, text, source_id=f"{project.id}:{row.code}", day=as_of, activity_code=row.code,

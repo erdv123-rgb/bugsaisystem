@@ -45,14 +45,14 @@ export default function ProgressCurve({ points, asOf }: Props) {
     <figure className="pg-curve">
       <figcaption>
         <span className="pg-legend"><i className="pg-key pg-key-planned" aria-hidden="true" /> Planned (cumulative)</span>
-        <span className="pg-legend"><i className="pg-key pg-key-actual" aria-hidden="true" /> Actual (verified logbooks)</span>
-        <span className="pg-legend"><i className="pg-key-dot" aria-hidden="true" /> A verified logbook</span>
+        <span className="pg-legend"><i className="pg-key pg-key-actual" aria-hidden="true" /> Actual (SWA)</span>
+        <span className="pg-legend"><i className="pg-key-dot" aria-hidden="true" /> A verified logbook (site record)</span>
       </figcaption>
       <div className="pg-curve-box">
         <svg
           viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
           role="img"
-          aria-label={`S-curve from ${formatProjectDate(points[0].day)} to ${formatProjectDate(last.day)}: planned ${formatPercent(points[geometry.asOf]?.planned ?? null)} and actual ${formatPercent(lastActual?.actual ?? null)} as of the latest verified logbook. Use the left and right arrow keys to read each day.`}
+          aria-label={`S-curve from ${formatProjectDate(points[0].day)} to ${formatProjectDate(last.day)}: planned ${formatPercent(points[geometry.asOf]?.planned ?? null)} and actual ${formatPercent(lastActual?.actual ?? null)} as of the as-of date (from the latest SWA). Use the left and right arrow keys to read each day.`}
           tabIndex={0}
           onKeyDown={onKey}
           onBlur={() => setActive(null)}
@@ -87,7 +87,7 @@ export default function ProgressCurve({ points, asOf }: Props) {
           <div className="pg-tooltip" role="status" style={{ left: `${((PAD.left + geometry.xs[active!]) / WIDTH) * 100}%` }}>
             <strong>{formatProjectDate(point.day)}</strong>
             <span><i className="pg-key pg-key-planned" aria-hidden="true" /> <b>{formatPercent(point.planned)}</b> planned</span>
-            <span><i className="pg-key pg-key-actual" aria-hidden="true" /> <b>{point.actual === null ? "after the latest verified logbook" : formatPercent(point.actual)}</b>{point.actual === null ? "" : point.logbook ? " actual (verified logbook)" : " actual"}</span>
+            <span><i className="pg-key pg-key-actual" aria-hidden="true" /> <b>{point.actual === null ? "no SWA yet" : formatPercent(point.actual)}</b>{point.actual === null ? "" : point.logbook ? " actual (SWA; verified logbook this day)" : " actual (SWA)"}</span>
           </div>
         )}
       </div>

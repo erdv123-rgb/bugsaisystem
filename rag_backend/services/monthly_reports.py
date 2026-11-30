@@ -13,16 +13,15 @@ page. Built by code, no AI:
   Expiry Date = original expiry + extensions + suspension; Calendar Days Elapsed = as of - start
   + 1; Contract Time Elapsed = calendar days elapsed - suspension; Percent Time Elapsed =
   contract time elapsed / revised contract time. Planned % ("Planned Accomplishment") as of the
-  "as of" date from the PERT-CPM (the progress code, services/progress.py); ACTUAL % ("Actual Accomplishment") = the SWA's
-  total "% To Date" (below), as on the official report; Slippage = SWA actual - planned; Remarks =
-  the slippage status (progress.status_for).
+  "as of" date from the PERT-CPM (the progress code, services/progress.py); ACTUAL % ("Actual
+  Accomplishment") = the encoded total accomplishment to date of the month's uploaded SWA, as on
+  the official report; Slippage = SWA actual - planned; Remarks = the slippage status
+  (progress.status_for).
 - Project concerns: the month's logbook concerns, merged as on the weekly report.
-- SWA: one row per BOQ item (boq_items()), generated from the verified site logs and the PERT-CPM.
-  The item's accomplishment is its activity's actual % (share) at the end of the previous month
-  and on the "as of" date (services/progress.py: the quantities the site engineer entered on the
-  approved site-log lines, else the work-day estimate; each row's basis says which): quantity
-  done = quantity x share; % columns = share x Wt.% (the item's part of the project, as on the official SWA), the
-  balance = Wt.% - % to date; cost = amount x share, the balance = amount - cost to date.
+- SWA: the SWA the Manager uploaded for the report's month (the latest one dated in that month),
+  exactly as encoded (services/swa_excel.py): its items, its printed totals and its figures.
+  Nothing is generated from the site logs. A month without an uploaded SWA cannot be reported
+  (NO_SWA_FOR_MONTH).
 """
 
 import calendar
@@ -32,8 +31,7 @@ from datetime import date, timedelta
 
 from langchain_core.documents import Document
 
-from rag_backend.services.boq import BoqItem
-from rag_backend.services.progress import ProjectProgress, actual_percent_on, status_for
+from rag_backend.services.progress import ProjectProgress, status_for
 from rag_backend.services.project_records import LINE_MATCH, LOGBOOK
 from rag_backend.services.weekly_reports import ReportProject, concerns, project_values
 
@@ -42,6 +40,7 @@ FUTURE_MONTH = "This month has not started yet."
 BEFORE_START_MONTH = "This month is before the month of the project's start date."
 NO_VERIFIED_LOGBOOK_MONTH = "This month has no verified Daily Logbook, so there is nothing to report."
 NO_SCHEDULE = "The PERT-CPM schedule has not been imported, so there is no progress to report."
+NO_SWA_FOR_MONTH = "Upload the SWA for this month first."
 
 REMARKS = {
     "far_ahead": "Far ahead of schedule",
@@ -50,7 +49,16 @@ REMARKS = {
     "behind": "Behind schedule",
     "critical": "Critically behind schedule",
 }
-NO_ACTUAL = "No actual progress yet (no logbook line approved as PERT-CPM work)"
+
+
+@dataclass(frozen=True)
+class MonthSwa:
+    """The SWA uploaded for the report's month: its reporting date, file and saved content (as encoded)."""
+
+    as_of: date
+    filename: str
+    actual_percent: float
+    content: dict
 
 
 def month_start(day: date) -> date:
@@ -116,71 +124,36 @@ def contract_time(project_cost: float, start: date, completion: date, contract: 
 
 def statement(project: ReportProject, contract: ContractValues, as_of: date, progress: ProjectProgress, swa_percent: float) -> dict:
     """The Statement of Time Elapsed and Work Accomplished (numbers; the form writes "None" for 0
-    days). Planned % from the PERT-CPM; actual % = the SWA's total "% To Date" (swa_percent); the
-    slippage and the remarks follow from the two."""
-    has_actual = progress.work_days_counted > 0 or progress.swa is not None
+    days). Planned % from the PERT-CPM; actual % = the month's SWA total "% To Date" as encoded
+    (swa_percent); the slippage and the remarks follow from the two."""
     actual = round(swa_percent + 0.0, 2)
     slippage = round(actual - progress.planned_percent + 0.0, 2)
     status = status_for(slippage)
     return contract_time(project.project_cost, project.start_date, project.completion_date, contract, as_of) | {
         "planned_percent": progress.planned_percent,
-        "actual_percent": actual if has_actual else None,
+        "actual_percent": actual,
         "actual_source": "swa",
-        "slippage": slippage if has_actual else None,
-        "status": status if has_actual else None,
-        "remarks": REMARKS[status] if has_actual else NO_ACTUAL,
+        "slippage": slippage,
+        "status": status,
+        "remarks": REMARKS[status],
     }
 
 
-def _columns() -> dict:
-    return {"previous": 0.0, "this_period": 0.0, "to_date": 0.0}
-
-
-def swa(items: list[BoqItem], progress: ProjectProgress, first: date, as_of: date) -> dict:
-    """The SWA rows (a group row where the work group changes) and the totals."""
-    total = sum(item.amount or 0.0 for item in items)
-    days = {row.code: row.work_days for row in progress.activities}
-    previous_end = first - timedelta(days=1)
-    rows: list[dict] = []
-    totals = {"total_contract_cost": round(total, 2), "weight": 0.0, "percent": {**_columns(), "balance": 0.0}, "cost": {**_columns(), "balance": 0.0}}
-    basis_counts = {"measured": 0, "estimated": 0, "mixed": 0}
-    group = None
-    for item in items:
-        if item.work_group and item.work_group != group:
-            rows.append({"kind": "group", "label": item.work_group})
-        group = item.work_group or group
-        work_days = days.get(item.activity_code, [])
-        counted = [day for day in work_days if day.log_date <= as_of]
-        basis = None if not counted else "measured" if all(d.measured for d in counted) else "estimated" if not any(d.measured for d in counted) else "mixed"
-        if basis:
-            basis_counts[basis] += 1
-        previous = actual_percent_on(work_days, previous_end) / 100
-        now = actual_percent_on(work_days, as_of) / 100
-        shares = {"previous": previous, "this_period": now - previous, "to_date": now}
-        amount = item.amount or 0.0
-        weight = amount / total * 100 if total > 0 else 0.0
-        unit_cost = item.unit_cost if item.unit_cost is not None else (amount / item.quantity if item.quantity else 0.0)
-        percent = {key: share * weight for key, share in shares.items()} | {"balance": weight - now * weight}
-        cost = {key: share * amount for key, share in shares.items()} | {"balance": amount - now * amount}
-        rows.append({
-            "kind": "item", "item_no": item.item_no, "activity_code": item.activity_code, "description": item.description,
-            "unit": item.unit or "", "quantity": item.quantity or 0.0, "unit_cost": unit_cost, "amount": amount, "weight": weight,
-            "qty": {key: (item.quantity or 0.0) * share for key, share in shares.items()},
-            "percent": percent, "cost": cost, "basis": basis,
-        })
-        totals["weight"] += weight
-        for key in ("previous", "this_period", "to_date", "balance"):
-            totals["percent"][key] += percent[key]
-            totals["cost"][key] += cost[key]
-    return {"rows": rows, "totals": totals, "basis": basis_counts}
+def swa_page(swa: MonthSwa) -> dict:
+    """The SWA page: the uploaded SWA's items (group rows where the sheet has them), printed totals
+    and figures, exactly as encoded."""
+    content = swa.content
+    return {
+        "as_of": swa.as_of.isoformat(), "filename": swa.filename, "sheet": content.get("sheet", ""),
+        "rows": content["rows"], "printed": content.get("printed", {}), "computed": content.get("computed", {}),
+    }
 
 
 def build_monthly_report(
-    project: ReportProject, first: date, as_of: date, documents: list[Document], items: list[BoqItem], progress: ProjectProgress,
+    project: ReportProject, first: date, as_of: date, documents: list[Document], progress: ProjectProgress, swa: MonthSwa,
     contract: ContractValues, contract_change: dict | None = None,
 ) -> dict:
     """The values of the three pages for the month (first day to the "as of" date)."""
-    statement_of_work = swa(items, progress, first, as_of)
     return {
         "mpr_no": mpr_no(project.start_date, first),
         "month": first.strftime("%Y-%m"),
@@ -188,16 +161,12 @@ def build_monthly_report(
         "as_of": as_of.isoformat(),
         "project": project_values(project),
         "contract_change": contract_change,
-        # The actual: the uploaded SWA's total (with the site-log work after it) when there is one,
-        # else the total of the SWA generated here from the site logs.
-        "statement": statement(
-            project, contract, as_of, progress,
-            progress.actual_percent if progress.swa is not None else statement_of_work["totals"]["percent"]["to_date"],
-        ),
-        "swa_upload": {"as_of": progress.swa.as_of.isoformat(), "actual_percent": progress.swa.total, "filename": progress.swa.filename} if progress.swa else None,
+        # The actual: the month's uploaded SWA's total, as encoded.
+        "statement": statement(project, contract, as_of, progress, swa.actual_percent),
+        "swa_upload": {"as_of": swa.as_of.isoformat(), "actual_percent": swa.actual_percent, "filename": swa.filename},
         "logbook_days": len({d.metadata["date"] for d in documents if d.metadata.get("record_type") == LOGBOOK}),
         "concerns": concerns(documents),
-        "swa": statement_of_work,
+        "swa": swa_page(swa),
         "sources": sorted({d.metadata["source_id"] for d in documents if d.metadata.get("record_type") in (LOGBOOK, LINE_MATCH)}),
     }
 

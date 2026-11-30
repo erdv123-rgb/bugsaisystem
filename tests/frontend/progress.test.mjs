@@ -7,13 +7,13 @@ import {
   curveGeometry,
   formatPercent,
   formatSigned,
-  hasApprovedWorkDays,
+  hasSwaActual,
   logbookLinksUrl,
   logbookLinkUrl,
   MATCH_LINES_ANCHOR,
   matchLinesPath,
   nearestIndex,
-  NO_APPROVED_LOGBOOK,
+  NO_SWA_YET,
   parseProjectProgress,
   plannedOnly,
   PROGRESS_STATUS_LABELS,
@@ -103,26 +103,25 @@ describe("reading the backend's answers", () => {
     assert.equal(parseProjectProgress({ as_of: "x" }), null);
   });
 
-  it("shows '—' for actual, slippage and status, and the planned line only, before the first approved match", () => {
+  it("shows '—' for actual, slippage and status, and the planned line only, before the first SWA", () => {
     const base = { available: true, as_of: "2026-01-10", status: "behind", thresholds: {}, actual_percent: 0, slippage: -40 };
-    const none = parseProjectProgress({ ...base, activities: [{ code: "A1", planned_percent: 40, actual_percent: 0, work_days: 0 }] });
-    assert.equal(hasApprovedWorkDays(none), false);
-    const one = parseProjectProgress({
-      ...base, activities: [{ code: "A1", planned_percent: 40, actual_percent: 10, work_days: 1 }, { code: "B2", planned_percent: 0, actual_percent: 0, work_days: 0 }],
-    });
-    assert.equal(hasApprovedWorkDays(one), true);
+    // Approved logbook work days are site records: without an SWA there is still no actual.
+    const worked = parseProjectProgress({ ...base, activities: [{ code: "A1", planned_percent: 40, actual_percent: 0, work_days: 3 }] });
+    assert.equal(hasSwaActual(worked), false);
+    const withSwa = parseProjectProgress({ ...base, activities: [], swa: { as_of: "2026-01-08", actual_percent: 10, filename: "swa.xlsx" } });
+    assert.equal(hasSwaActual(withSwa), true);
     const points = [{ day: "2026-01-05", planned: 0, actual: 0, logbook: true }, { day: "2026-01-06", planned: 50, actual: 0, logbook: false }];
     const planned = plannedOnly(points);
     assert.deepEqual(planned, [{ day: "2026-01-05", planned: 0, actual: null, logbook: false }, { day: "2026-01-06", planned: 50, actual: null, logbook: false }]);
     assert.equal(curveGeometry(planned, 200, 100).actual, ""); // no actual line
     assert.deepEqual(curveGeometry(planned, 200, 100).logbooks, []); // no actual points
     assert.equal(points[0].actual, 0); // the backend's values themselves are untouched
-    assert.equal(NO_APPROVED_LOGBOOK, "No approved logbook yet");
+    assert.equal(NO_SWA_YET, "No SWA uploaded yet");
 
     const section = source("src/components/ProjectProgress.tsx");
-    assert.match(section, /const recorded = ready !== null && hasApprovedWorkDays\(ready\);/);
-    assert.match(section, /\{ready\?\.status && !recorded && <strong className="pg-status" title=\{NO_APPROVED_LOGBOOK\}>—<\/strong>\}/);
-    assert.match(section, /<div><dt>Actual<\/dt><dd>— <small>\{NO_APPROVED_LOGBOOK\}<\/small><\/dd><\/div>/);
+    assert.match(section, /const recorded = ready !== null && hasSwaActual\(ready\);/);
+    assert.match(section, /\{ready\?\.status && !recorded && <strong className="pg-status" title=\{NO_SWA_YET\}>—<\/strong>\}/);
+    assert.match(section, /<div><dt>Actual<\/dt><dd>— <small>\{NO_SWA_YET\}<\/small><\/dd><\/div>/);
     assert.match(section, /<div><dt>Slippage<\/dt><dd>—<\/dd><\/div>/);
     assert.match(section, /<ProgressCurve points=\{recorded \? ready\.curve : plannedOnly\(ready\.curve\)\} asOf=\{ready\.as_of\} \/>/);
   });
@@ -207,16 +206,16 @@ describe("pages, routes and roles", () => {
   it("draws the S-curve with a legend, end labels, a crosshair and keyboard reading", () => {
     const curve = source("src/components/ProgressCurve.tsx");
     assert.match(curve, /Planned \(cumulative\)/);
-    assert.match(curve, /Actual \(verified logbooks\)/);
+    assert.match(curve, /Actual \(SWA\)/);
     assert.match(curve, /className="pg-end-label"/);
     assert.match(curve, /onPointerMove=\{onPointer\}/);
     assert.match(curve, /event\.key !== "ArrowLeft" && event\.key !== "ArrowRight"/);
-    assert.match(curve, /A verified logbook/); // a dot on each verified logbook date
+    assert.match(curve, /A verified logbook \(site record\)/); // a dot on each verified logbook date
     const card = source("src/components/ProjectProgress.tsx");
     assert.match(card, /STATUS_ICONS\[ready\.status\]/); // the status is never color alone
     // The activity table is replaced by the PERT-CPM progress sheet; the card explains both lines.
     assert.doesNotMatch(card, /<table|<caption>Activities: planned and actual progress/);
-    assert.match(card, /the planned line is the cumulative plan of the baseline PERT-CPM\. The actual line is estimated day by day from verified daily logbooks/);
-    assert.match(card, /it stops at the latest verified logbook/);
+    assert.match(card, /the planned line is the cumulative plan of the baseline PERT-CPM\. The actual line is the total accomplishment to date of the\s+uploaded SWAs as encoded: 0 before the first SWA, then each SWA&apos;s total until the next one\./);
+    assert.match(card, /Each dot is a verified logbook \(a site record\)\./);
   });
 });

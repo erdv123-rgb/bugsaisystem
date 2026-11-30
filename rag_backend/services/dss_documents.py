@@ -6,7 +6,8 @@ four steps that every kind follows (Stage 5 adds its alerts as more kinds):
 1. Facts. For the Daily Site Report, the Site Instruction Memo and the Catch-up Plan: the
    project's records from the Stage 3 retriever (for_daily_memorandum or for_catch_up_plan),
    numbered (L logbook, M approved line match, A activity, S similar past work), plus the
-   progress COMPUTED here with the Stage 2 progress code (P): as of the memo date for a Daily
+   progress worked out here with the progress code (P; its actual is the latest uploaded SWA's,
+   as encoded, whether or not any logbook line was approved): as of the memo date for a Daily
    Memo, as of today for a Catch-up Plan. The retrieved progress records are left out, since
    they are always as of today and could disagree with the computed ones. The other Daily Memo
    types read the verified logbook of the date directly (services/daily_memos.py). Every number
@@ -271,9 +272,9 @@ class CatchUpRow:
     planned_finish: date
     calendar_days_to_finish: int  # negative: the planned finish has passed
     required_rate: float | None  # percentage points per calendar day to finish on time
-    current_rate: float | None  # percentage points per day since the actual start
+    current_rate: float | None  # percentage points per day on the SWAs, since actual_start
     forecast_finish: date | None
-    actual_start: date | None
+    actual_start: date | None  # where the SWA rate starts: the earlier of the planned start and the first SWA showing work
 
 
 # --- Formatting -------------------------------------------------------------------------------------
@@ -422,16 +423,16 @@ def _phrase(slippage: float) -> str:
 
 
 def project_progress_fact(progress: ProjectProgress, project_code: str, fact_id: str = "P0") -> Fact:
-    if progress.work_days_counted:
+    if progress.swa is not None:
         text = (
             f"As of {progress.as_of.isoformat()}, project {project_code}: planned {_percent(progress.planned_percent)}, actual "
-            f"{_percent(progress.actual_percent)}, slippage {progress.slippage:g} percentage points ({STATUS_PHRASES[progress.status]}); "
-            f"{progress.work_days_counted} work days counted up to this date."
+            f"{_percent(progress.actual_percent)} (the SWA as of {progress.swa.as_of.isoformat()}), slippage {progress.slippage:g} "
+            f"percentage points ({STATUS_PHRASES[progress.status]})."
         )
     else:
         text = (
-            f"As of {progress.as_of.isoformat()}, project {project_code}: planned {_percent(progress.planned_percent)}. No logbook line "
-            "had been approved as PERT-CPM work up to this date, so there is no actual progress yet."
+            f"As of {progress.as_of.isoformat()}, project {project_code}: planned {_percent(progress.planned_percent)}. No SWA "
+            "had been uploaded up to this date, so there is no actual progress yet."
         )
     return Fact(fact_id, text, "computed", "computed", date=progress.as_of.isoformat())
 
@@ -440,7 +441,7 @@ def activity_progress_fact(row: ActivityProgress, as_of: date, fact_id: str) -> 
     text = (
         f"As of {as_of.isoformat()}, activity {row.code} ({row.description})" + (" on the critical path" if row.is_critical else "")
         + f": planned {_percent(row.planned_percent)}, actual {_percent(row.actual_percent)}, slippage {row.slippage:g} percentage "
-        f"points ({_phrase(row.slippage)}); {len(row.work_days)} work days counted."
+        f"points ({_phrase(row.slippage)})."
     )
     if row.delay_days > 0:
         text += f" {row.delay_days} days late."
@@ -455,26 +456,28 @@ def urgency(rows: list[ActivityProgress]) -> list[ActivityProgress]:
 
 
 def behind_rows(progress: ProjectProgress | None) -> list[ActivityProgress]:
-    if progress is None or not progress.work_days_counted:
+    if progress is None or not progress.has_actual:
         return []
     return urgency([row for row in progress.activities if is_behind(row)])
 
 
 def catch_up_row(row: ActivityProgress, duration_days: int, amount: float | None, as_of: date, fact_id: str) -> CatchUpRow:
     """Every number of the catch-up plan, computed from the progress row (never by the AI)."""
-    exact = actual_percent_on(row.work_days, as_of)  # unrounded (row.actual_percent has 2 decimals)
+    exact = actual_percent_on(row.swa_steps, as_of)  # unrounded (row.actual_percent has 2 decimals)
     days_left, amount_left = remaining(duration_days, amount, exact)
     to_finish = (row.planned_finish - as_of).days
     required = (100.0 - exact) / to_finish if to_finish > 0 and exact < 100 else None
     current = None
-    if row.actual_start is not None and row.last_progress_date is not None and exact > 0:
-        current = exact / ((row.last_progress_date - row.actual_start).days + 1)
+    started = min(row.planned_start, row.actual_start) if row.actual_start is not None else None
+    if started is not None and row.swa_steps and exact > 0:
+        # The SWA rate: its % over the days from the activity's start to the latest SWA's date.
+        current = exact / ((row.swa_steps[-1].as_of - started).days + 1)
     return CatchUpRow(
         fact_id=fact_id, code=row.code, description=row.description, planned_percent=row.planned_percent,
         actual_percent=row.actual_percent, slippage=row.slippage, status=status_for(row.slippage), late_critical=row.late_critical,
         duration_days=duration_days, days_left=days_left, amount=amount, amount_left=amount_left, planned_finish=row.planned_finish,
         calendar_days_to_finish=to_finish, required_rate=round(required, 2) if required is not None else None,
-        current_rate=round(current, 2) if current is not None else None, forecast_finish=row.forecast_finish, actual_start=row.actual_start,
+        current_rate=round(current, 2) if current is not None else None, forecast_finish=row.forecast_finish, actual_start=started,
     )
 
 
@@ -715,21 +718,21 @@ def _work_section(facts: list[Fact], day: date) -> tuple[str, str]:
 def _status_section(facts: list[Fact], progress: ProjectProgress | None, day: date) -> tuple[str, str]:
     if progress is None or not any(fact.id == "P0" for fact in facts):
         status = "   No progress can be computed: the PERT-CPM schedule has not been imported."
-    elif progress.work_days_counted:
+    elif progress.swa is not None:
         status = _wrap(
-            f"   Planned {_percent(progress.planned_percent)}, actual {_percent(progress.actual_percent)}, slippage {progress.slippage:g} "
-            f"percentage points ({STATUS_PHRASES[progress.status]}); {progress.work_days_counted} work days counted up to this date.{_cite(['P0'])}",
+            f"   Planned {_percent(progress.planned_percent)}, actual {_percent(progress.actual_percent)} (the SWA as of "
+            f"{long_date(progress.swa.as_of)}), slippage {progress.slippage:g} percentage points ({STATUS_PHRASES[progress.status]}).{_cite(['P0'])}",
             "   ",
         )
     else:
-        status = _wrap(f"   Planned {_percent(progress.planned_percent)}; no actual progress is recorded up to this date.{_cite(['P0'])}", "   ")
+        status = _wrap(f"   Planned {_percent(progress.planned_percent)}; no SWA has been uploaded up to this date, so there is no actual progress yet.{_cite(['P0'])}", "   ")
     return f"Progress status as of {long_date(day)}", status
 
 
 def _late_section(facts: list[Fact], progress: ProjectProgress | None, behind: list[ActivityProgress], day: date) -> tuple[str, str]:
     fact_of = {fact.activity_code: fact.id for fact in facts if fact.id.startswith("P") and fact.activity_code}
-    if progress is None or not progress.work_days_counted:
-        late = ["   No actual progress is recorded up to this date, so no activity is marked late or behind."]
+    if progress is None or not progress.has_actual:
+        late = ["   No SWA has been uploaded up to this date, so no activity is marked late or behind."]
     elif not behind:
         late = ["   None as of this date."]
     else:

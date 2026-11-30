@@ -31,7 +31,7 @@ async def saved(session_factory) -> tuple[int, int]:
         return (await count(LogbookLineLink)).scalar_one(), (await count(LogbookLineLinkHistory)).scalar_one()
 
 
-async def test_the_proposed_lines_are_approved_together_and_notify_once(client, people, project_id, model, session_factory) -> None:  # noqa: F811
+async def test_the_proposed_lines_are_approved_together_without_a_status_check(client, people, project_id, model, session_factory) -> None:  # noqa: F811
     await save_activities(client, people, project_id)
     model.matching.answer = LlmLineMatches(matches=[
         LlmLineMatch(line_id="L1", activity_code="A1", confidence=0.95, reason="Digging is the excavation."),
@@ -59,10 +59,11 @@ async def test_the_proposed_lines_are_approved_together_and_notify_once(client, 
         ("line_match_approved", "juan", logbook, f"{CIVIL} 2", "B2"),
     ]
 
-    # The progress follows right away: one work day each, A1 10% x 2/3 + B2 20% x 1/3.
-    assert (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()["actual_percent"] == 13.33
-    # One status update for the whole batch: the contractor gets one notice.
-    assert len(await contractor_notices(client, people)) == 1
+    # A work day each (site records), but no progress: only an SWA gives the actual, so the
+    # status is not re-checked and the contractor gets no notice.
+    body = (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()
+    assert body["actual_percent"] == 0 and body["swa"] is None and [row["work_days"] for row in body["activities"]] == [1, 1]
+    assert await contractor_notices(client, people) == []
 
 
 async def test_nothing_is_saved_when_one_line_is_refused(client, people, project_id, model, session_factory) -> None:  # noqa: F811

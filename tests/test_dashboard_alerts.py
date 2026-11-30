@@ -16,7 +16,7 @@ from sqlalchemy import update
 from rag_backend.api import routes
 from rag_backend.database.models import Project
 from rag_backend.main import app
-from rag_backend.services.progress import ProjectProgress, status_for
+from rag_backend.services.progress import ProjectProgress, SwaAnchor, status_for
 from rag_backend.services.project_alerts import heat_conditions, severe_weather, slippage_alert_kind, storm_conditions
 from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk
 from rag_backend.services.weather_service import DAILY_FIELDS, DailyForecast, OpenMeteoClient, WeatherUnavailableError
@@ -97,8 +97,12 @@ def test_at_most_one_storm_and_one_heat_alert_per_day() -> None:
     ]
 
 
-def progress(slippage: float, as_of: date = date(2026, 11, 17)) -> ProjectProgress:
-    return ProjectProgress(as_of=as_of, weighting="cost", planned_percent=40.0, actual_percent=40.0 + slippage, slippage=slippage, status=status_for(slippage))
+def progress(slippage: float, as_of: date = date(2026, 11, 17), swa_date: date | None = None) -> ProjectProgress:
+    """Progress figures as of a date; swa_date: the SWA the actual comes from (None: no SWA yet)."""
+    swa = SwaAnchor(swa_date, 40.0 + slippage, {}) if swa_date else None
+    return ProjectProgress(
+        as_of=as_of, weighting="cost", planned_percent=40.0, actual_percent=40.0 + slippage, slippage=slippage, status=status_for(slippage), swa=swa,
+    )
 
 
 @pytest.mark.parametrize(
@@ -266,9 +270,9 @@ async def test_slippage_alerts_show_the_progress_card_figures(client, people, mo
     critical = await project_with(client, people, "PRJ-AL5", coordinates=False, member="juan")
     on_track = await project_with(client, people, "PRJ-AL6", coordinates=False, member="juan")
     figures = {
-        behind: (progress(-6.5), 12, date(2026, 11, 16)),
-        critical: (progress(-17.25), 3, date(2026, 11, 2)),  # logbooks missing since Nov 2
-        on_track: (progress(-2.0), 20, date(2026, 11, 17)),
+        behind: (progress(-6.5, swa_date=date(2026, 10, 31)), 12, date(2026, 11, 16)),
+        critical: (progress(-17.25, swa_date=date(2026, 10, 31)), 3, date(2026, 11, 2)),
+        on_track: (progress(-2.0, swa_date=date(2026, 10, 31)), 20, date(2026, 11, 17)),
     }
 
     async def load(project, db_session, as_of):
@@ -279,14 +283,17 @@ async def test_slippage_alerts_show_the_progress_card_figures(client, people, mo
     assert (first["kind"], first["project_id"], first["title"]) == ("slippage_critical", critical, "Critically behind schedule")
     assert first["slippage"] == {
         "as_of": "2026-11-17", "planned_percent": 40.0, "actual_percent": 22.75, "slippage": -17.25,
-        "latest_verified_date": "2026-11-02", "verified_logbooks": 3,
+        "latest_verified_date": "2026-11-02", "verified_logbooks": 3, "latest_swa_date": "2026-10-31",
     }
-    assert "15 days before 2026-11-17" in first["detail"]
-    assert first["status"] == "As of 2026-11-17 the project is critically behind schedule: planned 40%, actual 22.75%, slippage -17.25%."
-    assert (second["kind"], second["project_id"], second["detail"]) == ("slippage_behind", behind, None)  # a logbook yesterday
+    # The actual is the SWA's: the detail names it (the logbook dates do not change the actual).
+    assert first["detail"] == "Actual: the SWA as of 2026-10-31; it is held until the next SWA is uploaded."
+    assert first["status"] == (
+        "As of 2026-11-17 the project is critically behind schedule: planned 40%, actual 22.75% (SWA as of 2026-10-31), slippage -17.25%."
+    )
+    assert (second["kind"], second["project_id"]) == ("slippage_behind", behind)
 
 
-async def test_no_verified_logbooks_is_said_plainly(client, people, monkeypatch) -> None:  # noqa: F811
+async def test_no_swa_yet_is_said_plainly(client, people, monkeypatch) -> None:  # noqa: F811
     await project_with(client, people, "PRJ-AL7", coordinates=False)
 
     async def load(project, db_session, as_of):
@@ -294,8 +301,8 @@ async def test_no_verified_logbooks_is_said_plainly(client, people, monkeypatch)
 
     monkeypatch.setattr(routes, "load_project_progress", load)
     (alert,) = live(await get_alerts(client, people, "ana"))
-    assert alert["slippage"]["latest_verified_date"] is None
-    assert alert["detail"] == "No verified logbooks yet: actual progress counts verified logbooks only."
+    assert alert["slippage"]["latest_verified_date"] is None and alert["slippage"]["latest_swa_date"] is None
+    assert alert["detail"] == "No SWA uploaded yet: the actual progress comes only from the SWA the Manager uploads."
 
 
 async def test_a_weather_failure_keeps_the_other_alerts(client, people, stormy, monkeypatch) -> None:  # noqa: F811

@@ -1,17 +1,21 @@
 // The SWA (Statement of Work Accomplished) the manager uploads as Excel (/api/projects/{id}/swa):
-// the backend reads it, checks it against the PERT-CPM and the verified site logs, and progress
-// then takes the latest SWA on or before a date as the official actual (planned stays the
-// PERT-CPM's; slippage = actual - planned). No framework imports, so these helpers are unit-tested.
+// the backend reads it exactly as encoded (nothing is computed or filled in), checks it against the
+// PERT-CPM and the verified site logs (warnings; an SWA of another project or one without its
+// printed total accomplishment to date is refused), and progress then takes the latest SWA on or
+// before a date as the only actual (planned stays the PERT-CPM's; slippage = actual - planned).
+// No framework imports, so these helpers are unit-tested.
 
 export type SwaCheck = { level: "error" | "warning"; code: string; message: string; count: number };
 
+/** The SWA's figures as printed on it (null: not encoded). actual_percent is null only when the
+ *  printed total is missing, and such an SWA cannot be saved. */
 export type SwaComputed = {
-  actual_percent: number;
+  actual_percent: number | null;
+  /** "quantities": an older upload whose total was computed before the SWA was kept as encoded. */
   actual_from: "printed_total" | "quantities";
-  quantities_percent: number;
-  this_period_percent: number;
-  previous_percent: number;
-  total_contract_amount: number;
+  this_period_percent: number | null;
+  previous_percent: number | null;
+  total_contract_amount: number | null;
   items: number;
 };
 
@@ -29,7 +33,8 @@ export type SwaPreview = {
   checks: SwaCheck[];
   can_save: boolean;
   planned_percent: number | null;
-  items: { item_no: string; description: string; unit: string; quantity: number; to_date: number; percent_done: number; weight: number }[];
+  /** As encoded: a blank cell is null. percent_done: the item's weighted % to date read against its Wt.%. */
+  items: { item_no: string; description: string; unit: string; quantity: number | null; to_date: number | null; percent_done: number | null; weight: number | null }[];
 };
 
 export type SwaUpload = {
@@ -37,7 +42,7 @@ export type SwaUpload = {
   as_of: string;
   filename: string;
   actual_percent: number;
-  this_period_percent: number;
+  this_period_percent: number | null;
   items: number;
   actual_from: "printed_total" | "quantities";
   checks: SwaCheck[];
@@ -58,7 +63,7 @@ export type SwaDetail = Omit<SwaUpload, "items"> & {
 
 export function parseSwaDetail(raw: unknown): SwaDetail | null {
   const [upload] = parseSwaUploads([raw]) ?? [];
-  if (!upload || !isObject(raw) || !isObject(raw.computed) || typeof raw.computed.actual_percent !== "number") return null;
+  if (!upload || !isObject(raw) || !isObject(raw.computed)) return null;
   return {
     ...upload,
     sheet: typeof raw.sheet === "string" ? raw.sheet : "",
@@ -137,7 +142,6 @@ const isCheck = (value: unknown): value is SwaCheck =>
 
 export function parseSwaPreview(raw: unknown): SwaPreview | null {
   if (!isObject(raw) || typeof raw.file_hash !== "string" || typeof raw.as_of !== "string" || !isObject(raw.computed)) return null;
-  if (typeof raw.computed.actual_percent !== "number") return null;
   return {
     ...(raw as unknown as SwaPreview),
     checks: Array.isArray(raw.checks) ? raw.checks.filter(isCheck) : [],

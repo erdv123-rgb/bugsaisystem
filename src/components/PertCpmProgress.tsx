@@ -2,7 +2,7 @@ import Link from "next/link";
 import { formatProjectDate } from "@/lib/project-home";
 import { SCHEDULE_SOURCE_LABELS, scheduleSetupUrl } from "@/lib/project-activities";
 import type { ScheduleSource } from "@/lib/project-activities";
-import { BLANK_SHEET, periodWidth, segment, sheetHasWorkDays, sheetLines, sheetMoney, sheetPercent, workDayNote } from "@/lib/progress-sheet";
+import { BLANK_SHEET, periodWidth, segment, sheetHasActual, sheetLines, sheetMoney, sheetPercent, workDayNote } from "@/lib/progress-sheet";
 import type { ProgressSheet, SheetResource } from "@/lib/progress-sheet";
 import "@/styles/dashboards/project-activities.css";
 import "@/styles/dashboards/pert-cpm-progress.css";
@@ -27,10 +27,10 @@ const ITEM_HEADERS = ["Item No.", "Work Description", "Unit", "Quantity", "Disco
 
 // The activities part of the Progress section (ProjectProgress), in the layout of the official
 // PERT-CPM sheet: the baseline's item table
-// with its planned bars per period (PLANNED), the work days from verified daily logbooks drawn
-// over them (ACTUAL), the PLANNED and ACTUAL accomplishment rows per period, and the manpower
-// and equipment from the verified logbooks. Every number comes from the backend
-// (services/progress_sheet.py); periods after the latest verified logbook stay blank. Before a
+// with its planned bars per period (PLANNED), the ACTUAL from the uploaded SWAs as encoded, the
+// PLANNED and ACTUAL accomplishment rows per period, and, as site records, the work days from
+// verified daily logbooks drawn over the bars and their manpower and equipment. Every number
+// comes from the backend (services/progress_sheet.py); periods after the latest SWA stay blank. Before a
 // schedule exists the blank form is shown (the project's calendar months, empty rows).
 export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
   if ("error" in sheet) {
@@ -43,8 +43,8 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
   }
 
   const blank = !sheet.available;
-  // Before the first approved logbook match: "—" under each item and blank ACTUAL rows, not 0%.
-  const recorded = sheetHasWorkDays(sheet);
+  // Before the first SWA: "—" under each item and blank ACTUAL rows, not 0%.
+  const recorded = sheetHasActual(sheet);
   const actualValues = (values: (number | null)[] | null) => (recorded ? values : null);
   const { periods } = sheet;
   const span = ITEM_HEADERS.length;
@@ -109,14 +109,14 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
             Planned: the baseline PERT-CPM.{" "}
             {sheet.schedule_source && sheet.schedule_source in SCHEDULE_SOURCE_LABELS ? `${SCHEDULE_SOURCE_LABELS[sheet.schedule_source as ScheduleSource]} ` : ""}
             Periods: {sheet.periods_from_file ? "the period headers of the file's bar chart." : "calendar months from the project start (the file has no bar chart periods)."}{" "}
-            Actual: estimated from verified daily logbooks ({sheet.verified_logbooks} verified
-            {sheet.latest_verified_date ? `, latest ${formatProjectDate(sheet.latest_verified_date)}` : ""}): each approved activity line is a work day of
-            its activity, worth 1 / No. of Days, less the working hours (7:00–17:00) of heavy rain. Periods after the latest verified logbook are left blank.
+            Actual: the uploaded SWA as encoded by the Manager{sheet.latest_swa_date ? ` (latest ${formatProjectDate(sheet.latest_swa_date)})` : " (none uploaded yet)"}: each item&apos;s %
+            on the latest SWA, held until the next one. Periods after the latest SWA are left blank. The work days of verified daily logbooks
+            ({sheet.verified_logbooks} verified{sheet.latest_verified_date ? `, latest ${formatProjectDate(sheet.latest_verified_date)}` : ""}) are site records and earn no progress.
           </p>
           <ul className="ps-legend" aria-label="Legend">
             <li><i className="ps-key ps-key-planned" aria-hidden="true" /> Planned bar</li>
             <li><i className="ps-key ps-key-critical" aria-hidden="true" /> Planned bar, critical path</li>
-            <li><i className="ps-key ps-key-actual" aria-hidden="true" /> Work day from a verified logbook</li>
+            <li><i className="ps-key ps-key-actual" aria-hidden="true" /> Work day from a verified logbook (site record)</li>
           </ul>
         </>
       )}
@@ -164,8 +164,8 @@ export default function PertCpmProgress({ projectId, sheet, canSetUp }: Props) {
                         )}
                       </summary>
                       <div className="ps-days">
-                        <p><em>Estimated from verified daily logbooks.</em> Planned {formatProjectDate(row.planned_start)} – {formatProjectDate(row.planned_finish)}.</p>
-                        {row.completed_on && <p>Approved as completed on {formatProjectDate(row.completed_on)}: counted as 100% from that date.</p>}
+                        <p><em>Actual from the uploaded SWA; the work days below are site records.</em> Planned {formatProjectDate(row.planned_start)} – {formatProjectDate(row.planned_finish)}.</p>
+                        {row.completed_on && <p>100% on the SWA as of {formatProjectDate(row.completed_on)}.</p>}
                         {row.work_days.length === 0 ? (
                           <p className="ps-muted">No approved logbook line yet.</p>
                         ) : (

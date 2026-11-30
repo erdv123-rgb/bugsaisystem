@@ -1,5 +1,6 @@
-"""Actual progress: the AI's matches of verified logbook lines to PERT-CPM activities, the site
-engineer's approvals (work days) and the progress endpoint.
+"""The AI's matches of verified logbook lines to PERT-CPM activities, the site engineer's
+approvals (work days: site records that earn no progress) and the progress endpoint, whose actual
+comes only from the manager's SWA (added with conftest.add_swa).
 
 Gemini is a fake (from test_daily_logbooks; model.matching answers the line matching). Accounts:
 maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending. juan and
@@ -12,7 +13,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from conftest import audit_log
+from conftest import add_swa, audit_log
 from sqlalchemy import select, update
 
 from rag_backend.api import routes
@@ -133,10 +134,18 @@ async def test_verifying_matches_the_lines_and_the_site_engineer_approves(client
     assert (await client.post(links_url(project_id, logbook).replace("/links", "/matches"), headers=juan)).status_code == 200
     assert len(model.matching.calls) == 1
 
+    # The approved line is a work day (a site record): no actual until the manager's SWA.
+    before_swa = (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()
+    assert (before_swa["actual_percent"], before_swa["swa"]) == (0, None)
+    assert next(item for item in before_swa["activities"] if item["code"] == "A1")["work_days"] == 1
+    await add_swa(session_factory, project_id, "2026-01-10", {"A1": 10.0}, 6.67, filename="SWA.xlsx")
+
     progress = (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()
     assert progress["available"] is True and progress["weighting"] == "duration"
-    # A1 (weight 10/15): planned 60% (day 6 of 10); actual 10%: one work day of 10, no heavy rain. B2 (5/15): not due.
+    # A1 (weight 10/15): planned 60% (day 6 of 10); actual 10% on the SWA. B2 (5/15): not due.
+    # The project's actual is the SWA's encoded total.
     assert progress["planned_percent"] == 40 and progress["actual_percent"] == 6.67
+    assert progress["swa"] == {"as_of": "2026-01-10", "actual_percent": 6.67, "filename": "SWA.xlsx"}
     assert progress["slippage"] == -33.33 and progress["status"] == "critical"
     assert progress["thresholds"] == {"far_ahead": 15.0, "ahead": 5.0, "behind": -5.0, "critical": -15.0}
     assert progress["verified_logbooks"] == 1 and progress["last_verified_date"] == "2026-01-10"
@@ -146,6 +155,7 @@ async def test_verifying_matches_the_lines_and_the_site_engineer_approves(client
     assert row["is_critical"] is True and row["late_critical"] is True  # behind its planned 60%
     assert progress["curve"][0] == {"day": "2026-01-05", "planned": 6.67, "actual": 0, "logbook": False}
     assert next(p for p in progress["curve"] if p["day"] == "2026-01-10") == {"day": "2026-01-10", "planned": 40, "actual": 6.67, "logbook": True}
+    assert next(p for p in progress["curve"] if p["day"] == "2026-01-09")["actual"] == 0  # 0 before the first SWA
 
     # The verified logbook itself is never changed.
     async with session_factory() as session:
@@ -162,7 +172,7 @@ async def test_changing_rejecting_and_undoing_keep_the_history(client, people, p
 
     changed = await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")
     assert changed.json()["lines"][0]["match"]["decision"] == "changed"
-    assert (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()["actual_percent"] == 6.67
+    assert (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()["actual_percent"] == 0  # a site record
 
     # Undo: the link goes, the proposal waits for a decision again.
     link_id = changed.json()["lines"][0]["link"]["id"]
@@ -189,7 +199,7 @@ async def test_changing_rejecting_and_undoing_keep_the_history(client, people, p
     ]
 
 
-async def test_an_approved_completion_counts_the_activity_as_done(client, people, project_id, model) -> None:  # noqa: F811
+async def test_an_approved_completion_is_recorded_but_only_the_swa_completes_the_activity(client, people, project_id, model) -> None:  # noqa: F811
     await save_activities(client, people, project_id)
     juan = people["headers"]["juan"]
     model.matching.answer = proposals(("L1", "A1", 0.9, "completed"), ("L2", "A1", 0.9, "completed"))
@@ -203,7 +213,7 @@ async def test_an_approved_completion_counts_the_activity_as_done(client, people
     assert done.status_code == 200 and done.json()["lines"][0]["link"]["completed"] is True
 
     row = next(item for item in (await client.get(progress_url(project_id, "2026-01-10"), headers=juan)).json()["activities"] if item["code"] == "A1")
-    assert (row["actual_percent"], row["actual_finish"], row["completed_on"]) == (100, "2026-01-10", "2026-01-10")
+    assert (row["actual_percent"], row["actual_finish"], row["completed_on"], row["work_days"]) == (0, None, None, 1)
 
 
 async def test_a_matching_failure_never_blocks_verification_and_can_be_retried(client, people, project_id, model) -> None:  # noqa: F811
@@ -429,9 +439,8 @@ async def test_verified_logbooks_never_matched_are_listed_until_matched_on_reque
     assert [item["log_date"] for item in listed] == ["2026-01-10"]
 
 
-async def test_the_quantity_done_on_an_approved_line_is_measured_progress(client, people, setup) -> None:  # noqa: F811
-    """The site engineer enters the quantity done that day with the approval: the SWA counts it
-    (quantity / PERT-CPM quantity) instead of the work-day estimate; blank stays an estimate."""
+async def test_a_quantity_on_an_approved_line_is_kept_but_earns_no_progress(client, people, setup) -> None:  # noqa: F811
+    """A quantity sent with an approval is stored as a site record; the actual comes only from the SWA."""
     project, logbook = setup
     juan = people["headers"]["juan"]
     saved = await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=20)
@@ -440,12 +449,7 @@ async def test_the_quantity_done_on_an_approved_line_is_measured_progress(client
     assert (line["link"]["quantity"], line["link"]["unit"]) == (20, "cu.m.")
     assert [(a["code"], a["unit"], a["quantity"]) for a in saved.json()["activities"]][0] == ("A1", "cu.m.", 50)
     row = next(item for item in (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["activities"] if item["code"] == "A1")
-    assert (row["actual_percent"], row["work_days"]) == (40, 1)  # 20 of 50 cu.m. measured, not one tenth (10%) of the days
-
-    # Cleared: the day is an estimate again (1 of 10 days).
-    assert (await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
-    row = next(item for item in (await client.get(progress_url(project, "2026-01-10"), headers=juan)).json()["activities"] if item["code"] == "A1")
-    assert row["actual_percent"] == 10
+    assert (row["actual_percent"], row["work_days"]) == (0, 1)  # a work day, no progress
 
     # An activity without a PERT-CPM quantity cannot take one.
     refused = await link(client, juan, project, logbook, 0, link_type="activity", activity_code="B2", quantity=3)
@@ -453,8 +457,8 @@ async def test_the_quantity_done_on_an_approved_line_is_measured_progress(client
     assert (await link(client, juan, project, logbook, 0, link_type="activity", activity_code="A1", quantity=-1)).status_code == 422
 
 
-async def test_lines_linked_before_with_a_quantity_count_it(client, people, setup, session_factory) -> None:  # noqa: F811
-    """Links saved when the accomplishment was typed in (before work days) count their quantity again."""
+async def test_lines_linked_before_with_a_quantity_are_work_days_only(client, people, setup, session_factory) -> None:  # noqa: F811
+    """Links saved when the accomplishment was typed in keep their quantity as history; it is not used."""
     project, logbook = setup
     async with session_factory() as session:
         session.add(LogbookLineLink(
@@ -464,7 +468,7 @@ async def test_lines_linked_before_with_a_quantity_count_it(client, people, setu
         await session.commit()
     body = (await client.get(progress_url(project, "2026-01-10"), headers=people["headers"]["juan"])).json()
     row = next(item for item in body["activities"] if item["code"] == "A1")
-    assert (row["actual_percent"], row["work_days"]) == (100, 1)  # 50 of 50 cu.m.
+    assert (row["actual_percent"], row["work_days"]) == (0, 1)
 
 
 @pytest.mark.parametrize(
@@ -605,8 +609,8 @@ async def test_progress_follows_dates_imported_from_the_bar_chart(client, people
     body = (await client.get(progress_url(project_id, "2026-01-16"), headers=juan)).json()
     # Weighted by amount (total 1,000,800). On 01-16, 1.1 (bar 01-01..01-31) is planned 16/31 and 1.2
     # (bar 01-01..02-28) 16/59: (50,000 x 51.61% + 100,000 x 27.12%) / 1,000,800 = 5.29%.
-    # Actual: one work day of 1.1's 7 No. of Days (14.29%): 50,000 x 14.29% / 1,000,800 = 0.71%.
-    assert (body["weighting"], body["planned_percent"], body["actual_percent"]) == ("amount", 5.29, 0.71)
+    # Actual: no SWA yet, so 0 (the approved line is a work day only).
+    assert (body["weighting"], body["planned_percent"], body["actual_percent"]) == ("amount", 5.29, 0)
     row = next(item for item in body["activities"] if item["code"] == "1.1")
     assert (row["planned_start"], row["planned_finish"], row["is_critical"]) == ("2026-01-01", "2026-01-31", False)
     assert body["status"] is not None  # the status (and its contractor notice) works on imported dates

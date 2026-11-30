@@ -61,11 +61,13 @@ export type MonthlyReportContent = {
   statement: MonthlyStatement;
   logbook_days: number;
   concerns: Record<string, { text: string }[]>;
-  /** The manager's uploaded SWA this report's actual comes from (null: estimated from the logbooks). */
+  /** The month's uploaded SWA this report's actual and SWA page come from, as encoded (null: a report generated before the SWA was required). */
   swa_upload?: { as_of: string; actual_percent: number; filename: string } | null;
+  /** The SWA page: the uploaded SWA's rows as encoded (older reports: rows generated with totals). */
   swa: {
-    rows: SwaContentRow[]; totals: { total_contract_cost: number; weight: number; percent: Columns & { balance: number }; cost: Columns & { balance: number } };
-    /** How many items' progress is measured (quantities entered on the site logs), estimated or mixed (reports generated before: absent). */
+    rows: SwaContentRow[];
+    totals?: { total_contract_cost: number; weight: number; percent: Columns & { balance: number }; cost: Columns & { balance: number } };
+    as_of?: string; filename?: string;
   };
 };
 

@@ -123,14 +123,15 @@ describe("dashboard alerts", () => {
   });
 
   it("writes the Note's dates like the rest of the box", () => {
-    const facts = { as_of: "2026-11-17", planned_percent: 70, actual_percent: 2.57, slippage: -67.43, latest_verified_date: "2026-04-07", verified_logbooks: 1 };
-    assert.equal(
-      slippageNote(facts, formatProjectDate),
-      "The latest verified logbook is from Apr 7, 2026, 224 days before Nov 17, 2026: days without a verified logbook add no actual progress.",
-    );
-    assert.equal(slippageNote({ ...facts, latest_verified_date: "2026-11-15" }, formatProjectDate), "The latest verified logbook is from Nov 15, 2026, 2 days before Nov 17, 2026: days without a verified logbook add no actual progress.");
-    assert.equal(slippageNote({ ...facts, latest_verified_date: "2026-11-16" }, formatProjectDate), null); // a logbook yesterday
-    assert.equal(slippageNote({ ...facts, latest_verified_date: null }, formatProjectDate), "No verified logbooks yet: actual progress counts verified logbooks only.");
+    const facts = { as_of: "2026-11-17", planned_percent: 70, actual_percent: 2.57, slippage: -67.43, latest_verified_date: "2026-04-07", verified_logbooks: 1, latest_swa_date: "2026-10-31" };
+    // The actual comes only from the SWA: the Note names it (the logbook date does not matter).
+    assert.equal(slippageNote(facts, formatProjectDate), "Actual from the SWA as of Oct 31, 2026; it is held until the next SWA is uploaded.");
+    assert.equal(slippageNote({ ...facts, latest_verified_date: null }, formatProjectDate), slippageNote(facts, formatProjectDate));
+    const none = "No SWA uploaded yet: the actual progress comes only from the SWA the Manager uploads.";
+    assert.equal(slippageNote({ ...facts, latest_swa_date: null }, formatProjectDate), none);
+    const { latest_swa_date: _, ...older } = facts; // an older backend: no SWA date sent
+    assert.equal(slippageNote(older, formatProjectDate), none);
+    assert.match(source("src/components/Alerts.tsx"), /<dt>Latest SWA<\/dt>/);
     assert.equal(daysBetween("2026-04-07", "2026-11-17"), 224);
     assert.equal(daysBetween("bad", "2026-11-17"), null);
     assert.match(source("src/components/Alerts.tsx"), /slippageNote\(facts, formatProjectDate\)/);

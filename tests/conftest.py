@@ -212,3 +212,27 @@ async def login(client: httpx.AsyncClient, username: str, password: str | None =
     assert response.status_code == 200, response.text
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
+
+
+async def add_swa(session_factory, project_id, as_of, shares: dict[str, float], total: float, *, filename: str = "swa.xlsx", by: str = "ana") -> None:
+    """Save an uploaded SWA directly (the actual progress comes only from SWAs, as encoded): each
+    PERT-CPM activity's % on it (by activity code) and its printed total % to date. The rows use
+    the activities' item No. (else the code), as boq_items() does, so activity_shares() finds them."""
+    import uuid
+    from datetime import date as _date
+
+    from sqlalchemy import select
+
+    from rag_backend.database.models import ProjectActivity, SwaUpload
+
+    project = uuid.UUID(str(project_id))
+    day = as_of if isinstance(as_of, _date) else _date.fromisoformat(str(as_of))
+    async with session_factory() as session:
+        activities = (await session.execute(select(ProjectActivity).where(ProjectActivity.project_id == project))).scalars().all()
+        item_no = {activity.code: activity.item_no or activity.code for activity in activities}
+        rows = [{"kind": "item", "item_no": item_no.get(code, code), "percent_done": percent} for code, percent in shares.items()]
+        session.add(SwaUpload(
+            project_id=project, as_of=day, filename=filename, file_hash=hashlib.sha256(f"{project}{day}{filename}".encode()).hexdigest(),
+            content={"rows": rows, "printed": {"total_to_date": total}, "computed": {"actual_percent": total}}, actual_percent=total, uploaded_by=by,
+        ))
+        await session.commit()

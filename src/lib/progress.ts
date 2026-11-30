@@ -1,20 +1,21 @@
-// Actual progress: the AI's matches of verified Daily Logbook lines to PERT-CPM activities, the
-// site engineer's approvals, and the project's planned vs. actual progress
-// (GET/PUT /api/v1/projects/{id}/logbooks/{id}/links, POST .../matches, GET .../progress). The
-// backend matches the lines, computes every percentage and checks every approval; these helpers
-// only parse its answers and shape the requests. Nothing is typed in: an approved match makes the
-// logbook date a work day of the activity. No imports at runtime, so they are unit-tested directly.
+// Progress: the project's planned vs. actual progress (GET .../progress) and the site records of
+// the verified Daily Logbooks: the service's matches of their lines to PERT-CPM activities and the
+// site engineer's approvals (GET/PUT /api/v1/projects/{id}/logbooks/{id}/links, POST .../matches).
+// The actual comes ONLY from the SWA the Manager uploads, as encoded; an approved logbook line is a
+// site record (a work day of the activity) and earns no progress. The backend works out every
+// figure and checks every approval; these helpers only parse its answers and shape the requests.
+// No imports at runtime, so they are unit-tested directly.
 
 /** The site engineer's approved match of a line. */
 export type LineLink = {
   id: string;
   link_type: "activity" | "not_activity";
   activity_code: string | null;
-  /** The line says the activity was completed, and that was approved (100% from this date). */
+  /** The line says the activity was completed, and that was approved (a site record). */
   completed: boolean;
   /** The code is no longer in the PERT-CPM (kept, not counted). */
   activity_missing: boolean;
-  /** The quantity done that day, in unit (the activity's PERT-CPM unit); null: estimated from the work day. */
+  /** A quantity stored on older links (a site record; not used for progress). */
   quantity?: number | null;
   unit?: string | null;
   entered_by: string;
@@ -91,13 +92,13 @@ export type ActivityProgress = {
   forecast_finish: string | null;
   delay_days: number;
   late_critical: boolean;
-  /** Verified logbook dates with an approved match (estimated progress). */
+  /** Verified logbook dates with an approved match (site records: they earn no progress). */
   work_days: number;
-  /** An approved completion: the activity counts as 100% from this date. */
+  /** The SWA date on which the activity reached 100%. */
   completed_on: string | null;
 };
 
-/** actual: null after the latest verified logbook. logbook: a verified logbook of this date exists. */
+/** actual: the latest SWA's total (a step line); null without an SWA. logbook: a verified logbook of this date exists. */
 export type CurvePoint = { day: string; planned: number; actual: number | null; logbook: boolean };
 
 export type ProjectProgress = {
@@ -116,7 +117,7 @@ export type ProjectProgress = {
   orphaned: { code: string; work_days: number; last_date: string }[];
   /** Verified logbooks whose lines were never matched (matching runs only on request); empty for contractors. */
   unmatched_logbooks: { id: string; log_date: string }[];
-  /** The uploaded SWA the actual starts from (its total on its date, plus the site-log work after it), or null. */
+  /** The latest uploaded SWA on or before as_of: the actual is its total, as encoded (null: no SWA yet). */
   swa: { as_of: string; actual_percent: number; filename: string } | null;
 };
 
@@ -224,27 +225,26 @@ export function parseProjectProgress(raw: unknown): ProjectProgress | null {
   };
 }
 
-// --- Before the first approved logbook match ---------------------------------------------------------
+// --- Before the first SWA ------------------------------------------------------------------------------
 
-/** Whether any work day (an approved logbook match) is counted yet. Before the first one the
- *  actual values are shown as "—" or blank, never as 0%; the backend's numbers are unchanged. */
-export const hasApprovedWorkDays = (progress: Pick<ProjectProgress, "activities"> & Partial<Pick<ProjectProgress, "swa">>) =>
-  Boolean(progress.swa) || progress.activities.some((activity) => activity.work_days > 0);
+/** Whether an SWA was uploaded (on or before the as-of date): the actual exists only then. Before
+ *  it the actual values are shown as "—" or blank, never as 0%; the backend's numbers are unchanged. */
+export const hasSwaActual = (progress: Partial<Pick<ProjectProgress, "swa">>) => Boolean(progress.swa);
 
-/** Where the actual comes from: the uploaded SWA (and the site logs after it), or the site logs alone. */
+/** Where the actual comes from: the uploaded SWA only (the logbooks are site records). */
 export function actualSourceText(progress: Pick<ProjectProgress, "swa" | "verified_logbooks" | "last_verified_date">, formatDate: (iso: string) => string): string {
   const logs = `${progress.verified_logbooks} verified${progress.last_verified_date ? `, latest ${formatDate(progress.last_verified_date)}` : ""}`;
   if (progress.swa) {
-    return `Actual progress: the SWA as of ${formatDate(progress.swa.as_of)} (${progress.swa.actual_percent.toFixed(2)}%), plus the approved work in the verified daily logbooks after that date (${logs}).`;
+    return `Actual progress: the SWA as of ${formatDate(progress.swa.as_of)} (${progress.swa.actual_percent.toFixed(2)}%), as encoded by the Manager and held until the next SWA. The verified daily logbooks (${logs}) are site records and do not change it.`;
   }
-  return `Actual progress is estimated only from verified daily logbooks (${logs}); upload the SWA to use its measured accomplishment.`;
+  return `No SWA uploaded yet: the actual progress comes only from the SWA the Manager uploads. The verified daily logbooks (${logs}) are site records.`;
 }
 
 /** The S-curve with the planned line only: no actual line and no logbook dots. */
 export const plannedOnly = (points: CurvePoint[]): CurvePoint[] => points.map((point) => ({ ...point, actual: null, logbook: false }));
 
-/** Shown instead of the actual figures before the first approved logbook match. */
-export const NO_APPROVED_LOGBOOK = "No approved logbook yet";
+/** Shown instead of the actual figures before the first SWA. */
+export const NO_SWA_YET = "No SWA uploaded yet";
 
 // --- Labels ----------------------------------------------------------------------------------------
 

@@ -1,7 +1,8 @@
 """The SWA the manager uploads as Excel: both official layouts read (merged headers, %-formatted
-cells, a blank "To Date", the reporting period's last day), the checks against the PERT-CPM bill,
-progress taking the SWA as the official actual with the site-log work after it, and the API
-(preview, save, list, delete, managers only).
+cells, the reporting period's last day), every value kept exactly as encoded (a blank "To Date"
+stays blank, nothing is computed), an SWA without a printed total refused, the checks against the
+PERT-CPM bill (warnings), progress taking the SWA as the only actual, and the API (preview, save,
+list, delete, managers only).
 
 The API tests use the project of test_progress_api (start 2026-01-05; A1 "Excavation for footings"
 10 days, 50 cu.m.; B2 5 days; no amounts, so weighted by duration: A1 2/3, B2 1/3).
@@ -15,7 +16,7 @@ import pytest
 
 from conftest import audit_log
 from rag_backend.services.boq import BoqItem
-from rag_backend.services.swa_excel import SwaExcelError, activity_shares, build_content, read_swa_excel
+from rag_backend.services.swa_excel import NO_TOTAL, SwaExcelError, activity_shares, build_content, read_swa_excel
 
 from test_daily_logbooks import model, project_id, storage, stored_files  # noqa: F401
 from test_progress_api import progress_url, setup  # noqa: F401
@@ -27,7 +28,9 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 def gents_workbook(items: list[tuple], *, total: float | None = None, period: str | None = "January 1-31, 2026") -> bytes:
     """An SWA in the "Quantity of Work / Revised Quantity / PHYSICAL / FINANCIAL / Weighted
     Percentage" layout. items: (item no., description, quantity, unit, revised quantity, amount,
-    weight fraction, previous qty, this period qty, to date qty or None)."""
+    weight fraction, previous qty, this period qty, to date qty or None). The Manager's encoded
+    weighted % to date (Wt.% x to date / quantity) is written when "to date" is; total: the printed
+    total accomplishment to date (None: not encoded)."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "SWA"
@@ -48,8 +51,9 @@ def gents_workbook(items: list[tuple], *, total: float | None = None, period: st
     ws.cell(10, 2, "PART I. EARTHWORKS")
     row = 11
     for item_no, description, quantity, unit, revised, amount, weight, previous, this, to_date in items:
+        weighted = weight * 100 * to_date / quantity if to_date is not None and quantity else None
         values = [item_no, description, quantity, unit, revised, amount / quantity if quantity else amount, amount, amount, weight,
-                  previous, this if this else "-", to_date, None, None, None, None, None, None, "On-Going"]
+                  previous, this if this else "-", to_date, None, None, None, None, None, weighted, "On-Going"]
         for column, value in enumerate(values, 1):
             cell = ws.cell(row, column, value)
             if column == 9:
@@ -101,7 +105,7 @@ BILL = [BoqItem("A1", "Excavation", "cu.m.", 50, 150, 7500, "A1"), BoqItem("B2",
 
 def test_the_v_o_layout_is_read_with_merged_headers_and_percent_cells() -> None:
     read = read_swa_excel(gents_workbook([
-        ("A1", "Excavation", 50, "cu.m.", 50, 7500, 0.75, 10, 5, None),  # To Date left blank: 15
+        ("A1", "Excavation", 50, "cu.m.", 50, 7500, 0.75, 10, 5, 15),
         ("B2", "Plastering", 1, "l.s", 1, 2500, 0.25, 0, 1, 1),
     ], total=47.5))
     assert read.detected["as_of"] == "2026-01-31" and read.detected["project_title"] == "School Building"
@@ -109,11 +113,34 @@ def test_the_v_o_layout_is_read_with_merged_headers_and_percent_cells() -> None:
     assert read.items[1].values["weight"] == pytest.approx(75)  # a %-formatted cell is read as shown
     content = build_content(read, date(2026, 1, 31), BILL, None, None)
     a1, b2 = (row for row in content["rows"] if row["kind"] == "item")
-    assert a1["qty"] == {"previous": 10, "this_period": 5, "to_date": 15} and a1["percent_done"] == pytest.approx(30)
-    assert content["computed"]["quantities_percent"] == pytest.approx(47.5)  # 30% x 75 + 100% x 25
+    assert a1["qty"] == {"previous": 10, "this_period": 5, "to_date": 15, "balance": None}
+    assert (a1["weight"], a1["amount"], a1["unit_cost"], a1["percent"]["to_date"]) == (75, 7500, 150, 22.5)  # as encoded
+    assert a1["percent_done"] == pytest.approx(30)  # its weighted 22.5% of its Wt. 75%
     assert (content["computed"]["actual_percent"], content["computed"]["actual_from"]) == (47.5, "printed_total")
+    assert content["computed"]["total_contract_amount"] == 10000  # the printed total row
     assert [check["code"] for check in content["checks"]] == []
     assert activity_shares(content, BILL) == {"A1": pytest.approx(30), "B2": pytest.approx(100)}
+
+
+def test_blank_cells_stay_blank_and_nothing_is_computed() -> None:
+    read = read_swa_excel(gents_workbook([
+        ("A1", "Excavation", 50, "cu.m.", 50, 7500, 0.75, 10, 5, None),  # To Date and the weighted % left blank
+        ("B2", "Plastering", 1, "l.s", 1, 2500, 0.25, 0, 1, 1),
+    ], total=47.5))
+    content = build_content(read, date(2026, 1, 31), BILL, None, None)
+    a1, b2 = (row for row in content["rows"] if row["kind"] == "item")
+    assert a1["qty"]["to_date"] is None and a1["percent"]["to_date"] is None and a1["percent_done"] is None  # not previous + this period
+    assert content["computed"]["actual_percent"] == 47.5  # the printed total, even though the items add up to 25
+    codes = {check["code"]: check["level"] for check in content["checks"]}
+    assert codes == {"no_item_percent": "warning", "printed_total": "warning"}
+    assert activity_shares(content, BILL) == {"B2": pytest.approx(100)}  # A1 keeps its previous SWA's %
+
+
+def test_an_swa_without_a_printed_total_is_refused() -> None:
+    content = build_content(read_swa_excel(gents_workbook([("A1", "Excavation", 50, "cu.m.", 50, 7500, 1.0, 0, 5, 5)])), date(2026, 1, 31), BILL, None, None)
+    assert content["computed"]["actual_percent"] is None  # never computed from the quantities
+    [error] = [check for check in content["checks"] if check["level"] == "error"]
+    assert error["code"] == "no_total" and error["message"] == NO_TOTAL and "Encode the TOTAL ACCOMPLISHMENT TO DATE" in NO_TOTAL
 
 
 def test_the_original_layout_is_read_with_its_total_rows() -> None:
@@ -131,6 +158,7 @@ def test_the_checks() -> None:
     codes = {check["code"]: check["level"] for check in content["checks"]}
     assert codes["wrong_project"] == "error"  # none of the PERT-CPM's items
     assert {"over_quantity", "printed_total", "not_in_bill", "missing_from_swa"} <= set(codes)
+    assert {code for code, level in codes.items() if level == "warning"} >= {"over_quantity", "printed_total", "not_in_bill", "missing_from_swa"}
     previous = build_content(read_swa_excel(gents_workbook([("A1", "Excavation", 50, "cu.m.", 50, 7500, 1.0, 0, 12, 12)])), date(2025, 12, 31), BILL, None, None)
     later = build_content(read_swa_excel(gents_workbook([("A1", "Excavation", 50, "cu.m.", 50, 7500, 1.0, 10, 5, 15)])), date(2026, 1, 31), BILL, None, previous)
     assert any(check["code"] == "previous_changed" and "12.00" in check["message"] for check in later["checks"])
@@ -156,11 +184,12 @@ def upload_file(content: bytes, **data):
 
 
 async def test_the_manager_uploads_the_swa_and_progress_takes_it(client, people, setup, storage, session_factory) -> None:  # noqa: F811
+    """The SWA is the only actual: A1's encoded 22.5% of its Wt. 75% is 30%, the project 22.5%."""
     project, _ = setup
     ana = people["headers"]["ana"]
     content = gents_workbook([("A1", "Excavation", 50, "cu.m.", 50, 7500, 0.75, 10, 5, 15), ("B2", "Pouring", 1, "l.s", 1, 2500, 0.25, 0, 0, 0)], total=22.5)
     before = (await client.get(progress_url(project, "2026-01-31"), headers=ana)).json()
-    assert before["swa"] is None and before["actual_percent"] == 0  # no approved site-log work yet
+    assert before["swa"] is None and before["actual_percent"] == 0  # no SWA yet
 
     preview = await client.post(swa_url(project, "preview"), headers=ana, **upload_file(content))
     assert preview.status_code == 200, preview.text
@@ -224,6 +253,9 @@ def monthly_workbook(months: list[tuple[str, str, float, float]]) -> bytes:
         ws.cell(11, 10, previous)
         ws.cell(11, 11, this)
         ws.cell(11, 12, previous + this)
+        ws.cell(11, 18, (previous + this) / 50 * 100)  # the encoded weighted % to date (Wt. 100%)
+        ws.cell(12, 7, 7500)  # the TOTAL row with the printed total accomplishment to date
+        ws.cell(12, 18, (previous + this) / 50 * 100)
     wb.remove(template)
     buffer = io.BytesIO()
     wb.save(buffer)
@@ -277,6 +309,17 @@ async def test_the_monthly_workbook_is_uploaded_each_month_and_a_month_saved_aga
     picked = await save(corrected, sheet="Jan")
     assert (picked["sheet"], picked["as_of"], len(picked["replaces"])) == ("Jan", "2026-01-31", 1)
     assert len((await client.get(swa_url(project), headers=ana)).json()) == 2
+
+
+async def test_an_swa_without_its_total_cannot_be_saved(client, people, setup, storage) -> None:  # noqa: F811
+    project, _ = setup
+    ana = people["headers"]["ana"]
+    content = gents_workbook([("A1", "Excavation", 50, "cu.m.", 50, 7500, 0.75, 10, 5, 15), ("B2", "Pouring", 1, "l.s", 1, 2500, 0.25, 0, 0, 0)])
+    preview = (await client.post(swa_url(project, "preview"), headers=ana, **upload_file(content))).json()
+    assert preview["can_save"] is False and preview["computed"]["actual_percent"] is None
+    refused = await client.post(swa_url(project), headers=ana, **upload_file(content, file_hash=preview["file_hash"]))
+    assert refused.status_code == 422 and refused.json()["detail"] == NO_TOTAL
+    assert (await client.get(swa_url(project), headers=ana)).json() == []
 
 
 async def test_a_saved_swa_opens_with_its_checks_and_items(client, people, setup, storage) -> None:  # noqa: F811

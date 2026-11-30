@@ -103,6 +103,10 @@ function SlippageFactsList({ facts }: { facts: SlippageFacts }) {
       <div><dt>Actual</dt><dd>{formatPercent(facts.actual_percent)}</dd></div>
       <div><dt>Slippage</dt><dd><strong>{formatSigned(facts.slippage)}</strong> <small>percentage points</small></dd></div>
       <div>
+        <dt>Latest SWA</dt>
+        <dd>{facts.latest_swa_date ? formatProjectDate(facts.latest_swa_date) : "None yet"}</dd>
+      </div>
+      <div>
         <dt>Latest verified logbook</dt>
         <dd>{facts.latest_verified_date ? formatProjectDate(facts.latest_verified_date) : "None yet"}{` · ${facts.verified_logbooks} verified`}</dd>
       </div>

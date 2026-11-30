@@ -646,8 +646,8 @@ class AlertSourceResponse(BaseModel):
 
 
 class SlippageAlertResponse(BaseModel):
-    """The progress card's figures as of today (Manila). Actual progress counts verified
-    logbooks only, so an old latest_verified_date shows when missing logbooks cause the slippage."""
+    """The progress card's figures as of today (Manila). The actual is the latest uploaded SWA's
+    (latest_swa_date; None: no SWA yet), held until the next SWA; the logbooks are site records."""
 
     as_of: date
     planned_percent: float
@@ -655,6 +655,7 @@ class SlippageAlertResponse(BaseModel):
     slippage: float
     latest_verified_date: date | None
     verified_logbooks: int
+    latest_swa_date: date | None = None
 
 
 class WeatherAlertResponse(BaseModel):
@@ -1142,7 +1143,8 @@ class ActivityProgressResponse(BaseModel):
     forecast_finish: date | None
     delay_days: int
     late_critical: bool
-    # Verified logbook dates with an approved match (estimated progress), and an approved completion.
+    # Verified logbook dates with an approved match (site records: they earn no progress), and the
+    # SWA date on which the activity reached 100%.
     work_days: int
     completed_on: date | None
 
@@ -1150,7 +1152,7 @@ class ActivityProgressResponse(BaseModel):
 class CurvePointResponse(BaseModel):
     day: date
     planned: float
-    actual: float | None  # None after the latest verified logbook
+    actual: float | None  # the latest SWA's total (a step line); None without an SWA and after as_of
     logbook: bool  # a verified logbook of this date exists
 
 
@@ -1186,7 +1188,7 @@ class ProjectProgressResponse(BaseModel):
     # Matching runs only on request ("Match lines"): verified logbooks still waiting for it. Only
     # for those who see the logbooks, and only once there are PERT-CPM activities to match to.
     unmatched_logbooks: list[UnmatchedLogbookResponse] = []
-    # The uploaded SWA the actual starts from ({"as_of", "actual_percent", "filename"}), or None.
+    # The latest uploaded SWA on or before as_of: the actual ({"as_of", "actual_percent", "filename"}), or None.
     swa: dict | None = None
 
 
@@ -1196,16 +1198,13 @@ class SheetPeriodResponse(BaseModel):
     end: date
     start_day: int  # offset from the sheet's first day
     end_day: int  # exclusive
-    has_actual: bool  # starts on or before the latest verified logbook
+    has_actual: bool  # starts on or before the latest SWA
 
 
 class SheetWorkDayResponse(BaseModel):
     log_date: date
     day: int
-    weather_factor: float
-    heavy_rain_hours: int
-    credit: float  # percentage points of the activity earned that day
-    completed: bool
+    heavy_rain_hours: int  # a site record: no effect on the progress
     lines: list[str]  # the approved logbook lines (empty for contractors, who see no logbooks)
 
 
@@ -1257,6 +1256,7 @@ class ProgressSheetResponse(BaseModel):
     weighting: Literal["amount", "duration"] | None
     latest_verified_date: date | None
     verified_logbooks: int
+    latest_swa_date: date | None = None  # the actual values stop at it (none: no actual yet)
     total_cost: float | None
     periods_from_file: bool  # the bar chart's own period headers (else calendar months)
     # Where the planned dates came from (ProjectActivity.source: import_cpm, import_dates, import_bars).

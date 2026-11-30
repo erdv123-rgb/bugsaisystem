@@ -265,9 +265,11 @@ from rag_backend.services.monthly_reports import (
     BEFORE_START_MONTH,
     FUTURE_MONTH,
     NO_SCHEDULE,
+    NO_SWA_FOR_MONTH,
     NO_VERIFIED_LOGBOOK_MONTH,
     NOT_FIRST_OF_MONTH,
     ContractValues,
+    MonthSwa,
     as_of_date,
     build_monthly_report,
     mpr_no,
@@ -1932,19 +1934,17 @@ def _slippage_alert(project: Project, progress: ProjectProgress | None, verified
     kind = slippage_alert_kind(progress)
     if kind is None or progress is None:
         return None
-    if latest is None:
-        detail = "No verified logbooks yet: actual progress counts verified logbooks only."
-    elif (progress.as_of - latest).days >= 2:
-        gap = (progress.as_of - latest).days
-        detail = f"The latest verified logbook is from {latest.isoformat()}, {gap} days before {progress.as_of.isoformat()}: days without a verified logbook add no actual progress."
+    if progress.swa is None:
+        detail = "No SWA uploaded yet: the actual progress comes only from the SWA the Manager uploads."
     else:
-        detail = None
+        detail = f"Actual: the SWA as of {progress.swa.as_of.isoformat()}; it is held until the next SWA is uploaded."
     return ManagerAlertResponse(
         id=f"slippage:{project.id}", kind=kind, title=SLIPPAGE_TITLES[kind], **_project_fields(project),
         event_date=now, source=_NO_ALERT_SOURCE, status=status_message(progress), detail=detail, actor=None,
         slippage=SlippageAlertResponse(
             as_of=progress.as_of, planned_percent=progress.planned_percent, actual_percent=progress.actual_percent,
             slippage=progress.slippage, latest_verified_date=latest, verified_logbooks=verified,
+            latest_swa_date=progress.swa.as_of if progress.swa is not None else None,
         ),
     )
 
@@ -2538,10 +2538,12 @@ async def send_dss_document(
 
 # --- SWA uploaded as Excel (managers) -------------------------------------------------------------
 # The manager uploads the project's Statement of Work Accomplished (Excel): POST .../swa/preview
-# reads it and checks it against the PERT-CPM and the verified site logs (nothing is saved); POST
-# .../swa saves the previewed file (read again; an error such as an SWA of another project is
-# refused). Progress then takes the latest SWA on or before a date as the official actual, with
-# the approved site-log work after it added (services/progress.py); planned stays the PERT-CPM's.
+# reads it as encoded and checks it against the PERT-CPM and the verified site logs (nothing is
+# saved); POST .../swa saves the previewed file (read again; an error such as an SWA of another
+# project, or one without a printed total accomplishment to date, is refused). The SWA is the ONLY
+# actual: progress takes the latest SWA on or before a date as encoded (services/progress.py), held
+# until the next one; planned stays the PERT-CPM's. Saving or deleting an SWA re-checks the
+# progress status (with the contractors' notices).
 # The office keeps one SWA workbook and updates it every month: each month's upload is a new SWA;
 # a workbook with a sheet per month is read on the chosen (else the latest) month's sheet, and an
 # SWA saved again for the same reporting date replaces the earlier one (a corrected file).
@@ -2580,11 +2582,23 @@ async def _read_swa(
     return filename, hashlib.sha256(content).hexdigest(), built, read.sheets, content
 
 
+def _round_or_none(value: float | None, digits: int) -> float | None:
+    return None if value is None else round(value, digits)
+
+
+def _swa_item(row: dict) -> dict:
+    """An SWA item as read (blank cells stay None)."""
+    return {
+        "item_no": row["item_no"], "description": row["description"], "unit": row["unit"], "quantity": row["quantity"],
+        "to_date": row["qty"]["to_date"], "percent_done": _round_or_none(row["percent_done"], 2), "weight": _round_or_none(row["weight"], 4),
+    }
+
+
 def _swa_summary(upload: SwaUpload) -> dict:
     computed = upload.content["computed"]
     return {
         "id": str(upload.id), "as_of": upload.as_of.isoformat(), "filename": upload.filename, "actual_percent": upload.actual_percent,
-        "this_period_percent": computed["this_period_percent"], "items": computed["items"], "actual_from": computed["actual_from"],
+        "this_period_percent": computed.get("this_period_percent"), "items": computed["items"], "actual_from": computed["actual_from"],
         "checks": upload.content["checks"], "uploaded_by": upload.uploaded_by, "uploaded_at": upload.uploaded_at.isoformat(),
         "has_file": upload.storage_key is not None,
     }
@@ -2635,8 +2649,7 @@ async def preview_swa_upload(
         "computed": content["computed"], "checks": content["checks"], "can_save": not swa_has_errors(content),
         "planned_percent": planned.planned_percent if planned else None,
         "items": [
-            {"item_no": row["item_no"], "description": row["description"], "unit": row["unit"], "quantity": row["quantity"],
-             "to_date": row["qty"]["to_date"], "percent_done": round(row["percent_done"], 2), "weight": round(row["weight"], 4)}
+            _swa_item(row)
             for row in items
         ],
     }
@@ -2713,8 +2726,7 @@ async def get_swa_upload(
         **_swa_summary(upload), "sheet": content.get("sheet", ""), "detected": content.get("detected", {}), "computed": content["computed"],
         "planned_percent": planned.planned_percent if planned else None,
         "items": [
-            {"item_no": row["item_no"], "description": row["description"], "unit": row["unit"], "quantity": row["quantity"],
-             "to_date": row["qty"]["to_date"], "percent_done": round(row["percent_done"], 2), "weight": round(row["weight"], 4)}
+            _swa_item(row)
             for row in content["rows"] if row["kind"] == "item"
         ],
     }
@@ -2753,7 +2765,7 @@ async def delete_swa_upload(
     index: ProjectIndexSync = Depends(get_project_index_sync),
     document_storage: DocumentStorage = Depends(get_document_storage),
 ) -> dict[str, str]:
-    """Delete an uploaded SWA (and its stored Excel): progress goes back to the earlier SWA (or the site logs alone)."""
+    """Delete an uploaded SWA (and its stored Excel): the actual goes back to the earlier SWA (none: no actual progress)."""
     project = await _accessible_project(project_id, current_user, db_session)
     repository = SwaUploadRepository(db_session)
     upload = await repository.get(project.id, upload_id)
@@ -3051,11 +3063,16 @@ async def create_monthly_report(
     progress, _, _ = await load_project_progress(project, db_session, as_of)
     if progress is None:
         raise HTTPException(status_code=422, detail=NO_SCHEDULE)
+    # The month's SWA: the latest upload dated in the month (the newest file of that date).
+    upload = next((item for item in await SwaUploadRepository(db_session).list_for_project(project.id) if first <= item.as_of <= as_of), None)
+    if upload is None:
+        raise HTTPException(status_code=422, detail=NO_SWA_FOR_MONTH)
+    month_swa = MonthSwa(upload.as_of, upload.filename, upload.actual_percent, upload.content)
     documents = await _report_records(project, current_user, store, lambda retriever: retriever.for_monthly_report(project.id, first, as_of))
     await _check_records(project, logbooks, documents, db_session)
     latest = await ContractChangeRepository(db_session).latest(project.id)
     content = build_monthly_report(
-        await _report_project(project, db_session), first, as_of, documents, await boq_items(project, db_session), progress,
+        await _report_project(project, db_session), first, as_of, documents, progress, month_swa,
         _contract_values(latest) if latest else ContractValues(), contract_change=_contract_change_ref(latest) if latest else None,
     )
     report = await MonthlyReportRepository(db_session).add(
@@ -4178,8 +4195,7 @@ async def save_logbook_line_link(
     except IntegrityError as error:
         raise _concurrent_link_error(error, logbook) from None
     response = await _links_response(logbook, db_session)
-    await update_progress_status(logbook.project_id, db_session)
-    index.changed(logbook.project_id)
+    index.changed(logbook.project_id)  # a site record: the progress status is not re-checked
     return response
 
 
@@ -4193,7 +4209,8 @@ async def save_logbook_line_links(
     index: ProjectIndexSync = Depends(get_project_index_sync),
 ) -> LogbookLinksResponse:
     """Save several lines together ("Approve all proposed"): all are checked first and saved in
-    one commit, or none is, and the progress status (with its notices) is updated once."""
+    one commit, or none is. The links are site records: the progress status is not re-checked and
+    no contractor is notified."""
     logbook, _ = await _project_logbook(project_id, logbook_id, current_user, db_session)
     changes = await _prepare_line_links(logbook, payload.links, current_user, db_session, name_lines=True)
     try:
@@ -4201,7 +4218,6 @@ async def save_logbook_line_links(
     except IntegrityError as error:
         raise _concurrent_link_error(error, logbook) from None
     response = await _links_response(logbook, db_session)
-    await update_progress_status(logbook.project_id, db_session)
     index.changed(logbook.project_id)
     return response
 
@@ -4237,8 +4253,7 @@ async def reject_logbook_line_match(
     else:
         await db_session.commit()
     response = await _links_response(logbook, db_session)
-    await update_progress_status(logbook.project_id, db_session)
-    index.changed(logbook.project_id)
+    index.changed(logbook.project_id)  # a site record: the progress status is not re-checked
     return response
 
 
@@ -4266,23 +4281,23 @@ async def remove_logbook_line_link(
         matches.decide(match, "pending", None)
     await repository.remove(link, changed_by=current_user.username)
     response = await _links_response(logbook, db_session)
-    await update_progress_status(logbook.project_id, db_session)
-    index.changed(logbook.project_id)
+    index.changed(logbook.project_id)  # a site record: the progress status is not re-checked
     return response
 
 
 # The project's progress status is re-checked (and its contractors notified when it CHANGED to
-# far ahead, ahead, behind or critical) whenever it may have changed or is looked at: after a
-# link is saved, corrected or removed or the PERT-CPM changes, and when the progress is read or
-# a dashboard lists the project, so slipping only because days pass is noticed too. There is no
-# timer or background job. Always called AFTER the route's response is built: a failure here is
-# logged, never shown, and never undoes the change that triggered it.
+# far ahead, ahead, behind or critical) whenever it may have changed or is looked at: after an
+# SWA is saved or deleted or the PERT-CPM changes, and when the progress is read or a dashboard
+# lists the project, so slipping only because days pass is noticed too. Saving or removing a
+# logbook line link does NOT re-check it: the links are site records and never change the actual.
+# There is no timer or background job. Always called AFTER the route's response is built: a
+# failure here is logged, never shown, and never undoes the change that triggered it.
 
 
 async def record_progress_status(project_id: uuid.UUID, progress: ProjectProgress | None, db_session: AsyncSession) -> None:
-    """Store the status of progress computed as of TODAY (Manila). Nothing is evaluated before any
-    work day is approved (a status without site data would only reflect missing matches)."""
-    if progress is None or progress.work_days_counted == 0:
+    """Store the status of progress computed as of TODAY (Manila). Nothing is evaluated before the
+    first SWA is uploaded (without an SWA there is no actual progress)."""
+    if progress is None or not progress.has_actual:
         return
     try:
         await ProgressStatusRepository(db_session).record(
@@ -4315,12 +4330,19 @@ async def refresh_progress_statuses(project_ids: list[uuid.UUID], db_session: As
 
 
 def _approved(link: LogbookLineLink) -> ApprovedMatch:
-    """An activity link is an approved match: its logbook date is a work day of the activity, with
-    the quantity done that day when the site engineer entered it (measured progress)."""
-    return ApprovedMatch(
-        activity_code=link.activity_code or "", log_date=link.log_date, line_text=link.line_text, completed=bool(link.completed),
-        quantity=link.quantity, percent=link.percent,
-    )
+    """An activity link is an approved match: its logbook date is a work day of the activity (a
+    site record: it earns no progress; a quantity or completion stored on it is not used)."""
+    return ApprovedMatch(activity_code=link.activity_code or "", log_date=link.log_date, line_text=link.line_text)
+
+
+async def swa_anchors(project: Project, db_session: AsyncSession, as_of: date | None = None) -> list[SwaAnchor]:
+    """The project's uploaded SWAs (on or before as_of when given), oldest first: each one's encoded
+    total accomplishment to date and its items' % by activity. The actual comes only from these."""
+    uploads = [upload for upload in await SwaUploadRepository(db_session).list_for_project(project.id) if as_of is None or upload.as_of <= as_of]
+    if not uploads:
+        return []
+    bill = await boq_items(project, db_session)
+    return [SwaAnchor(upload.as_of, upload.actual_percent, activity_shares(upload.content, bill), upload.filename) for upload in reversed(uploads)]
 
 
 async def load_project_progress(project: Project, db_session: AsyncSession, as_of: date) -> tuple[ProjectProgress | None, int, date | None]:
@@ -4329,14 +4351,9 @@ async def load_project_progress(project: Project, db_session: AsyncSession, as_o
     links = await LogbookLineLinkRepository(db_session).list_activity_links(project.id)
     logbooks = await DailyLogbookRepository(db_session).verified_weather(project.id)
     latest = max(logbooks, default=None)
-    upload = await SwaUploadRepository(db_session).latest_on_or_before(project.id, as_of)
-    anchor = (
-        SwaAnchor(upload.as_of, upload.actual_percent, activity_shares(upload.content, await boq_items(project, db_session)), upload.filename)
-        if upload is not None else None
-    )
     progress = project_progress(
         [_planned(a) for a in activities], [_approved(link) for link in links], as_of,
-        logbooks=logbooks, actual_through=latest, project_start=project.start_date, swa=anchor,
+        logbooks=logbooks, project_start=project.start_date, swas=await swa_anchors(project, db_session, as_of),
     )
     return progress, len(logbooks), latest
 
@@ -4367,8 +4384,8 @@ async def get_project_progress(
         verified_logbooks=verified, last_verified_date=latest,
         activities=[
             ActivityProgressResponse(
-                **{key: value for key, value in asdict(row).items() if key not in ("weight", "work_days")},
-                weight_percent=round(row.weight * 100, 2), work_days=sum(1 for day in row.work_days if not day.from_swa),
+                **{key: value for key, value in asdict(row).items() if key not in ("weight", "work_days", "swa_steps")},
+                weight_percent=round(row.weight * 100, 2), work_days=len(row.work_days),
             )
             for row in progress.activities
         ],
@@ -4396,8 +4413,9 @@ async def get_progress_sheet(
     db_session: AsyncSession = Depends(get_db_session),
 ) -> ProgressSheetResponse:
     """The progress in the official PERT-CPM layout: planned from the baseline, actual from the
-    verified logbooks only (up to the latest one). Contractors see the numbers and work days but
-    not the logbook lines (they see no logbooks)."""
+    uploaded SWAs only (up to the latest one); the verified logbooks' work days, manpower and
+    equipment are site records. Contractors see the numbers and work days but not the logbook
+    lines (they see no logbooks)."""
     project = await _accessible_project(project_id, current_user, db_session)
     activities = await ProjectActivityRepository(db_session).list_for_project(project.id)
     baseline = None if activities else await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
@@ -4421,9 +4439,11 @@ async def get_progress_sheet(
     links = await LogbookLineLinkRepository(db_session).list_activity_links(project.id)
     latest = max(values, default=None)
     today = local_time.today()
+    as_of = max(today, latest or today)
     progress = project_progress(
-        [_planned(a) for a in activities], [_approved(link) for link in links], max(today, latest or today),
-        logbooks={log_date: weather_clock(data) for log_date, data in values.items()}, actual_through=latest, project_start=project.start_date,
+        [_planned(a) for a in activities], [_approved(link) for link in links], as_of,
+        logbooks={log_date: weather_clock(data) for log_date, data in values.items()}, project_start=project.start_date,
+        swas=await swa_anchors(project, db_session, as_of),
     )
     if progress is None:
         return empty

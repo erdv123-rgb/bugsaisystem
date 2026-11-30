@@ -1,20 +1,22 @@
 """The project's progress in the layout of the official PERT-CPM sheet (pure, no database).
 
 PLANNED comes from the baseline (the imported PERT-CPM schedule and its period headers); ACTUAL
-comes only from the verified Daily Logbooks: the work days of services/progress.py and the
-logbooks' manpower and equipment. Every number of the sheet is computed here; the page only
-draws it.
+comes only from the SWAs the Manager uploaded, as encoded (services/progress.py: each activity's
+% on the latest SWA). The verified Daily Logbooks are site records: their approved work days are
+drawn over the bars and their manpower and equipment are listed, but they earn no progress.
+Every number of the sheet is worked out here; the page only draws it.
 
 - Periods: the bar chart's period headers saved with the schedule; without them, calendar
   months from the project start (a first month shorter than 15 days is joined to the next one,
   as on the official sample: "March 28 - April 30, 2025"). Before a schedule exists, the blank
   sheet has the calendar months of the project's duration (blank_periods).
 - Item rows: the baseline's columns, the planned bar (day offsets from the sheet's first day)
-  and the work days drawn over it.
+  and the logbook work days drawn over it (site records).
 - Per period, the share of the PROJECT (percentage points, weighted as in progress.py) planned
   and achieved in that period: an activity's % at the end of the period minus its % at the end
-  of the period before. Actual values stop at the latest verified logbook: a period that starts
-  after it has no actual value (blank, not 0), and the period holding it counts up to that date.
+  of the period before (the achieved % is its SWA %). Actual values stop at the latest SWA: a
+  period that starts after it has no actual value (blank, not 0); without an SWA every actual
+  value is blank.
 - PLANNED / ACTUAL blocks: % per period, cumulative %, and the same as amounts of the total cost
   (only when the activities are weighted by amount).
 - Manpower and equipment: per period, the average count per verified logbook day in the period
@@ -27,7 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from rag_backend.services.progress import PlannedActivity, ProjectProgress, WorkDay, actual_percent_on, planned_percent
+from rag_backend.services.progress import PlannedActivity, ProjectProgress, actual_percent_on, planned_percent
 
 MERGE_STUB_DAYS = 15
 _DIGITS = 2
@@ -79,17 +81,14 @@ class SheetPeriod:
     end: date
     start_day: int  # offset from the sheet's first day
     end_day: int  # first day after the period (exclusive)
-    has_actual: bool  # the period starts on or before the latest verified logbook
+    has_actual: bool  # the period starts on or before the latest SWA
 
 
 @dataclass(frozen=True)
 class SheetWorkDay:
     log_date: date
     day: int  # offset from the sheet's first day
-    weather_factor: float
-    heavy_rain_hours: int
-    credit: float  # percentage points of the activity
-    completed: bool
+    heavy_rain_hours: int  # a site record: no effect on the progress
     lines: list[str]  # the approved logbook lines (empty for those who may not see logbooks)
 
 
@@ -114,7 +113,7 @@ class SheetRow:
     actual_percent: float
     completed_on: date | None
     planned_periods: list[float]  # percentage points of the project per period
-    actual_periods: list[float | None]  # None: after the latest verified logbook
+    actual_periods: list[float | None]  # None: after the latest SWA (or no SWA)
     work_days: list[SheetWorkDay]
 
 
@@ -136,6 +135,7 @@ class ProgressSheet:
     weighting: str
     latest_verified_date: date | None
     verified_logbooks: int
+    latest_swa_date: date | None
     total_cost: float | None
     periods: list[SheetPeriod]
     rows: list[SheetRow]
@@ -243,11 +243,13 @@ def build_sheet(
     periods = saved_periods or calendar_periods(first_day, last_day)
     offset = lambda day: (day - first_day).days  # noqa: E731
 
+    swa_date = progress.swa.as_of if progress.swa is not None else None
+
     def actual_cutoff(period: PeriodInput) -> date | None:
-        """The date up to which a period's actual progress counts, or None (after the latest logbook)."""
-        if latest is None or period.start > latest:
+        """The date up to which a period's actual progress counts, or None (after the latest SWA)."""
+        if swa_date is None or period.start > swa_date:
             return None
-        return min(period.end, latest)
+        return min(period.end, swa_date)
 
     by_code = {row.code: row for row in progress.activities}
     rows: list[SheetRow] = []
@@ -257,7 +259,7 @@ def build_sheet(
         result = by_code[activity.code]
         planned = activity.planned()
         weight = result.weight
-        days: list[WorkDay] = result.work_days
+        steps = result.swa_steps
         planned_periods: list[float] = []
         actual_periods: list[float | None] = []
         for index, period in enumerate(periods):
@@ -269,7 +271,7 @@ def build_sheet(
             if cutoff is None:
                 actual_periods.append(None)
                 continue
-            done = weight * (actual_percent_on(days, cutoff) - actual_percent_on(days, before))
+            done = weight * (actual_percent_on(steps, cutoff) - actual_percent_on(steps, before))
             actual_sums[index] += done
             actual_periods.append(_round(done))
         rows.append(
@@ -283,11 +285,10 @@ def build_sheet(
                 completed_on=result.completed_on, planned_periods=planned_periods, actual_periods=actual_periods,
                 work_days=[
                     SheetWorkDay(
-                        log_date=day.log_date, day=offset(day.log_date), weather_factor=day.weather_factor,
-                        heavy_rain_hours=day.heavy_rain_hours, credit=_round(day.credit), completed=day.completed,
+                        log_date=day.log_date, day=offset(day.log_date), heavy_rain_hours=day.heavy_rain_hours,
                         lines=list(day.lines) if show_lines else [],
                     )
-                    for day in days
+                    for day in result.work_days
                 ],
             )
         )
@@ -315,6 +316,7 @@ def build_sheet(
         weighting=progress.weighting,
         latest_verified_date=latest,
         verified_logbooks=len(counts),
+        latest_swa_date=swa_date,
         total_cost=total_cost,
         periods=[
             SheetPeriod(period.label, period.start, period.end, offset(period.start), offset(period.end) + 1, actual_cutoff(period) is not None)

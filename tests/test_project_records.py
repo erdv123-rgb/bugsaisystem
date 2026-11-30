@@ -23,6 +23,7 @@ from rag_backend.main import app
 from rag_backend.services import local_time
 from rag_backend.services import project_index
 from rag_backend.services.project_index import ProjectIndexer, ProjectRecordStore, ProjectSyncError
+from rag_backend.services.progress import SwaAnchor, SwaStep
 from rag_backend.services.project_records import LOGBOOK_RECORD_TYPES, RECORD_TYPES, ProjectRecord, point_id, progress_records, remaining
 from rag_backend.services.project_retriever import (
     MAX_SIMILAR,
@@ -40,6 +41,7 @@ from conftest import FakeEmbeddingService, FakeReranker
 from test_daily_logbooks import model, project_id, storage  # noqa: F401
 from test_progress_api import CIVIL, link, links_url, logbook_with_lines, proposals, save_activities
 from test_project_members import create_project, people  # noqa: F401
+from test_swa_upload import gents_workbook, swa_url, upload_file
 
 COLLECTION = "project_records"
 
@@ -109,7 +111,8 @@ def texts(store, project, record_type) -> list[str]:
 
 async def records_setup(client, people, project, model):  # noqa: F811
     """Schedule; logbook 01-10 verified (line 0 approved as A1, line 1 matched to no activity, rejected);
-    logbook 01-12 verified (line 0 pending, line 1 rejected); logbook 01-13 not verified."""
+    logbook 01-12 verified (line 0 pending, line 1 rejected); logbook 01-13 not verified; the
+    manager's SWA as of 01-10 (A1 10%, total 6.67%: the actual)."""
     juan = people["headers"]["juan"]
     await save_activities(client, people, project)
     model.matching.answer = proposals(("L1", "A1", 0.92), ("L2", "", 0.9))
@@ -122,7 +125,19 @@ async def records_setup(client, people, project, model):  # noqa: F811
     rejected = await client.post(links_url(project, second).replace("/links", "/matches/reject"), headers=juan, json={"category": CIVIL, "line_index": 1})
     assert rejected.status_code == 200
     await logbook_with_lines(client, people, project, model, "2026-01-13", ["Unverified pouring of slab S1"], verify=False)
+    await save_swa(client, people, project, "2026-01-10")
     return first, second
+
+
+async def save_swa(client, people, project, as_of: str) -> None:  # noqa: F811
+    """The manager saves the SWA through the API (the records are re-indexed): A1 5 of 50 cu.m.
+    (weighted 6.67% of its Wt. 66.67%, i.e. 10%), B2 nothing; total 6.67%."""
+    ana = people["headers"]["ana"]
+    content = gents_workbook([("A1", "Excavation", 50, "cu.m.", 50, 7500, 0.6667, 0, 5, 5), ("B2", "Pouring", 1, "l.s", 1, 2500, 0.3333, 0, 0, 0)], total=6.67)
+    preview = await client.post(swa_url(project, "preview"), headers=ana, **upload_file(content, as_of=as_of))
+    assert preview.status_code == 200 and preview.json()["can_save"], preview.text
+    saved = await client.post(swa_url(project), headers=ana, **upload_file(content, as_of=as_of, file_hash=preview.json()["file_hash"]))
+    assert saved.status_code == 201, saved.text
 
 
 def retriever_for(store, embedder, scope, reranker=None) -> ProjectRecordRetriever:
@@ -209,17 +224,18 @@ def test_remaining_work_days_and_amount_are_estimated_from_the_actual_percent() 
 
 
 def test_the_remaining_days_in_the_record_come_from_the_unrounded_actual_percent() -> None:
-    # 1046-B: 32 work days, 1 counted (3.125%, shown as 3.12%) -> 31 left, not 32.
+    # 1046-B: 32 work days, 3.125% on the SWA (shown as 3.12%) -> 31 left, not 32.
     as_of = date(2026, 10, 28)
-    work_day = SimpleNamespace(log_date=date(2026, 3, 30), credit=100 / 32, completed=False)
+    work_day = SimpleNamespace(log_date=date(2026, 3, 30), heavy_rain_hours=0, lines=())
+    swa = SwaAnchor(date(2026, 3, 31), 0.04, {"1046-B": 100 / 32})
     row = SimpleNamespace(
         code="1046-B", description="CHB Load Bearing (inc. RSB), 200mm", is_critical=False, planned_percent=100.0,
-        actual_percent=3.12, slippage=-96.88, work_days=[work_day], actual_start=work_day.log_date, actual_finish=None,
-        forecast_finish=as_of, delay_days=89, late_critical=False,
+        actual_percent=3.12, slippage=-96.88, work_days=[work_day], actual_start=swa.as_of, actual_finish=None,
+        forecast_finish=as_of, delay_days=89, late_critical=False, swa_steps=[SwaStep(swa.as_of, 100 / 32)],
     )
     progress = SimpleNamespace(
         as_of=as_of, work_days_counted=1, planned_percent=100.0, actual_percent=3.12, slippage=-96.88, status="critical",
-        weighting="amount", late_critical=[], activities=[row],
+        weighting="amount", late_critical=[], activities=[row], swa=swa, has_actual=True,
     )
     project = SimpleNamespace(id=uuid.uuid4(), project_code="25PlU02")
     activity = SimpleNamespace(code="1046-B", duration_days=32, amount=1162694.53, sort_order=1)
@@ -518,7 +534,7 @@ async def test_the_catch_up_plan_gets_behind_activities_recent_work_and_successo
 
 
 async def test_successors_are_the_activities_that_depend_on_a_behind_one(client, people, project_id, model, embedder, store, session_factory) -> None:  # noqa: F811
-    # A1 runs 400 days from 2026-01-05, so only A1 is under way (and behind: one work day);
+    # A1 runs 400 days from 2026-01-05, so only A1 is under way (and behind: 10% on the SWA);
     # B2 (after A1) and C3 (after B2) are not due yet.
     activities = [
         {"code": "A1", "description": "Excavation for footings", "duration_days": 400},
@@ -529,6 +545,7 @@ async def test_successors_are_the_activities_that_depend_on_a_behind_one(client,
     model.matching.answer = proposals(("L1", "A1", 0.9))
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-16", ["A1 excavation"]))["id"]
     await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")
+    await save_swa(client, people, project_id, "2026-01-16")
     retriever = retriever_for(store, embedder, RecordScope.for_user("manager", []))
     documents = await retriever.for_catch_up_plan(project_id)
     assert [d.metadata["activity_code"] for d in documents if d.metadata["record_type"] == "activity_progress"] == ["A1"]

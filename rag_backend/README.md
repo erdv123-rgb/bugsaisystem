@@ -37,10 +37,10 @@ Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI 
 - **Daily Logbook:** the site engineer uploads a scan; Gemini reads it into the official
   form's fields; the site engineer reviews and verifies it. On verify, Gemini matches its
   activity lines to PERT-CPM activities; the site engineer approves, changes or rejects each match.
-- **Progress:** planned % from the stored planned dates; actual % estimated from work days
-  (verified logbook dates with an approved match, less heavy rain in working hours), weighted
-  by amount (or duration), day by day; shown in the official PERT-CPM layout and an S-curve;
-  status changes notify the contractors.
+- **Progress:** planned % from the stored planned dates, weighted by amount (or duration); actual %
+  only from the SWA the Manager encodes and uploads (the system does not compute it); the
+  verified logbooks' approved lines are site records (work days) that earn no progress. Shown in
+  the official PERT-CPM layout and an S-curve; status changes after an SWA notify the contractors.
 
 ### Frontend (`src/`)
 
@@ -103,7 +103,7 @@ FastAPI app with Alembic migrations (`migrations/`, head `0025_security_monitori
 │       ├── schedule_import.py, schedule_build.py, pert_cpm.py   PERT-CPM import and CPM
 │       ├── logbook_extraction.py     Reading Daily Logbook scans (Gemini)
 │       ├── logbook_matching.py       Matching verified logbook lines to PERT-CPM activities (Gemini)
-│       ├── progress.py, local_time.py               Planned vs. actual progress (work days), Manila dates
+│       ├── progress.py, local_time.py               Planned (PERT-CPM) vs. actual (uploaded SWA) progress, Manila dates
 │       ├── progress_sheet.py         The progress in the official PERT-CPM layout
 │       ├── weather_service.py, weather_advisory.py, geocoding_service.py
 │       ├── dss_documents.py      Daily Memo and Catch-up Plan: facts, the AI call, the silent check, the letter
@@ -562,11 +562,15 @@ the LlamaParse transcription of logbooks read before migration `0009`; it is emp
   project, open the project's **Daily logbooks**, upload a scan with its date, then review,
   correct and verify it, and open it in the official form view.
 
-## Actual progress (verified logbooks vs. the PERT-CPM)
+## Progress (the PERT-CPM plan vs. the SWA) and the logbook site records
 
-The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Logbooks are the
-**actual** data. The official logbook has no quantity or percent field, so actual progress is
-**estimated from work days**; nobody types a quantity or a percent.
+The baseline PERT-CPM (the imported schedule) is the **plan**. The **actual** comes only from the
+**SWA** (Statement of Work Accomplished) that the Manager encodes and uploads: the system does
+NOT compute it (`rag_backend/services/swa_excel.py` keeps every value as encoded). Verified
+Daily Logbooks are **site records**: their activity lines are matched to PERT-CPM activities and
+approved below, and each approved line makes its date a **work day** of the activity, shown on
+the PERT-CPM sheet and the weekly report. A work day earns **no progress** (no work-day estimate,
+no weather factor, no quantity credit).
 
 1. **AI matching on verify.** When the Site Engineer verifies a logbook, Gemini
    (`GEMINI_CHAT_MODEL`, LangChain structured output, text only;
@@ -607,45 +611,42 @@ The baseline PERT-CPM (the imported schedule) is the **plan**; verified Daily Lo
 2. **The Site Engineer decides.** On the logbook's **Match to PERT-CPM** panel each line is
    approved, changed to another activity, or rejected. A line that is not PERT-CPM work (for
    example housekeeping) is rejected. "Not a PERT-CPM activity" decisions recorded before this
-   change are kept and still never counted. **Approve all proposed** approves only the proposed lines still
+   change are kept as they are. **Approve all proposed** approves only the proposed lines still
    waiting. A stated completion is approved on its own line (a checkbox shown only when the
-   line says so). Only an approved match (a link) counts; the matches record each decision and
-   the link history keeps every change. The verified logbook itself is never changed.
+   line says so; a site record, the activity's % still comes from the SWA). Only an approved
+   match (a link) is a work day; the matches record each decision and the link history keeps
+   every change. The verified logbook itself is never changed. Saving or removing a link does
+   **not** re-check the progress status or notify anyone (links never change the actual).
 3. **Links reference the activity code**, because a schedule save replaces the activity rows;
-   work days on a code later removed from the PERT-CPM are kept and listed, but not counted.
-   Links saved before this change (with a typed quantity or percent) still count as work days;
-   their quantity or percent is kept as history and no longer counted.
+   work days on a code later removed from the PERT-CPM are kept and listed. A quantity or
+   percent stored on older links is kept as history and not used.
 
 Gemini quota: reading the scan uses one request at upload; matching its lines (on verify, or
 **Match lines**) uses one request per batch of 4 lines (a 10-line logbook: 3); **Match again**
 after a failure uses one per failed batch only. The free tier allows about 20 requests a day
 per model.
 
-### Formulas (`rag_backend/services/progress.py`, computed on the backend only)
+### Formulas (`rag_backend/services/progress.py`, worked out on the backend only)
 
 - **Day convention:** an activity of D days runs on `planned_start .. planned_finish`
   (inclusive), and progress is counted at the end of each day.
 - **Planned % of an activity on day d:** 0 before `planned_start`, 100 from `planned_finish`
-  on, otherwise `(d − planned_start + 1) / (planned_finish − planned_start + 1) × 100`, linear
-  over the stored planned dates (day 1 of a 4-day CPM activity = 25%; dates imported from the
-  file's Start/Finish columns or bar chart may span more or fewer days than its No. of Days). A
-  milestone (D = 0) is 0% before its date and 100% from it.
-- **Work day:** a verified logbook date on which the activity has an approved match. Several
-  lines for the same activity on one date count once.
-- **Weather factor:** the share of the working hours 7:00–17:00 on that logbook's weather
-  clock (10 hour slots, `am-7` … `pm-4`) **not** marked heavy rain; no weather data (or a clock
-  that could not be read) counts as 1.0. Other conditions do not reduce the day.
-- **Day credit:** `weather factor / D × 100` percentage points of the activity (D = No. of Days).
-- **Actual % of an activity:** the sum of its day credits up to the date, never above 100. An
-  approved "completed" hint makes it 100% from that date. A milestone (D = 0) earns no credit:
-  it reaches 100% only with an approved completion. Actual start = the first work day; actual
-  finish = the day it reached 100%.
-- **Weight:** `amount / total amount` when every activity that is **not a milestone** has an
-  amount above 0, otherwise `duration / total duration`. Milestones (0 days) weigh 0 either
-  way: they carry no work, and an amount on a milestone is left out of the total. The method
-  used is shown.
-- **Project planned % and actual %:** `Σ weight × activity %`, known for **every day** from the
-  project start; the actual line stops at the latest verified logbook.
+  on, otherwise the planned days up to d / No. of Days (bar segments when imported from the bar
+  chart). A milestone (D = 0) is 0% before its date and 100% from it.
+- **Weight (planned):** `amount / total amount` when every activity that is **not a milestone**
+  has an amount above 0, otherwise `duration / total duration`. Milestones weigh 0. Project
+  planned % = `Σ weight × activity planned %`.
+- **Actual % of the project on day d:** the encoded **total accomplishment to date** of the
+  latest SWA dated on or before d. On the S-curve it is a **step line**: 0 before the first
+  SWA, then each SWA's total until the next one (drawn up to the as-of date). Without any SWA
+  there is no actual line, and the page shows "—" ("No SWA uploaded yet").
+- **Actual % of an activity on day d:** its SWA item's encoded % (the item matched to the
+  activity by its Item No., `swa_excel.activity_shares`) on the latest SWA on or before d, held
+  until the next SWA; 0 before the first SWA. An activity missing from an SWA keeps the previous
+  SWA's %. Actual start = the first SWA date showing it above 0; actual finish = the first SWA
+  date showing 100%; last progress = the latest SWA date on which it went up.
+- **Work day (site record):** a verified logbook date on which the activity has an approved
+  match, with that logbook's heavy-rain working hours. It earns nothing.
 - **Slippage:** `actual % − planned %` (negative = behind), as in the monthly report.
   Status (percentage points, constants in `progress.py`):
 
@@ -657,14 +658,38 @@ per model.
   | behind | ≤ −5 | `SLIPPAGE_BEHIND` |
   | critical | ≤ −15 | `SLIPPAGE_CRITICAL` |
 - **Delay days:** `max(0, finish − planned_finish)`, where finish is the actual finish, or a
-  forecast: from the current rate (`actual % / days from actual start to the last work day`),
-  never before today; an activity not started after its planned start is assumed to start
-  today. **Late critical activity:** on the critical path and either delayed (delay days > 0)
-  or with an activity slippage ≤ −5 (`SLIPPAGE_BEHIND`); a critical activity only slightly
-  behind (for example −4.9) is not flagged.
-- **S-curve:** cumulative planned % and actual % per day, from the project start to the later
-  of the schedule's last day and today; the actual line stops at the latest verified logbook
-  and each verified logbook is marked with a dot.
+  forecast from the SWA rate (`activity SWA % / days from its start — the earlier of planned
+  start and actual start — to the latest SWA's date`), never before today; an activity not
+  started after its planned start is assumed to start today. **Late critical activity:** on
+  the critical path and either delayed (delay days > 0) or with an activity slippage ≤ −5
+  (`SLIPPAGE_BEHIND`).
+- **S-curve:** planned % per day from the project start to the later of the schedule's last day
+  and today; the actual step line as above; each verified logbook is marked with a dot (a site
+  record).
+
+### The uploaded SWA (`rag_backend/services/swa_excel.py`)
+
+The Manager uploads the SWA Excel (`POST /projects/{id}/swa/preview`, then `POST
+/projects/{id}/swa`; both official layouts are read). Every value is kept **exactly as
+encoded**; a blank cell stays blank. Nothing is filled in by computing: no "previous + this
+period", no "% done = quantity to date / quantity", no "Wt.% = amount / total", no total from the
+quantities.
+
+- **Actual (project):** the printed **TOTAL ACCOMPLISHMENT TO DATE (%)**. An SWA without it is
+  refused (an error check, `can_save` false, 422 on save): *"The SWA has no total accomplishment
+  to date (%). Encode the TOTAL ACCOMPLISHMENT TO DATE (%) on the SWA (the signed figure), then
+  upload it again."*
+- **Item %** (the activity's actual): the item's encoded weighted % to date read against its
+  encoded Wt.% (its share of its own Wt.%). An item without both has no % on that SWA, and its
+  activity keeps the previous SWA's %.
+- **Checks:** an SWA that is not for this project (most PERT-CPM items missing) or has no printed
+  total is refused; everything else is a **warning** only (items not in the bill, original
+  quantities that differ, encoded arithmetic, the items' weighted % vs. the total, items without
+  a %, quantities changed since the previous upload, progress this period without approved
+  site-log work or the reverse). A warning never changes a value.
+- Saving or deleting an SWA re-checks the progress status and notifies the contractors of a
+  change. SWAs saved before this rule keep their stored figures (`actual_from` "quantities"
+  marks an older upload whose total was computed); upload them again to use the printed total.
 
 ### The PERT-CPM progress sheet (`rag_backend/services/progress_sheet.py`)
 
@@ -673,7 +698,7 @@ planned vs. actual (PERT-CPM)** in the layout of the official PERT-CPM sheet (it
 former "PERT-CPM activities" section and the activity table), then the S-curve, drawn only from
 the backend's daily values (no chart without a schedule). Before a schedule exists, the blank
 form is shown: the header, the calendar months of the project's duration, empty rows and why no
-schedule was read; it fills in from the schedule and the verified logbooks.
+schedule was read; it fills in from the schedule, the uploaded SWAs and the verified logbooks.
 
 - **Header:** Name of Project, Location, Duration (calendar days from the project dates).
 - **Item table** from the baseline: Item No., Work Description, Unit, Quantity, Discounted Unit
@@ -681,17 +706,18 @@ schedule was read; it fills in from the schedule and the verified logbooks.
 - **Periods:** the bar chart's period headers saved with the schedule (as written in the file),
   else calendar months from the project start (a first month under 15 days joins the next, as
   on the official sample).
-- **Bar area:** the planned bar (red on the critical path) with each work day drawn over it,
-  and per period the activity's planned and actual share of the project.
+- **Bar area:** the planned bar (red on the critical path) with each logbook work day drawn
+  over it (site records), and per period the activity's planned and actual share of the project.
 - **PLANNED / ACTUAL rows** per period: percent, cumulative percent, accomplishment and
   cumulative accomplishment (amounts of the total cost, only when weighted by amount), and the
-  total cost. Actual values come from the work days only and stop at the latest verified
-  logbook: later periods are **blank**, not 0.
+  total cost. Actual values come from the SWAs only (each activity's SWA % at the end of the
+  period minus at the end of the period before, weighted as above) and stop at the latest SWA:
+  later periods are **blank**, not 0, and without an SWA every actual value is blank.
 - **Manpower and equipment:** per period, the average count per verified logbook day in the
   period (a role missing on a logbook counts 0 that day), rounded to a whole number; blank
   without a verified logbook in the period. Equipment marked not applicable is not counted.
-- **Per activity:** its work days (dates), weather reductions and approved lines, labelled
-  "estimated from verified daily logbooks". Contractors see the numbers and dates but not the
+- **Per activity:** its work days (dates, heavy-rain hours and approved lines), labelled as site
+  records; its actual % is the SWA's. Contractors see the numbers and dates but not the
   logbook lines (they see no logbooks).
 - It scrolls sideways (item columns stay in view), sets its own paper colors (readable in light
   and dark schemes) and prints.
@@ -703,11 +729,11 @@ schedule was read; it fills in from the schedule and the verified logbooks.
 | `GET /projects/{id}/logbooks/{logbook_id}/links` | manager, member site engineer | The verified logbook's activity lines with the AI's matches and the approved links, the threshold, whether the lines were matched, `matching_status` / `matching_error`, each line's `match_failed`, and the PERT-CPM activities |
 | `POST /projects/{id}/logbooks/{logbook_id}/matches` | member Site Engineer | Start the AI matching in the background (one Gemini call per batch of 4 lines; after a failure only the failed lines) and answer at once with `matching_status` "running"; while a run is active nothing new starts. Lines already decided keep theirs |
 | `PUT /projects/{id}/logbooks/{logbook_id}/links` | member Site Engineer | `{ "category", "line_index", "link_type": "activity", "activity_code", "completed" }`: approve or change a line (a quantity or percent is refused with 422; `link_type` "not_activity" is refused with 422, such lines are rejected instead; `completed` only when the line says so; 409 for a logbook still under review) |
-| `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines together ("Approve all proposed"): all are checked first and saved in one commit or none, and the progress status is updated once |
+| `PUT /projects/{id}/logbooks/{logbook_id}/links/batch` | member Site Engineer | `{ "links": [ ...as above, up to 100 ] }`: several lines together ("Approve all proposed"): all are checked first and saved in one commit or none (site records: the progress status is not re-checked) |
 | `POST /projects/{id}/logbooks/{logbook_id}/matches/reject` | member Site Engineer | `{ "category", "line_index" }`: reject the line's match (a link it had is removed) |
 | `DELETE /projects/{id}/logbooks/{logbook_id}/links/{link_id}` | member Site Engineer | Undo an approval; the line's match waits for a decision again |
-| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual %, slippage, status, weighting, per-activity progress (with work days), the S-curve points (default date: today in Manila) and the verified logbooks never matched (`unmatched_logbooks`, only for managers and site engineers) |
-| `GET /projects/{id}/progress/sheet` | anyone who can open the project | The PERT-CPM progress sheet (logbook lines only for managers and site engineers); without a schedule the blank form's periods, `has_baseline` and `schedule_problem` |
+| `GET /projects/{id}/progress?as_of=YYYY-MM-DD` | anyone who can open the project | Planned %, actual % (the latest SWA's, `swa`), slippage, status, weighting, per-activity progress (actual from the SWA; work days as site records), the S-curve points (default date: today in Manila) and the verified logbooks never matched (`unmatched_logbooks`, only for managers and site engineers) |
+| `GET /projects/{id}/progress/sheet` | anyone who can open the project | The PERT-CPM progress sheet (actual from the SWAs, `latest_swa_date`; logbook lines only for managers and site engineers); without a schedule the blank form's periods, `has_baseline` and `schedule_problem` |
 
 Uploading the baseline (`POST /projects/pert-cpm`, `POST /projects/{id}/documents`) also reads
 and saves its schedule; the response's `schedule_import` gives `saved`, the number of
@@ -722,8 +748,9 @@ the same 404 as the other project routes. The editor role is `PROGRESS_EDITOR_RO
 
 - `logbook_line_links`: one row per decided line (`UNIQUE(logbook_id, category, line_index)`),
   with the project, the verified logbook, the line's text, `link_type`, `activity_code`,
-  `log_date`, `completed` (an approved completion), `entered_by/at`, `updated_by/at`. Links
-  saved before `0015` may also hold `quantity` + `unit` or `percent` (kept, not counted).
+  `log_date`, `completed` (an approved completion, a site record), `entered_by/at`,
+  `updated_by/at`. Links saved before `0015` may also hold `quantity` + `unit` or `percent`
+  (kept, not used).
 - `logbook_line_link_history`: every creation, change and removal, with the values before and
   after, who and when (kept when a link is removed).
 - `logbook_line_matches` (`0015`): the AI's match of each line (code or none, confidence,
@@ -749,13 +776,14 @@ contractor member of that project gets a notification in **Notifications** on th
 dashboard (the same list as the managers' letters), for example *"As of 2026-10-20 the project
 is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
-- The status is evaluated (as of today in Manila) after a line is approved, changed, rejected
-  or undone, after the PERT-CPM schedule is saved (at upload or on Schedule setup), when today's progress is read (the
+- The status is evaluated (as of today in Manila) after an SWA is saved or deleted, after the
+  PERT-CPM schedule is saved (at upload or on Schedule setup), when today's progress is read (the
   project page, `GET /projects/{id}/progress` without a past or future `as_of`), and when a
   dashboard lists the project (`GET /projects/me`, `GET /projects`). So a project that slips
   only because days pass is noticed the next time anyone looks at it; there is no timer or
-  background job. It is not evaluated before any work day has been approved, since without
-  site data the status would only reflect missing approvals.
+  background job. Approving, changing, rejecting or undoing a logbook line does **not**
+  evaluate it (site records never change the actual). It is not evaluated before the first SWA
+  is uploaded, since there is no actual progress until then.
 - Only a **change** notifies: the same status again sends nothing, and returning to on track
   sends nothing (but a later change away from on track notifies again). A project without a
   stored status counts as on track.
@@ -765,14 +793,16 @@ is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
 
 ### Testing progress
 
-- **Automated:** `python -m pytest tests/test_progress.py` (work days, same-day lines, the
-  weather factor, completions, the cap, milestones, the day-by-day project %),
+- **Automated:** `python -m pytest tests/test_progress.py` (the SWA step actual, activities held
+  until the next SWA, logbook work days earning nothing, slippage, delay, late critical,
+  milestones), `tests/test_swa_upload.py` (values kept as encoded, blank cells stay blank, an SWA
+  without its printed total refused),
   `tests/test_logbook_matching.py` (the AI matching with a fake model: confident, low
   confidence, no match, completion hint, invented codes and hints dropped),
   `tests/test_progress_api.py` (matching on verify and on demand, approve / change / reject /
-  undo with history, no quantity accepted, old links still counted, logbooks never matched,
-  permissions), `tests/test_logbook_links_batch.py` (Approve all: all or none, one
-  notice), `tests/test_progress_sheet.py` (planned and actual rows, blank future periods, the
+  undo with history, no quantity accepted, logbooks never matched, permissions),
+  `tests/test_logbook_links_batch.py` (Approve all: all or none, no status re-check),
+  `tests/test_progress_sheet.py` (planned and SWA actual rows, blank future periods, the
   blank form, totals, manpower and equipment, the endpoint), `tests/test_project_activities.py`
   (the schedule read at upload, unreadable files still uploaded) and
   `tests/test_progress_notifications.py`; `npm test` (`tests/frontend/line-matches.test.mjs`:
@@ -780,8 +810,9 @@ is critically behind schedule: planned 54%, actual 33%, slippage -21%."*
   form, the section order and the S-curve's logbook dots; `tests/frontend/progress.test.mjs`).
 - **By hand** (uses the real Gemini API): as the manager, upload the PERT-CPM Excel/CSV file
   (its schedule is read at once); as the Site Engineer, verify a daily logbook, then approve its
-  matches on **Match to PERT-CPM**. The project page's **Progress** section shows planned vs.
-  actual, the activities in the PERT-CPM layout and the S-curve.
+  matches on **Match to PERT-CPM** (work days appear on the sheet; the actual does not change);
+  as the manager, upload the month's SWA. The project page's **Progress** section then shows
+  planned vs. the SWA actual, the activities in the PERT-CPM layout and the S-curve.
 
 ### Confirmed plan changes
 
@@ -803,9 +834,9 @@ contractors see only `plan_change_confirmed`), two kinds are worked out on each 
 stored (`services/project_alerts.py`); the contractors' Notifications stay the history:
 
 - **Slippage** (`slippage_behind` at -5 or worse, `slippage_critical` at -15 or worse): the
-  progress card's own calculation as of today, with planned %, actual %, slippage and the
-  latest verified logbook date (a gap of 2 days or more is pointed out, since days without a
-  verified logbook add no actual progress).
+  progress card's own figures as of today, with planned %, actual % (the latest SWA's),
+  slippage, the latest SWA's date (`latest_swa_date`; the Note says when there is no SWA yet)
+  and the latest verified logbook date.
 - **Severe weather** from the project's 7-day Open-Meteo forecast (PAGASA categories):
   `weather_storm` at sustained wind >= 62 km/h, gusts >= 89 km/h, rain >= 50 mm in the day, or a
   thunderstorm (codes 95/96/99) with >= 20 mm rain or gusts >= 62 km/h; `weather_heat` at a
@@ -1232,26 +1263,20 @@ formats it (the former browser-side `computeTimeElapsed` was removed).
 - **Total Number of Contract Time Elapsed:** calendar days elapsed − suspension days.
 - **Percent Time Elapsed:** contract time elapsed / revised contract time.
 - **Planned Accomplishment:** the PERT-CPM's planned % (the progress code).
-- **Actual Accomplishment:** the SWA's total accomplishment to date (also on the SWA page).
+- **Actual Accomplishment:** the encoded total accomplishment to date of the SWA uploaded for
+  the report's month (the latest one dated in that month).
 - **Slippage:** actual − planned.
 - **Remarks:** the status from the slippage, with the same thresholds as the progress page:
-  Critically behind / Behind / On schedule / Ahead / Far ahead of schedule. Before any approved
-  logbook line, it says there is no actual progress yet, and the slippage shows "—".
+  Critically behind / Behind / On schedule / Ahead / Far ahead of schedule. A month without an
+  uploaded SWA cannot be reported: 422 "Upload the SWA for this month first."
 
 **Project concerns:** the month's logbook concerns, merged as on the weekly report. The fourth
 row ("Remarks") stays blank. The rows do not grow: text that does not fit uses a smaller size,
 and anything still left over goes to a continuation sheet after page 1.
 
-**SWA:** one row per BOQ item from `boq_items()`, with a group row where the work group changes.
-The SWA spans as many pages as needed, in the official columns. Each item's "share" is its
-activity's actual % from the progress code. "Previous" is the share at the end of the month
-before; "to date" is the share on the as-of date; "this period" is the difference.
-- **Actual quantity:** quantity × share.
-- **% columns:** share × Wt.% (the item's part of the project, as on the official SWA). The
-  balance is Wt.% − % to date.
-- **Cost:** amount × share. The balance is amount − cost to date. Some items' amounts differ
-  from quantity × unit cost (27 of 85 in 25PlU02); the cost columns still use the amount.
-- **Summary:** this period, previous and total accomplishment to date (the sums of the % columns).
+**SWA:** the SWA the Manager uploaded for the month, exactly as encoded (its rows, printed totals
+and figures; `monthly_reports.swa_page`). Nothing is generated from the site logs, and no blank
+cell is filled in.
 
 **Note on the planned %:** the progress code spreads each activity evenly over its imported
 planned dates (first to last bar). The contractor's Excel instead counts each bar's typed days ÷
@@ -1268,7 +1293,7 @@ Demobilization: 8 days, 4 at the start and 4 at the end), the two methods differ
 | Method and path (under `/api/v1`) | Who | Purpose |
 |---|---|---|
 | `GET /projects/{id}/monthly-reports/months` | manager | Months with verified logbooks (MPR No., as-of date, logbook days) |
-| `POST /projects/{id}/monthly-reports` `{month_start}` | manager | Build and save the month's report. 422 if the date is not the 1st, the month is in the future or before month 1, the month has no verified logbook, or there is no schedule; 409 if the records are not up to date |
+| `POST /projects/{id}/monthly-reports` `{month_start}` | manager | Build and save the month's report. 422 if the date is not the 1st, the month is in the future or before month 1, the month has no verified logbook, there is no schedule, or no SWA was uploaded for the month ("Upload the SWA for this month first."); 409 if the records are not up to date |
 | `GET /projects/{id}/monthly-reports` | manager, member site engineer and contractor | The saved reports (no content) |
 | `GET /projects/{id}/monthly-reports/{report_id}` | same | One report with every value on the form |
 | `DELETE /projects/{id}/monthly-reports/{report_id}` | manager | Delete one saved report (any generation); the contract changes stay |
@@ -1279,9 +1304,9 @@ The report page is `/dashboard/projects/{id}/monthly-reports/{report_id}` (Print
 **Tests:**
 - `python -m pytest tests/test_monthly_reports.py tests/test_migrations.py`:
   - the month, MPR No. and as-of date (including a month not yet over);
-  - the statement with and without contract changes, and with no actual progress yet;
+  - the statement with and without contract changes;
   - a saved report revised with the contract values entered on it;
-  - the SWA columns from the actual %;
+  - the SWA page as encoded, and a month without an SWA refused;
   - the contract values saved on a report (history, carried forward), the saved reports, the
     roles, and the refusals.
 - `npm test` (`tests/frontend/monthly-reports.test.mjs`): the statement texts ("None", the slippage

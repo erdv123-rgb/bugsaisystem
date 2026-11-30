@@ -1,6 +1,8 @@
 """Contractor notifications when a project's progress status CHANGES (ahead, far ahead, behind,
 critical). Returning to on track sends nothing; the same status again sends nothing; only active
-contractor members of the project receive them. The last status is stored per project.
+contractor members of the project receive them. The last status is stored per project. The
+status is re-checked after an SWA is saved or deleted (the actual), never after a logbook line
+link (a site record), and is not evaluated before the first SWA.
 
 API accounts (test_project_members): maria admin, ana manager, juan/rosa site engineers, pedro
 contractor, nobody pending. juan and pedro are members of the project from test_daily_logbooks.
@@ -9,6 +11,7 @@ contractor, nobody pending. juan and pedro are members of the project from test_
 from datetime import date, datetime, timezone
 
 import pytest
+from conftest import add_swa
 from sqlalchemy import select
 
 from rag_backend.database.models import ContractorNotification, Project, ProjectMember, ProjectProgressStatus, User
@@ -17,8 +20,9 @@ from rag_backend.services import local_time
 
 from test_daily_logbooks import model, project_id, storage  # noqa: F401
 from test_dashboard_feeds import existing_letter
-from test_progress_api import ACTIVITIES, CIVIL, link, logbook_with_lines, save_activities
+from test_progress_api import ACTIVITIES, link, logbook_with_lines, save_activities
 from test_project_members import people  # noqa: F401
+from test_swa_upload import gents_workbook, swa_url, upload_file
 
 # --- Status changes (repository) ---------------------------------------------------------------------
 
@@ -112,22 +116,39 @@ async def contractor_notices(client, people) -> list[dict]:  # noqa: F811
     return [item for item in body["notifications"] if item["kind"] == "progress_status"]
 
 
-async def test_saving_a_link_notifies_the_project_contractor_once(client, people, project_id, model, session_factory) -> None:  # noqa: F811
-    await save_activities(client, people, project_id)
-    assert await contractor_notices(client, people) == []  # a plan without recorded accomplishment: no status yet
-    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging", "B2 pouring"]))["id"]
-    juan = people["headers"]["juan"]
+async def read_today(client, people, project_id) -> None:  # noqa: F811
+    """Today's progress read: re-checks the status (as the project page does)."""
+    assert (await client.get(f"/api/v1/projects/{project_id}/progress", headers=people["headers"]["ana"])).status_code == 200
 
+
+async def test_a_link_notifies_nobody_and_saving_the_swa_notifies_the_contractor_once(client, people, project_id, model, session_factory, storage) -> None:  # noqa: F811
+    await save_activities(client, people, project_id)
+    assert await contractor_notices(client, people) == []  # a plan without an SWA: no status yet
+    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging", "B2 pouring"]))["id"]
+    juan, ana = people["headers"]["juan"], people["headers"]["ana"]
+
+    # Approving a line is a site record: no status check, no notice (even though planned is 100%).
     assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
-    # Planned 100% (all past). Actual: one work day of A1's 10 = 10% x 2/3 = 6.67%.
+    assert await contractor_notices(client, people) == []
+
+    # The manager saves the SWA: its encoded total (7.5%) is the actual; planned 100% (all past).
+    content = gents_workbook([("A1", "Excavation", 50, "cu.m.", 50, 7500, 0.75, 0, 5, 5), ("B2", "Pouring", 1, "l.s", 1, 2500, 0.25, 0, 0, 0)], total=7.5)
+    preview = (await client.post(swa_url(project_id, "preview"), headers=ana, **upload_file(content))).json()
+    saved = await client.post(swa_url(project_id), headers=ana, **upload_file(content, file_hash=preview["file_hash"]))
+    assert saved.status_code == 201, saved.text
     today = local_time.today().isoformat()
     (notice,) = await contractor_notices(client, people)
     assert notice["letter"] is None and notice["read"] is False
     assert notice["progress"]["status"] == "critical" and notice["progress"]["project_id"] == project_id
-    assert notice["progress"]["message"] == f"As of {today} the project is critically behind schedule: planned 100%, actual 6.67%, slippage -93.33%."
+    assert notice["progress"]["message"] == (
+        f"As of {today} the project is critically behind schedule: planned 100%, actual 7.5% (SWA as of 2026-01-31), slippage -92.5%."
+    )
 
-    # Saving the line again keeps the status: nothing new.
+    # Saving the line again changes nothing: still one notice.
     assert (await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
+    assert len(await contractor_notices(client, people)) == 1
+    # Deleting the SWA re-checks too: without an SWA nothing is evaluated, so no new notice.
+    assert (await client.delete(swa_url(project_id, saved.json()["id"]), headers=ana)).status_code == 200
     assert len(await contractor_notices(client, people)) == 1
 
     # Only the project's contractor is notified.
@@ -139,18 +160,17 @@ async def test_saving_a_link_notifies_the_project_contractor_once(client, people
     assert read.status_code == 200 and read.json()["read"] is True and read.json()["progress"]["status"] == "critical"
 
 
-async def test_back_on_track_sends_nothing_and_a_pert_cpm_change_notifies(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+async def test_back_on_track_sends_nothing_and_a_pert_cpm_change_notifies(client, people, project_id, model, monkeypatch, session_factory) -> None:  # noqa: F811
     at_utc(monkeypatch, 2026, 1, 6, 3, 0)  # 2026-01-06 in Manila: A1 planned 20% (day 2 of 10) x 2/3 = 13.33%
     await save_activities(client, people, project_id)
-    juan = people["headers"]["juan"]
-    first = (await logbook_with_lines(client, people, project_id, model, "2026-01-05", ["A1 digging"]))["id"]
-    await link(client, juan, project_id, first, 0, link_type="activity", activity_code="A1")  # 6.67%: behind, 1 notice
-    second = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
-    await link(client, juan, project_id, second, 0, link_type="activity", activity_code="A1")  # 13.33%: on track
+    await add_swa(session_factory, project_id, "2026-01-05", {"A1": 10.0}, 6.67)  # 6.67%: behind, 1 notice
+    await read_today(client, people, project_id)
+    await add_swa(session_factory, project_id, "2026-01-06", {"A1": 20.0}, 13.33)  # 13.33%: on track
+    await read_today(client, people, project_id)
     assert [item["progress"]["status"] for item in await contractor_notices(client, people)] == ["behind"]
 
     # The plan gains Z0 (2 days from the start, already due): by duration (A1 10, B2 5, Z0 2) planned
-    # (20% x 10 + 100% x 2) / 17 = 23.53%, actual 20% x 10 / 17 = 11.76% -> behind again.
+    # (20% x 10 + 100% x 2) / 17 = 23.53%; actual the SWA's 13.33% -> behind again.
     await save_activities(client, people, project_id, [*ACTIVITIES, {"code": "Z0", "description": "Mobilization", "duration_days": 2}])
     statuses = [item["progress"]["status"] for item in await contractor_notices(client, people)]
     assert statuses == ["behind", "behind"]  # newest first; the second one comes from the PERT-CPM change
@@ -173,14 +193,16 @@ def test_today_is_the_manila_date(monkeypatch) -> None:
     assert local_time.today() == date(2026, 1, 7)
 
 
-async def test_the_notice_shows_the_manila_date_at_23_30_utc(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+async def test_the_notice_shows_the_manila_date_at_23_30_utc(client, people, project_id, model, monkeypatch, session_factory) -> None:  # noqa: F811
     at_utc(monkeypatch, 2026, 1, 6, 23, 30)  # 2026-01-07 07:30 in Manila
     await save_activities(client, people, project_id)
-    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-06", ["A1 digging"]))["id"]
-    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")
+    await add_swa(session_factory, project_id, "2026-01-06", {"A1": 10.0}, 6.67)
+    await read_today(client, people, project_id)
     (notice,) = await contractor_notices(client, people)
-    # On 2026-01-07 A1 is planned 30% (day 3 of 10): 30% x 2/3 = 20%. Actual 10% x 2/3 = 6.67%.
-    assert notice["progress"]["message"] == "As of 2026-01-07 the project is behind schedule: planned 20%, actual 6.67%, slippage -13.33%."
+    # On 2026-01-07 A1 is planned 30% (day 3 of 10): 30% x 2/3 = 20%. Actual: the SWA's 6.67%.
+    assert notice["progress"]["message"] == (
+        "As of 2026-01-07 the project is behind schedule: planned 20%, actual 6.67% (SWA as of 2026-01-06), slippage -13.33%."
+    )
     # The progress endpoint's default date is the same Manila date.
     body = (await client.get(f"/api/v1/projects/{project_id}/progress", headers=people["headers"]["juan"])).json()
     assert body["as_of"] == "2026-01-07"
@@ -189,24 +211,25 @@ async def test_the_notice_shows_the_manila_date_at_23_30_utc(client, people, pro
 # --- Slipping only because days pass: re-checked when progress is read or projects are listed -----------
 
 
-async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(client, people, project_id, model, monkeypatch) -> None:  # noqa: F811
+async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(client, people, project_id, model, monkeypatch, session_factory) -> None:  # noqa: F811
     juan = people["headers"]["juan"]
     progress_url = f"/api/v1/projects/{project_id}/progress"
     await save_activities(client, people, project_id)
-    # Each day's logbook is linked that day: the work keeps pace with the plan (on track each time).
-    for day in (5, 6):
-        at_utc(monkeypatch, 2026, 1, day, 3, 0)
-        logbook = (await logbook_with_lines(client, people, project_id, model, f"2026-01-0{day}", ["A1 digging"]))["id"]
-        await link(client, juan, project_id, logbook, 0, link_type="activity", activity_code="A1")
-    # On 01-06 A1 is planned 20% (day 2 of 10) x 2/3 = 13.33%; two work days: actual 20% x 2/3 = 13.33%.
+    # An SWA each day keeps pace with the plan (on track).
+    at_utc(monkeypatch, 2026, 1, 6, 3, 0)
+    await add_swa(session_factory, project_id, "2026-01-05", {"A1": 10.0}, 6.67)
+    await add_swa(session_factory, project_id, "2026-01-06", {"A1": 20.0}, 13.33)
+    # On 01-06 A1 is planned 20% (day 2 of 10) x 2/3 = 13.33%; the SWA's actual 13.33%.
     assert (await client.get(progress_url, headers=juan)).json()["status"] == "on_track"
     assert await contractor_notices(client, people) == []
 
-    # No new logbooks; a day later the plan is ahead of the work: planned 20% vs. actual 13.33% -> behind.
+    # No new SWA; a day later the plan is ahead of the work: planned 20% vs. actual 13.33% -> behind.
     at_utc(monkeypatch, 2026, 1, 7, 3, 0)
     assert (await client.get(progress_url, headers=juan)).json()["status"] == "behind"
     (notice,) = await contractor_notices(client, people)
-    assert notice["progress"]["message"] == "As of 2026-01-07 the project is behind schedule: planned 20%, actual 13.33%, slippage -6.67%."
+    assert notice["progress"]["message"] == (
+        "As of 2026-01-07 the project is behind schedule: planned 20%, actual 13.33% (SWA as of 2026-01-06), slippage -6.67%."
+    )
     # Reading again (the project page, the progress card) creates nothing new.
     await client.get(progress_url, headers=juan)
     await client.get(progress_url, headers=people["headers"]["ana"])
@@ -229,8 +252,8 @@ async def test_time_alone_moves_the_status_on_the_next_read_and_notifies_once(cl
 
 async def test_letters_still_appear_beside_progress_notices(client, people, project_id, model, session_factory) -> None:  # noqa: F811
     await save_activities(client, people, project_id)
-    logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]
-    await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")
+    await add_swa(session_factory, project_id, "2026-01-10", {"A1": 10.0}, 6.67)
+    await read_today(client, people, project_id)
     await existing_letter(session_factory, project_id, people["ids"]["pedro"], category="project_concern", subject="Slippage", body="Please submit a catch-up plan.")
     body = (await client.get("/api/v1/notifications", headers=people["headers"]["pedro"])).json()
     assert [item["kind"] for item in body["notifications"]] == ["letter", "progress_status"]  # newest first

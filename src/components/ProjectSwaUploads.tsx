@@ -178,7 +178,7 @@ export default function ProjectSwaUploads({ projectId, startDate, endDate, today
       {uploads === null ? (
         <p className="pd-card-empty">Loading…</p>
       ) : uploads.length === 0 ? (
-        <p className="pd-card-empty">No SWA uploaded yet: the actual progress comes from the verified site logs alone.</p>
+        <p className="pd-card-empty">No SWA uploaded yet: there is no actual progress until the SWA is uploaded (the daily logbooks are site records).</p>
       ) : (
         <div className="pd-memo-history">
           <table>
@@ -249,14 +249,16 @@ function SwaFigures({ data }: { data: FiguresData }) {
         <div><dt>As of</dt><dd>{formatProjectDate(data.as_of)}</dd></div>
         <div><dt>Planned (PERT-CPM)</dt><dd>{percent(data.planned_percent)}</dd></div>
         <div><dt>Actual (SWA)</dt><dd>{percent(data.computed.actual_percent)}</dd></div>
-        <div><dt>Slippage</dt><dd>{slippageText(data.computed.actual_percent, data.planned_percent)}</dd></div>
+        <div><dt>Slippage</dt><dd>{data.computed.actual_percent === null ? "—" : slippageText(data.computed.actual_percent, data.planned_percent)}</dd></div>
         <div><dt>This period</dt><dd>{percent(data.computed.this_period_percent)}</dd></div>
         <div><dt>Items</dt><dd>{data.computed.items}</dd></div>
       </dl>
       <p className="pd-card-note">
-        {data.computed.actual_from === "printed_total"
-          ? `Actual: the SWA's total accomplishment to date. From its quantities: ${percent(data.computed.quantities_percent)}.`
-          : "Actual: computed from the SWA's quantities (the sheet has no total)."}
+        {data.computed.actual_percent === null
+          ? "The SWA has no printed total accomplishment to date: encode it on the SWA, then upload it again."
+          : data.computed.actual_from === "printed_total"
+            ? "Actual: the SWA's total accomplishment to date, as encoded. Every value below is as encoded on the SWA (blank cells stay blank)."
+            : "Actual: this older upload's total was computed from its quantities. Upload the SWA again to use its printed total."}
       </p>
       <h3 className="swa-checks-title">Checks: {checksSummary(data.checks)}</h3>
       {data.checks.length > 0 && (
@@ -275,8 +277,8 @@ function SwaFigures({ data }: { data: FiguresData }) {
               {data.items.map((item, index) => (
                 <tr key={`${item.item_no}-${index}`}>
                   <td>{item.item_no}</td><td>{item.description}</td>
-                  <td>{item.quantity.toLocaleString("en-US")} {item.unit}</td><td>{item.to_date.toLocaleString("en-US")}</td>
-                  <td>{percent(item.percent_done)}</td><td>{item.weight.toFixed(2)}</td>
+                  <td>{item.quantity === null ? "" : item.quantity.toLocaleString("en-US")} {item.unit}</td><td>{item.to_date === null ? "" : item.to_date.toLocaleString("en-US")}</td>
+                  <td>{percent(item.percent_done)}</td><td>{item.weight === null ? "" : item.weight.toFixed(2)}</td>
                 </tr>
               ))}
             </tbody>

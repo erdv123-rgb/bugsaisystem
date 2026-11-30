@@ -77,7 +77,7 @@ from rag_backend.services.dss_documents import (
 from rag_backend.services.llm_service import single_attempt_chat_model
 from rag_backend.services.project_index import ProjectIndexer
 from rag_backend.services.project_records import clock, weather_ranges
-from rag_backend.services.progress import ApprovedMatch, PlannedActivity, project_progress
+from rag_backend.services.progress import ApprovedMatch, PlannedActivity, SwaAnchor, project_progress
 from rag_backend.services.roles import MEMO_TYPES
 from rag_backend.services.weather_service import DailyForecast, Forecast, WeatherUnavailableError
 
@@ -198,7 +198,8 @@ async def test_the_site_report_reports_progress_as_of_its_date(client, people, p
     assert p0["text"].startswith(f"As of 2026-01-10, project PRJ-LOG: planned {progress.planned_percent:g}%, actual {progress.actual_percent:g}%")
     assert not any(item["source"] in ("project_progress", "activity_progress") for item in document.facts)
     a1 = next(item for item in document.facts if item["id"].startswith("P") and item["activity_code"] == "A1")
-    assert a1["text"].startswith("As of 2026-01-10, activity A1 (Excavation for footings)") and "1 work days counted" in a1["text"]
+    assert a1["text"].startswith("As of 2026-01-10, activity A1 (Excavation for footings)") and "actual 10%" in a1["text"]
+    assert "(the SWA as of 2026-01-10)" in p0["text"]  # the actual is the SWA's
     today = local_time.today().isoformat()
     assert not any(today in item["text"] for item in document.facts if item["source"] == "computed")
     match = next(item for item in document.facts if item["source"] == "line_match")
@@ -504,26 +505,28 @@ async def test_a_notes_memo_that_strays_from_the_notes_is_not_shown(client, peop
 # --- Catch-up Plan -------------------------------------------------------------------------------
 
 
-def _progress(matches, as_of=date(2026, 1, 16)):
+def _progress(matches, as_of=date(2026, 1, 16), swas=()):
     activities = [
         PlannedActivity("A1", "Excavation", 10, date(2026, 1, 5), date(2026, 1, 14), True, 50, "cu.m.", 50000.0),
         PlannedActivity("B2", "Footing concrete", 5, date(2026, 1, 15), date(2026, 1, 19), True),
     ]
-    return project_progress(activities, matches, as_of, actual_through=date(2026, 1, 12))
+    return project_progress(activities, matches, as_of, swas=swas)
 
 
 def test_the_catch_up_values_are_computed_in_code() -> None:
-    # Five work days on A1 (01-08..01-12): 50% of its 10 days; B2 not started. As of 01-16.
-    progress = _progress([ApprovedMatch("A1", date(2026, 1, day)) for day in range(8, 13)])
+    # The SWA of 01-12 puts A1 at 50% (the logbook work days add nothing); B2 not started. As of 01-16.
+    swa = SwaAnchor(date(2026, 1, 12), 33.33, {"A1": 50.0})
+    progress = _progress([ApprovedMatch("A1", date(2026, 1, day)) for day in range(8, 13)], swas=[swa])
     rows = {row.code: row for row in progress.activities}
     a1 = catch_up_row(rows["A1"], 10, 50000.0, date(2026, 1, 16), "C1")
     assert (a1.planned_percent, a1.actual_percent, a1.slippage) == (100.0, 50.0, -50.0)
     assert (a1.days_left, a1.amount_left) == (5, 25000.0)
     assert a1.calendar_days_to_finish == -2 and a1.required_rate is None  # planned finish 01-14 has passed
-    assert a1.current_rate == 10.0 and a1.forecast_finish == date(2026, 1, 17)  # 50% in 5 days
+    # The SWA rate: 50% over 01-05 (its planned start) .. 01-12 (the SWA) = 8 days, 6.25 a day.
+    assert a1.current_rate == 6.25 and a1.forecast_finish == date(2026, 1, 20)
     assert target_sentence(a1) == (
-        "Planned finish 2026-01-14 passed 2 calendar days ago, so it can no longer finish on time; at the current rate of 10 "
-        "percentage points per day since 2026-01-08 it would finish on 2026-01-17."
+        "Planned finish 2026-01-14 passed 2 calendar days ago, so it can no longer finish on time; at the current rate of 6.25 "
+        "percentage points per day since 2026-01-05 it would finish on 2026-01-20."
     )
     b2 = catch_up_row(rows["B2"], 5, None, date(2026, 1, 16), "C2")
     assert (b2.days_left, b2.amount_left, b2.calendar_days_to_finish) == (5, None, 3)
@@ -535,9 +538,9 @@ def test_the_catch_up_values_are_computed_in_code() -> None:
 
 
 def test_remaining_days_use_the_unrounded_actual_percent() -> None:
-    # One of 3 work days (33.333...%, shown as 33.33%): 2 days left, not 3.
+    # X at 33.333...% on the SWA (shown as 33.33%): 2 days left, not 3.
     activities = [PlannedActivity("X", "Masonry", 3, date(2026, 1, 5), date(2026, 1, 7), False, amount=90.0)]
-    progress = project_progress(activities, [ApprovedMatch("X", date(2026, 1, 5))], date(2026, 1, 6))
+    progress = project_progress(activities, [], date(2026, 1, 6), swas=[SwaAnchor(date(2026, 1, 5), 33.33, {"X": 100 / 3})])
     row = catch_up_row(progress.activities[0], 3, 90.0, date(2026, 1, 6), "C1")
     assert (row.actual_percent, row.days_left, row.amount_left) == (33.33, 2, 60.0)
     assert row.required_rate == 66.67  # 66.666... percentage points in 1 calendar day

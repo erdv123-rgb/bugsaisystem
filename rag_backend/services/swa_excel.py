@@ -19,15 +19,23 @@ is read; the sheet the manager picks is used, else the one whose reporting perio
 date the manager entered (else one in that date's month), else the one with the latest reporting
 period (the first sheet when none says its period).
 
-Each item: quantity and amount are the revised ones (variation order) when the SWA has them, else
-the original ones; quantity to date left blank is previous + this period; % done = quantity to
-date / quantity; Wt.% = amount / total. The SWA's total accomplishment to date is the printed total
-(the signed figure) when the sheet has one, else the total computed from the quantities.
+The SWA is encoded by the Manager and the system does NOT compute it: every value is kept exactly
+as encoded on the sheet, and a blank cell stays blank (None). Nothing is filled in: no "previous +
+this period", no "% done = quantity to date / quantity", no "Wt.% = amount / total", no total
+computed from the quantities. Each item keeps its encoded quantity, unit cost, amount and Wt.%
+(the revised quantity and amount, variation order, when they are encoded, else the original
+ones), its PHYSICAL / quantity, FINANCIAL / cost and weighted % columns (Previous, This Period,
+To Date, Balance) and its remarks. The item's % (the activity's actual % in services/progress.py)
+is its encoded weighted % to date read against its encoded Wt.% (that item's share of its Wt.%);
+an item without both has no % on this SWA. The SWA's actual is its printed (signed) TOTAL
+ACCOMPLISHMENT TO DATE (%); an SWA without it is refused, asking the Manager to encode it.
 
-Checks: an "error" (the SWA is not for this project: most of the PERT-CPM bill's items are
-missing) stops the upload; "warnings" are shown to the manager (items not in the bill, original
-quantities that differ, arithmetic, the printed total vs. the quantities, quantities changed since
-the previous upload, and progress this period without approved site-log work, or the reverse).
+Checks: an "error" stops the upload: the SWA is not for this project (most of the PERT-CPM bill's
+items are missing), or it has no printed total accomplishment to date. Everything else is a
+"warning" shown to the manager (items not in the bill, original quantities that differ, the
+encoded arithmetic, the items' weighted % vs. the printed total, items without a %, quantities
+changed since the previous upload, and progress this period without approved site-log work, or
+the reverse); a warning never changes a value.
 """
 
 import io
@@ -302,74 +310,100 @@ def _read_sheet(sheet) -> ReadSwa | None:
     return ReadSwa(items, printed, detected, sheet.title)
 
 
-# --- Computing and checking -----------------------------------------------------------------------
+# --- Keeping what is encoded, and checking it -------------------------------------------------------
+
+NO_TOTAL = (
+    "The SWA has no total accomplishment to date (%). Encode the TOTAL ACCOMPLISHMENT TO DATE (%) on the SWA "
+    "(the signed figure), then upload it again."
+)
+COLUMNS = (*PERIODS, "balance")
 
 
-def _share(done: float, quantity: float) -> float:
-    return done / quantity if quantity > 0 else 0.0
+def _encoded(values: dict, revised: str, original: str) -> float | None:
+    """The revised value (variation order) when it is encoded, else the original one, else None."""
+    return values[revised] if values.get(revised) is not None else values.get(original)
+
+
+def _as_encoded(value: float | None) -> float | None:
+    """A number as encoded (only the float noise of a %-formatted cell is dropped)."""
+    return None if value is None else round(value + 0.0, 6)
+
+
+def _columns(values: dict, prefix: str) -> dict[str, float | None]:
+    return {period: _as_encoded(values.get(f"{prefix}_{period}")) for period in COLUMNS}
+
+
+def item_percent(weighted_to_date: float | None, weight: float | None) -> float | None:
+    """The item's % on the SWA: its encoded weighted % to date read against its encoded Wt.%
+    (both as encoded; None when either is blank or the Wt.% is 0)."""
+    if weighted_to_date is None or weight is None or weight <= 0:
+        return None
+    return round(weighted_to_date / weight * 100, 6)
+
+
+def _printed(read: ReadSwa, *keys: str) -> float | None:
+    return next((_as_encoded(read.printed[key]) for key in keys if read.printed.get(key) is not None), None)
 
 
 def build_content(
     read: ReadSwa, as_of: date, bill: list[BoqItem], progress: ProjectProgress | None, previous: dict | None,
 ) -> dict:
-    """What is saved for the upload: the items with their % done, the totals, the actual % and the
-    checks. previous: the content of the latest upload before this date (its "to date" is this
-    one's "previous"), or None."""
+    """What is saved for the upload: the items and totals exactly as encoded, the actual % (the
+    printed total accomplishment to date) and the checks. previous: the content of the latest
+    upload before this date (its "to date" should be this one's "previous"), or None."""
     lines = [item for item in read.items if item.kind == "item"]
-    effective = lambda v, revised, original: v[revised] if v.get(revised) is not None else (v.get(original) or 0.0)  # noqa: E731
-    total = sum(effective(item.values, "revised_amount", "amount") for item in lines)
     checks: list[dict] = []
     issues: dict[str, list[str]] = {}
     rows: list[dict] = []
-    sums = {period: 0.0 for period in PERIODS}
     for item in read.items:
         if item.kind == "group":
             rows.append({"kind": "group", "label": item.description})
             continue
         v = item.values
-        quantity, amount = effective(v, "revised_quantity", "quantity"), effective(v, "revised_amount", "amount")
-        before, this = v.get("qty_previous") or 0.0, v.get("qty_this_period") or 0.0
-        to_date = v.get("qty_to_date")
-        if to_date is None or (to_date == 0.0 and before + this > 0):
-            to_date = before + this
-        elif (before or this) and abs(to_date - (before + this)) > max(0.01, QTY_TOLERANCE * to_date):
+        quantity = _as_encoded(_encoded(v, "revised_quantity", "quantity"))
+        weight = _as_encoded(v.get("weight"))
+        qty, percent, cost = _columns(v, "qty"), _columns(v, "pct"), _columns(v, "cost")
+        before, this, to_date = qty["previous"], qty["this_period"], qty["to_date"]
+        if None not in (before, this, to_date) and abs(to_date - (before + this)) > max(0.01, QTY_TOLERANCE * abs(to_date)):  # type: ignore[operator]
             issues.setdefault("to_date_sum", []).append(f"{item.item_no} ({before:,.2f} + {this:,.2f} ≠ {to_date:,.2f})")
-        weight = amount / total * 100 if total > 0 else 0.0
-        shares = {"previous": _share(before, quantity), "this_period": _share(this, quantity), "to_date": _share(to_date, quantity)}
-        for period in PERIODS:
-            sums[period] += shares[period] * weight
-        if quantity > 0 and to_date > quantity * (1 + QTY_TOLERANCE):
+        if quantity is not None and to_date is not None and quantity > 0 and to_date > quantity * (1 + QTY_TOLERANCE):
             issues.setdefault("over_quantity", []).append(f"{item.item_no} ({to_date:,.2f} of {quantity:,.2f} {item.unit})")
+        done = item_percent(percent["to_date"], weight)
+        if done is None:
+            issues.setdefault("no_item_percent", []).append(item.item_no)
         rows.append({
             "kind": "item", "item_no": item.item_no, "description": item.description, "unit": item.unit, "quantity": quantity,
-            "original_quantity": v.get("quantity"), "amount": amount, "weight": weight,
-            "qty": {"previous": before, "this_period": this, "to_date": to_date},
-            "percent_done": shares["to_date"] * 100, "remarks": item.remarks,
-            "printed_weighted": {period: v.get(f"pct_{period}") for period in PERIODS},
+            "original_quantity": _as_encoded(v.get("quantity")), "unit_cost": _as_encoded(v.get("unit_cost")),
+            "amount": _as_encoded(_encoded(v, "revised_amount", "amount")), "weight": weight,
+            "qty": qty, "percent": percent, "cost": cost, "percent_done": done, "remarks": item.remarks,
         })
 
-    computed = {period: round(value, 3) for period, value in sums.items()}
-    printed_total = read.printed.get("total_to_date", read.printed.get("total_pct_to_date"))
-    actual = round(printed_total, 3) if printed_total is not None else computed["to_date"]
-    if printed_total is not None and abs(printed_total - computed["to_date"]) > PERCENT_TOLERANCE:
+    actual = _printed(read, "total_to_date", "total_pct_to_date")
+    if actual is None:
+        checks.append(_check("error", "no_total", NO_TOTAL))
+    weighted = [row["percent"]["to_date"] for row in rows if row["kind"] == "item" and row["percent"]["to_date"] is not None]
+    if actual is not None and weighted and abs(sum(weighted) - actual) > PERCENT_TOLERANCE:
         checks.append(_check(
             "warning", "printed_total",
-            f"The SWA's total accomplishment to date is {printed_total:.2f}%, but its quantities give {computed['to_date']:.2f}% "
-            f"(quantity to date ÷ quantity × the item's share of the contract). The SWA's total is used.",
+            f"The items' weighted % to date add up to {sum(weighted):.2f}%, but the SWA's total accomplishment to date is "
+            f"{actual:.2f}%. The SWA's total is used.",
         ))
     _bill_checks(rows, bill, checks, issues)
     if previous is not None:
         before_by_item = {item_key(row["item_no"]): row["qty"]["to_date"] for row in previous["rows"] if row["kind"] == "item"}
         for row in rows:
-            if row["kind"] == "item" and (earlier := before_by_item.get(item_key(row["item_no"]))) is not None:
-                if abs(earlier - row["qty"]["previous"]) > max(0.01, QTY_TOLERANCE * earlier):
-                    issues.setdefault("previous_changed", []).append(
-                        f"{row['item_no']} (previous upload {earlier:,.2f}, this SWA's previous {row['qty']['previous']:,.2f})"
-                    )
+            if row["kind"] != "item" or row["qty"]["previous"] is None:
+                continue
+            earlier = before_by_item.get(item_key(row["item_no"]))
+            if earlier is not None and abs(earlier - row["qty"]["previous"]) > max(0.01, QTY_TOLERANCE * abs(earlier)):
+                issues.setdefault("previous_changed", []).append(
+                    f"{row['item_no']} (previous upload {earlier:,.2f}, this SWA's previous {row['qty']['previous']:,.2f})"
+                )
     _logbook_checks(rows, bill, progress, as_of.replace(day=1), as_of, issues)
     titles = {
         "to_date_sum": "Quantity to date is not previous + this period",
         "over_quantity": "Quantity to date is more than the contract quantity",
+        "no_item_percent": "No weighted % to date or Wt.% encoded (the activity keeps its % of the previous SWA)",
         "not_in_bill": "Not in the PERT-CPM bill (new items, not in progress until added to the PERT-CPM)",
         "missing_from_swa": "PERT-CPM items missing from the SWA",
         "quantity_differs": "Original quantity differs from the PERT-CPM",
@@ -383,9 +417,10 @@ def build_content(
     return {
         "as_of": as_of.isoformat(), "detected": read.detected, "sheet": read.sheet, "rows": rows, "printed": read.printed,
         "computed": {
-            "actual_percent": actual, "actual_from": "printed_total" if printed_total is not None else "quantities",
-            "quantities_percent": computed["to_date"], "this_period_percent": computed["this_period"],
-            "previous_percent": computed["previous"], "total_contract_amount": round(total, 2), "items": len(lines),
+            "actual_percent": actual, "actual_from": "printed_total",
+            "this_period_percent": _printed(read, "this_period", "total_pct_this_period"),
+            "previous_percent": _printed(read, "previous", "total_pct_previous"),
+            "total_contract_amount": _printed(read, "total_revised_amount", "total_amount"), "items": len(lines),
         },
         "checks": checks,
     }
@@ -411,7 +446,7 @@ def _bill_checks(rows: list[dict], bill: list[BoqItem], checks: list[dict], issu
         item = by_key.get(item_key(row["item_no"]))
         original = row["original_quantity"] if row["original_quantity"] is not None else row["quantity"]
         if item is None:
-            if row["amount"] > 0:
+            if (row["amount"] or 0) > 0:
                 issues.setdefault("not_in_bill", []).append(row["item_no"])
         elif item.quantity and original and abs(item.quantity - original) > QTY_TOLERANCE * item.quantity:
             issues.setdefault("quantity_differs", []).append(f"{row['item_no']} (SWA {original:,.2f}, PERT-CPM {item.quantity:,.2f})")
@@ -422,17 +457,19 @@ def _bill_checks(rows: list[dict], bill: list[BoqItem], checks: list[dict], issu
 
 
 def _logbook_checks(rows: list[dict], bill: list[BoqItem], progress: ProjectProgress | None, first: date, last: date, issues: dict) -> None:
+    """Compares the SWA with the site records (warnings only): the approved logbook work days of the month."""
     if progress is None or not bill:
         return
     by_key = {item_key(item.item_no): item for item in bill}
-    days = {a.code: sum(1 for d in a.work_days if first <= d.log_date <= last and not d.from_swa) for a in progress.activities}
+    days = {a.code: sum(1 for d in a.work_days if first <= d.log_date <= last) for a in progress.activities}
     for row in rows:
         if row["kind"] != "item" or (item := by_key.get(item_key(row["item_no"]))) is None:
             continue
         worked = days.get(item.activity_code, 0)
-        if row["qty"]["this_period"] > 0 and worked == 0:
+        this = row["qty"]["this_period"] or 0.0
+        if this > 0 and worked == 0:
             issues.setdefault("no_logbook_work", []).append(row["item_no"])
-        elif worked > 0 and row["qty"]["this_period"] == 0:
+        elif worked > 0 and this == 0:
             issues.setdefault("no_swa_progress", []).append(f"{row['item_no']} ({worked} {'day' if worked == 1 else 'days'})")
 
 
@@ -441,10 +478,13 @@ def has_errors(content: dict) -> bool:
 
 
 def activity_shares(content: dict, bill: list[BoqItem]) -> dict[str, float]:
-    """Each PERT-CPM activity's % done on the SWA (by activity code), capped at 100."""
+    """Each PERT-CPM activity's % on the SWA (by activity code), capped at 0..100; an item without
+    a % on this SWA is left out (its activity keeps the previous SWA's %)."""
     by_key = {item_key(item.item_no): item for item in bill}
     shares: dict[str, float] = {}
     for row in content["rows"]:
-        if row["kind"] == "item" and (item := by_key.get(item_key(row["item_no"]))) is not None:
+        if row["kind"] != "item" or row.get("percent_done") is None:
+            continue
+        if (item := by_key.get(item_key(row["item_no"]))) is not None:
             shares[item.activity_code] = min(max(row["percent_done"], 0.0), 100.0)
     return shares

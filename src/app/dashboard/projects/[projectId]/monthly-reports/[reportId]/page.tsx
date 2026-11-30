@@ -41,8 +41,8 @@ export default async function MonthlyReportPage({ params }: { params: Promise<{ 
           ({content.logbook_days} {content.logbook_days === 1 ? "day" : "days"} this month), the PERT-CPM and the contract changes. Contract
           amounts: total of the PERT-CPM item amounts (temporary, until the official BOQ is in the system).
           {content.swa_upload
-            ? ` Actual Accomplishment: the uploaded SWA as of ${formatProjectDate(content.swa_upload.as_of)} (${content.swa_upload.filename}).`
-            : " No SWA uploaded on or before this date: the actual is estimated from the verified daily logbooks."}
+            ? ` Actual Accomplishment: the uploaded SWA as of ${formatProjectDate(content.swa_upload.as_of)} (${content.swa_upload.filename}), as encoded.`
+            : " Actual Accomplishment: generated before reports required the month's SWA."}
         </p>
       </header>
       <div className="form-back no-print">

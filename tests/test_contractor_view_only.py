@@ -17,11 +17,13 @@ from test_progress_api import ACTIVITIES, link, logbook_with_lines, progress_url
 from test_project_map_weather import weather  # noqa: F401
 from test_project_members import people  # noqa: F401
 
+from conftest import add_swa
+
 LOCATION = {"latitude": 17.6132, "longitude": 121.727}
 
 
 @pytest.fixture
-async def viewed(client, people, project_id, model, weather):  # noqa: F811
+async def viewed(client, people, project_id, model, weather, session_factory):  # noqa: F811
     """A project with its baseline, activities, a located site, a confirmed revision and a
     verified logbook with recorded progress."""
     await save_activities(client, people, project_id)
@@ -31,6 +33,7 @@ async def viewed(client, people, project_id, model, weather):  # noqa: F811
     assert (await review(client, ana, project_id, revision["id"])).status_code == 200
     logbook = (await logbook_with_lines(client, people, project_id, model, "2026-01-10", ["A1 digging"]))["id"]
     assert (await link(client, people["headers"]["juan"], project_id, logbook, 0, link_type="activity", activity_code="A1")).status_code == 200
+    await add_swa(session_factory, project_id, "2026-01-10", {"A1": 50.0}, 20.0)  # the manager's SWA: the actual
     return project_id, revision["id"], logbook
 
 
@@ -105,7 +108,7 @@ async def test_a_contractor_sees_no_daily_logbooks(client, people, viewed) -> No
     pedro = people["headers"]["pedro"]
     for path in (logbook_url(project), logbook_url(project, logbook), logbook_url(project, logbook, "file"), logbook_url(project, logbook, "links")):
         assert (await client.get(path, headers=pedro)).status_code == 403, path
-    # The progress computed from the verified logbooks is still visible.
+    # The progress (from the manager's SWA) is still visible.
     assert (await client.get(progress_url(project, "2026-01-10"), headers=pedro)).json()["actual_percent"] > 0
 
 

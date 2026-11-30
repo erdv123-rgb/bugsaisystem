@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { curveGeometry } from "../../src/lib/progress.ts";
-import { BLANK_SHEET, parseProgressSheet, periodWidth, segment, sheetHasWorkDays, sheetLines, sheetMoney, sheetPercent, workDayNote } from "../../src/lib/progress-sheet.ts";
+import { BLANK_SHEET, parseProgressSheet, periodWidth, segment, sheetHasActual, sheetLines, sheetMoney, sheetPercent, workDayNote } from "../../src/lib/progress-sheet.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
@@ -14,7 +14,7 @@ const row = (code, group, changes = {}) => ({
 });
 const SHEET = {
   available: true, project_name: "Gents Dormitory", location: "Butuan City", duration_days: 73, project_start: "2026-03-20", project_end: "2026-05-31",
-  first_day: "2026-03-20", total_days: 73, weighting: "amount", latest_verified_date: "2026-04-30", verified_logbooks: 4, total_cost: 100000,
+  first_day: "2026-03-20", total_days: 73, weighting: "amount", latest_verified_date: "2026-04-30", verified_logbooks: 4, latest_swa_date: "2026-04-30", total_cost: 100000,
   periods_from_file: false, schedule_source: "import_bars", shows_logbook_lines: true,
   periods: [
     { label: "March 20 - April 30, 2026", start: "2026-03-20", end: "2026-04-30", start_day: 0, end_day: 42, has_actual: true },
@@ -30,7 +30,8 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
   it("reads the backend's answer and keeps blank actual values blank", () => {
     const sheet = parseProgressSheet(SHEET);
     assert.equal(sheet.rows.length, 3);
-    assert.deepEqual(sheet.actual_percent, [17, null]); // after the latest verified logbook: blank, not 0
+    assert.deepEqual(sheet.actual_percent, [17, null]); // after the latest SWA: blank, not 0
+    assert.equal(sheet.latest_swa_date, "2026-04-30");
     assert.deepEqual(sheet.actual_amount_cumulative, [17000, null]);
     assert.equal(sheet.manpower.length, 1);
     assert.equal(sheet.schedule_source, "import_bars");
@@ -64,11 +65,11 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.equal(sheetMoney(1234567.5), "1,234,567.50");
   });
 
-  it("explains each work day's credit and weather reduction", () => {
-    const day = { log_date: "2026-03-22", day: 2, weather_factor: 0.5, heavy_rain_hours: 5, credit: 5, completed: false, lines: [] };
-    assert.equal(workDayNote(day), "5 of 10 working hours of heavy rain: +5% of the activity");
-    assert.equal(workDayNote({ ...day, heavy_rain_hours: 0, credit: 10 }), "full working day: +10% of the activity");
-    assert.equal(workDayNote({ ...day, completed: true }), "approved as completed: the activity counts as 100%");
+  it("describes each work day as a site record, with no progress credit", () => {
+    const day = { log_date: "2026-03-22", day: 2, heavy_rain_hours: 5, lines: [] };
+    assert.equal(workDayNote(day), "worked; 5 of 10 working hours of heavy rain (site record)");
+    assert.equal(workDayNote({ ...day, heavy_rain_hours: 0 }), "worked (site record)");
+    assert.doesNotMatch(source("src/lib/progress-sheet.ts"), /credit|weather_factor/);
   });
 
   it("draws the official layout from the backend's numbers only", () => {
@@ -83,8 +84,8 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     ]) {
       assert.ok(sheet.includes(label), label);
     }
-    assert.match(sheet, /Estimated from verified daily logbooks\./);
-    assert.match(sheet, /Periods after the latest verified logbook are left blank\./);
+    assert.match(sheet, /Actual from the uploaded SWA; the work days below are site records\./);
+    assert.match(sheet, /Periods after the latest SWA are left blank\./);
     // No calculation of progress in the browser: no sums, no division of percentages.
     assert.doesNotMatch(sheet, /\.reduce\(|actual_percent \/|planned_percent \//);
     assert.match(sheet, /className="ps-scroll" tabIndex=\{0\} role="region"/); // scrolls sideways, by keyboard too
@@ -94,15 +95,16 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.match(css, /--ps-paper: #ffffff;/); // the sheet sets its own paper and ink
   });
 
-  it("shows no actual values before the first approved logbook match, and everything once one exists", () => {
-    const none = parseProgressSheet({ ...SHEET, rows: [row("A", "I GENERAL", { actual_percent: 0, actual_periods: [0, null] })] });
-    assert.equal(sheetHasWorkDays(none), false);
-    const day = { log_date: "2026-03-22", day: 2, weather_factor: 1, heavy_rain_hours: 0, credit: 10, completed: false, lines: [] };
-    // One approved work day on one activity: the others show their real 0%.
-    const one = parseProgressSheet({ ...SHEET, rows: [row("A", "I GENERAL", { work_days: [day] }), row("B", "II EARTHWORKS", { actual_percent: 0 })] });
-    assert.equal(sheetHasWorkDays(one), true);
+  it("shows no actual values before the first SWA, and everything once one exists", () => {
+    const day = { log_date: "2026-03-22", day: 2, heavy_rain_hours: 0, lines: [] };
+    // Approved logbook work days are site records: without an SWA there is still no actual.
+    const none = parseProgressSheet({ ...SHEET, latest_swa_date: null, rows: [row("A", "I GENERAL", { actual_percent: 0, actual_periods: [null, null], work_days: [day] })] });
+    assert.equal(sheetHasActual(none), false);
+    assert.equal(sheetHasActual(parseProgressSheet({ ...SHEET, latest_swa_date: undefined })), false); // an older backend
+    const one = parseProgressSheet({ ...SHEET, rows: [row("A", "I GENERAL"), row("B", "II EARTHWORKS", { actual_percent: 0 })] });
+    assert.equal(sheetHasActual(one), true);
     const sheet = source("src/components/PertCpmProgress.tsx");
-    assert.match(sheet, /const recorded = sheetHasWorkDays\(sheet\);/);
+    assert.match(sheet, /const recorded = sheetHasActual\(sheet\);/);
     assert.match(sheet, /<span className="ps-muted"> · —<\/span>/); // "—" under each item, not "actual 0%, 0 work days"
     // The four ACTUAL rows stay blank (no values at all) until then.
     for (const field of ["actual_percent", "actual_cumulative"]) {
@@ -136,7 +138,7 @@ describe("the PERT-CPM progress sheet (numbers from the backend)", () => {
     assert.deepEqual([...order].sort((a, b) => a - b), order);
     // The S-curve only from the backend's daily values; without them a message, never a placeholder chart.
     assert.match(section, /\{ready && ready\.curve\.length > 0 \? \(\s*<>\s*<ProgressCurve points=\{recorded \? ready\.curve : plannedOnly\(ready\.curve\)\} asOf=\{ready\.as_of\} \/>/);
-    assert.match(section, /No S-curve yet\. It is drawn only from the baseline PERT-CPM schedule and the verified daily logbooks/);
+    assert.match(section, /No S-curve yet\. It is drawn from the baseline PERT-CPM schedule and the uploaded SWAs/);
     assert.equal((section.match(/<section /g) ?? []).length, 1); // one section, not separate cards
     assert.match(source("src/lib/projects.ts"), /proxyToBackend\(`\/api\/v1\/projects\/\$\{projectId\}\/progress\/sheet`\)/);
   });

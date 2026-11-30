@@ -1,6 +1,7 @@
 // The project's progress in the official PERT-CPM layout (GET /api/v1/projects/{id}/progress/sheet).
-// The backend computes every number (services/progress_sheet.py): planned from the baseline,
-// actual only from the verified daily logbooks. These helpers only parse its answer and place
+// The backend works out every number (services/progress_sheet.py): planned from the baseline,
+// actual only from the uploaded SWAs as encoded; the verified daily logbooks' work days, manpower
+// and equipment are site records. These helpers only parse its answer and place
 // what it gives (a bar's position inside a period cell). No imports at runtime, so they are
 // unit-tested directly.
 
@@ -12,11 +13,8 @@ export type SheetPeriod ={ label: string; start: string; end: string; start_day:
 export type SheetWorkDay = {
   log_date: string;
   day: number;
-  weather_factor: number;
+  /** Working hours (7:00–17:00) of heavy rain on that logbook (a site record). */
   heavy_rain_hours: number;
-  /** Percentage points of the activity earned that day. */
-  credit: number;
-  completed: boolean;
   /** The approved logbook lines (empty for those who do not see the logbooks). */
   lines: string[];
 };
@@ -43,7 +41,7 @@ export type SheetRow = {
   completed_on: string | null;
   /** Percentage points of the project per period. */
   planned_periods: number[];
-  /** null: the period is after the latest verified logbook (blank, not 0). */
+  /** null: the period is after the latest SWA, or there is no SWA (blank, not 0). */
   actual_periods: (number | null)[];
   work_days: SheetWorkDay[];
 };
@@ -65,6 +63,8 @@ export type ProgressSheet = {
   weighting: "amount" | "duration" | null;
   latest_verified_date: string | null;
   verified_logbooks: number;
+  /** The latest SWA's date: the actual values stop there (null: no SWA, no actual). */
+  latest_swa_date: string | null;
   total_cost: number | null;
   periods_from_file: boolean;
   schedule_source: string | null;
@@ -110,6 +110,7 @@ export function parseProgressSheet(raw: unknown): ProgressSheet | null {
     weighting: raw.weighting === "amount" || raw.weighting === "duration" ? raw.weighting : null,
     latest_verified_date: typeof raw.latest_verified_date === "string" ? raw.latest_verified_date : null,
     verified_logbooks: typeof raw.verified_logbooks === "number" ? raw.verified_logbooks : 0,
+    latest_swa_date: typeof raw.latest_swa_date === "string" ? raw.latest_swa_date : null,
     total_cost: typeof raw.total_cost === "number" ? raw.total_cost : null,
     periods_from_file: raw.periods_from_file === true,
     schedule_source: typeof raw.schedule_source === "string" ? raw.schedule_source : null,
@@ -130,9 +131,9 @@ export function parseProgressSheet(raw: unknown): ProgressSheet | null {
   };
 }
 
-/** Whether any work day (an approved logbook match) is counted yet; before the first one the
- *  sheet shows "—" under each item and leaves the ACTUAL rows blank, never 0%. */
-export const sheetHasWorkDays = (sheet: Pick<ProgressSheet, "rows">) => sheet.rows.some((row) => row.work_days.length > 0);
+/** Whether an SWA was uploaded: before it the sheet shows "—" under each item and leaves the
+ *  ACTUAL rows blank, never 0%. */
+export const sheetHasActual = (sheet: Pick<ProgressSheet, "latest_swa_date">) => sheet.latest_swa_date !== null;
 
 /** The item rows with a group heading row before each change of work group (as on the form). */
 export function sheetLines(rows: SheetRow[]): ({ kind: "group"; label: string } | { kind: "item"; row: SheetRow })[] {
@@ -159,7 +160,7 @@ export function segment(from: number, to: number, period: Pick<SheetPeriod, "sta
 /** A period column's width: proportional to its days (at least a readable minimum). */
 export const periodWidth = (period: Pick<SheetPeriod, "start_day" | "end_day">) => Math.max(72, (period.end_day - period.start_day) * 4);
 
-/** "12.5%", or "" for a blank value (after the latest verified logbook). */
+/** "12.5%", or "" for a blank value (after the latest SWA). */
 export function sheetPercent(value: number | null): string {
   return value === null ? "" : `${Number(value.toFixed(2))}%`;
 }
@@ -169,10 +170,8 @@ export function sheetMoney(value: number | null): string {
   return value === null ? "" : value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-/** One work day in words: "5 of 10 working hours of heavy rain: +5% of the activity". */
-export function workDayNote(day: SheetWorkDay): string {
-  const credit = `+${Number(day.credit.toFixed(2))}% of the activity`;
-  if (day.completed) return "approved as completed: the activity counts as 100%";
-  if (day.heavy_rain_hours === 0) return `full working day: ${credit}`;
-  return `${day.heavy_rain_hours} of 10 working hours of heavy rain: ${credit}`;
+/** One work day in words (a site record, no progress): "worked; 5 of 10 working hours of heavy rain". */
+export function workDayNote(day: Pick<SheetWorkDay, "heavy_rain_hours">): string {
+  if (day.heavy_rain_hours === 0) return "worked (site record)";
+  return `worked; ${day.heavy_rain_hours} of 10 working hours of heavy rain (site record)`;
 }

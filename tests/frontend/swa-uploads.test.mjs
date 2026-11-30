@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
-import { actualSourceText, hasApprovedWorkDays, parseProjectProgress } from "../../src/lib/progress.ts";
+import { actualSourceText, hasSwaActual, parseProjectProgress } from "../../src/lib/progress.ts";
 import { canUploadSwa, checksSummary, parseSwaPreview, parseSwaUploads, percent, slippageText, swaUrl } from "../../src/lib/swa-uploads.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -22,7 +22,7 @@ describe("the SWA the manager uploads (Excel)", () => {
     assert.equal(parseSwaPreview({ as_of: "2026-08-31" }), null);
     const preview = parseSwaPreview({
       filename: "swa.xlsx", file_hash: "ab", as_of: "2026-08-31", sheet: "SWA", planned_percent: 98.522, can_save: true,
-      computed: { actual_percent: 59.22, actual_from: "printed_total", quantities_percent: 59.23, this_period_percent: 10.97, previous_percent: 48.25, total_contract_amount: 1, items: 110 },
+      computed: { actual_percent: 59.22, actual_from: "printed_total", this_period_percent: 10.97, previous_percent: 48.25, total_contract_amount: 1, items: 110 },
       checks: [{ level: "warning", code: "not_in_bill", message: "Not in the PERT-CPM bill: 804(5).", count: 1 }, { level: "bad" }], items: [],
     });
     assert.equal(preview.checks.length, 1);
@@ -33,6 +33,18 @@ describe("the SWA the manager uploads (Excel)", () => {
     assert.equal(checksSummary([{ level: "error" }, { level: "warning" }, { level: "warning" }]), "1 problem, 2 warnings");
     assert.equal(checksSummary([]), "No problems found");
     assert.deepEqual(parseSwaUploads([{ id: "1", as_of: "2026-08-31", actual_percent: 59.22, checks: null }, { id: 2 }]).map((item) => item.id), ["1"]);
+    // An SWA without its printed total: read (to show why it cannot be saved), never computed here.
+    const noTotal = parseSwaPreview({
+      filename: "swa.xlsx", file_hash: "cd", as_of: "2026-08-31", can_save: false, computed: { actual_percent: null, actual_from: "printed_total", items: 2 },
+      checks: [{ level: "error", code: "no_total", message: "The SWA has no total accomplishment to date (%).", count: 1 }],
+      items: [{ item_no: "A1", description: "Excavation", unit: "cu.m.", quantity: 50, to_date: null, percent_done: null, weight: null }],
+    });
+    assert.equal(noTotal.computed.actual_percent, null);
+    assert.equal(noTotal.can_save, false);
+    assert.equal(percent(noTotal.items[0].percent_done), "—"); // a blank cell stays blank
+    const component = source("src/components/ProjectSwaUploads.tsx");
+    assert.match(component, /item\.to_date === null \? "" : item\.to_date\.toLocaleString\("en-US"\)/);
+    assert.match(component, /encode it on the SWA, then upload it again/);
   });
 
   it("says in Progress where the actual comes from", () => {
@@ -42,9 +54,11 @@ describe("the SWA the manager uploads (Excel)", () => {
       swa: { as_of: "2026-08-31", actual_percent: 59.22, filename: "swa.xlsx" },
     });
     assert.deepEqual(progress.swa, { as_of: "2026-08-31", actual_percent: 59.22, filename: "swa.xlsx" });
-    assert.equal(hasApprovedWorkDays(progress), true); // the SWA alone gives an actual
-    assert.match(actualSourceText(progress, (iso) => iso), /^Actual progress: the SWA as of 2026-08-31 \(59\.22%\), plus the approved work/);
-    assert.match(actualSourceText({ ...progress, swa: null }, (iso) => iso), /estimated only from verified daily logbooks \(12 verified, latest 2026-09-05\)/);
+    assert.equal(hasSwaActual(progress), true); // the SWA alone gives the actual
+    assert.equal(hasSwaActual({ ...progress, swa: null }), false);
+    assert.match(actualSourceText(progress, (iso) => iso), /^Actual progress: the SWA as of 2026-08-31 \(59\.22%\), as encoded by the Manager and held until the next SWA\./);
+    assert.match(actualSourceText(progress, (iso) => iso), /daily logbooks \(12 verified, latest 2026-09-05\) are site records and do not change it/);
+    assert.match(actualSourceText({ ...progress, swa: null }, (iso) => iso), /^No SWA uploaded yet: the actual progress comes only from the SWA the Manager uploads\./);
   });
 });
 

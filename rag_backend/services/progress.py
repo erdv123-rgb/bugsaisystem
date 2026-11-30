@@ -1,10 +1,11 @@
-"""Actual progress of a project: work days from verified Daily Logbooks vs. the PERT-CPM plan.
+"""Progress of a project: the PERT-CPM plan (PLANNED) vs. the SWA the Manager encodes (ACTUAL).
 
 Pure calculations (no database), like pert_cpm.py. The inputs are the project's saved PERT-CPM
-activities (the baseline: PLANNED), the activity lines of VERIFIED logbooks that the site
-engineer approved as matches of an activity (ACTUAL), and each verified logbook's weather
-clock. The official logbook has no quantity or percent field, so actual progress is estimated
-from the work days; nothing is typed in. Everything is computed here, on the backend; the
+activities (the baseline: PLANNED), the SWAs the Manager uploaded (the ONLY source of the ACTUAL,
+as encoded on them; services/swa_excel.py) and, as site records only, the activity lines of
+VERIFIED logbooks that the site engineer approved as matches of an activity. The system does not
+compute the actual: a logbook line earns no progress, and there is no work-day estimate, no
+weather factor and no quantity credit. Everything is worked out here, on the backend; the
 frontend only shows it.
 
 Definitions:
@@ -16,39 +17,36 @@ Definitions:
   as the PERT-CPM Excel counts each period's bar days / No. of Days); otherwise the days from
   planned_start. The divisor is No. of Days when it is within one day of those planned days, else
   the planned days. A milestone (D = 0) is 0 before its date and 100 from it.
-- Work day: a verified logbook date on which the activity has an approved match. Several lines
-  for the same activity on the same date count once.
-- Weather factor of a work day: the share of the working hours 7:00-17:00 on that logbook's
-  weather clock NOT marked heavy rain (10 hour slots). No weather data counts as 1.0.
-- Day credit: MEASURED when the site engineer entered the quantity done on the approved lines of
-  that date: the quantities (in the activity's unit) / the activity's PERT-CPM quantity x 100
-  percentage points (a percent typed on older links counts as that percent). Otherwise ESTIMATED:
-  weather factor / D (No. of Days) x 100 percentage points of the activity.
-- Actual % of an activity on day d: the sum of its day credits up to d, never above 100. An
-  approved "completed" hint makes it 100 from that date. A milestone (D = 0) earns no credit:
-  it reaches 100 only with an approved completion.
-- Weight (SWA "Wt.%"): amount / total amount when every activity that is NOT a milestone has
-  an amount above 0; otherwise duration / total duration. Milestones (0 days) weigh 0 either
-  way: they carry no work, and any amount on them is left out of the total.
-- Project planned % and actual % = sum of weight x activity %, for every day from the project
-  start; the actual line stops at the latest verified logbook.
-- The SWA the manager uploaded (services/swa_excel.py) is the official actual on its date: each
-  activity's % done on the SWA replaces what the site logs gave up to that date (a correction day
-  on the SWA's date, from_swa), and the project's actual on that date is the SWA's total; the
-  approved site-log work after it is added (the same day credits, weighted as above).
+- Weight (for the PLANNED %): amount / total amount when every activity that is NOT a milestone
+  has an amount above 0; otherwise duration / total duration. Milestones (0 days) weigh 0 either
+  way. Project planned % = sum of weight x activity planned %.
+- ACTUAL % of the project on day d: the encoded total accomplishment to date of the latest SWA
+  dated on or before d (a step line on the S-curve: 0 before the first SWA, then that SWA's total
+  until the next one). Without any SWA there is no actual line (has_actual is False; the actual
+  figure is 0).
+- ACTUAL % of an activity on day d: its SWA item's encoded % (matched to the activity by the
+  item's code; swa_excel.activity_shares) on the latest SWA on or before d, held until the next
+  SWA; 0 before the first SWA. An activity missing from an SWA keeps its % of the previous SWA.
+  Actual start: the first SWA date on which it is above 0; actual finish (completed_on): the first
+  SWA date on which it reaches 100; last progress: the latest SWA date on which it went up.
+- Work day (site record only): a verified logbook date on which the activity has an approved
+  match, with that logbook's heavy-rain working hours; several lines of one date count once. It
+  is shown (PERT-CPM sheet, weekly report) and earns nothing.
 - Slippage = actual % - planned % (negative = behind), as in src/lib/forms/monthly.ts.
   Status: far ahead >= +15, ahead >= +5, behind <= -5, critical <= -15, otherwise on track.
   The project's contractors are notified when the status CHANGES to far ahead, ahead, behind
-  or critical (routes.py, after links or the PERT-CPM change).
+  or critical (routes.py, after an SWA is saved or deleted, or the PERT-CPM changes); nothing is
+  evaluated before the first SWA.
 - Delay days: actual finish (or, when not finished, a forecast finish) - planned_finish, never
-  below 0. Forecast: from the current rate (actual % / days from actual start to the last
-  work day); an activity not started after its planned start is assumed to start today.
+  below 0. Forecast: from the SWA rate (the activity's SWA % / the days from its start, the
+  earlier of planned start and actual start, to the latest SWA's date); an activity not started
+  after its planned start is assumed to start today.
 - Late critical activity: on the critical path and delayed (delay days > 0), or with an
   activity slippage of SLIPPAGE_BEHIND or worse; one only slightly behind is not flagged.
 """
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -73,7 +71,8 @@ WEIGHT_BY_AMOUNT = "amount"
 WEIGHT_BY_DURATION = "duration"
 
 # The working hours on the logbook's weather clock, 7:00 A.M. to 5:00 P.M.: "am-7" is 7:00-8:00
-# A.M. and "pm-4" is 4:00-5:00 P.M. (logbook_extraction.WEATHER_SLOTS).
+# A.M. and "pm-4" is 4:00-5:00 P.M. (logbook_extraction.WEATHER_SLOTS). Shown with a work day as
+# a site record; it does not change any percentage.
 WORK_HOUR_SLOTS: tuple[str, ...] = (*(f"am-{hour}" for hour in range(7, 12)), *(f"pm-{hour}" for hour in range(5)))
 HEAVY_RAIN = "heavy_rain"
 
@@ -100,39 +99,39 @@ class PlannedActivity:
 
 @dataclass(frozen=True)
 class ApprovedMatch:
-    """A verified logbook line the site engineer approved as work on an activity."""
+    """A verified logbook line the site engineer approved as work on an activity (a site record)."""
 
     activity_code: str
     log_date: date
     line_text: str = ""
-    completed: bool = False  # the line says the activity was completed, and that was approved
-    quantity: float | None = None  # the quantity done that day, in the activity's unit (measured)
-    percent: float | None = None  # a percent typed on links saved before quantities (measured)
 
 
 @dataclass(frozen=True)
 class WorkDay:
-    """One verified logbook date on which an activity was worked on (estimated progress)."""
+    """One verified logbook date on which an activity was worked on (a site record: no progress)."""
 
     log_date: date
-    weather_factor: float  # 0..1
-    heavy_rain_hours: int  # of the working hours 7:00-17:00
-    credit: float  # percentage points of the activity earned that day (0 for a milestone)
+    heavy_rain_hours: int  # of the working hours 7:00-17:00 on that logbook's weather clock
     lines: tuple[str, ...]  # the approved logbook lines of that date
-    completed: bool  # an approved completion: the activity is 100% from this date
-    measured: bool = False  # the credit comes from the quantity entered (not the work-day estimate)
-    quantity: float | None = None  # the quantity done that day (measured days)
-    from_swa: bool = False  # not a logbook day: the correction to the uploaded SWA's % on its date
 
 
 @dataclass(frozen=True)
 class SwaAnchor:
-    """The latest uploaded SWA on or before the as-of date: its date, its total accomplishment to
-    date and each activity's % done on it (by code)."""
+    """One uploaded SWA: its date, its encoded total accomplishment to date and each activity's
+    encoded % on it (by code)."""
 
     as_of: date
     total: float
     shares: Mapping[str, float]
+    filename: str = ""
+
+
+@dataclass(frozen=True)
+class SwaStep:
+    """An activity's % on one SWA (held until the next SWA)."""
+
+    as_of: date
+    percent: float
     filename: str = ""
 
 
@@ -145,7 +144,7 @@ class ActivityProgress:
     planned_start: date
     planned_finish: date
     planned_percent: float
-    actual_percent: float  # capped at 100
+    actual_percent: float  # the latest SWA's, capped at 100
     slippage: float
     actual_start: date | None
     actual_finish: date | None
@@ -153,21 +152,22 @@ class ActivityProgress:
     forecast_finish: date | None
     delay_days: int
     late_critical: bool
-    completed_on: date | None  # the date of an approved completion (100% from then on)
-    work_days: list[WorkDay] = field(default_factory=list)  # counted, up to the as-of date
+    completed_on: date | None  # the SWA date on which it reached 100% (= actual_finish)
+    work_days: list[WorkDay] = field(default_factory=list)  # site records, up to the as-of date
+    swa_steps: list[SwaStep] = field(default_factory=list)  # its % on each SWA up to the as-of date
 
 
 @dataclass(frozen=True)
 class CurvePoint:
     day: date
     planned: float
-    actual: float | None  # None after the last day with verified data
+    actual: float | None  # None without any SWA, and after the as-of date
     logbook: bool = False  # a verified logbook of this date exists
 
 
 @dataclass(frozen=True)
 class OrphanedProgress:
-    """Work days on a code that is no longer in the PERT-CPM (kept, not counted)."""
+    """Work days on a code that is no longer in the PERT-CPM (kept, not shown on an activity)."""
 
     code: str
     work_days: int
@@ -185,8 +185,13 @@ class ProjectProgress:
     activities: list[ActivityProgress] = field(default_factory=list)
     curve: list[CurvePoint] = field(default_factory=list)
     orphaned: list[OrphanedProgress] = field(default_factory=list)
-    work_days_counted: int = 0
-    swa: SwaAnchor | None = None  # the uploaded SWA the actual starts from, if any
+    work_days_counted: int = 0  # approved logbook work days (site records; they earn no progress)
+    swa: SwaAnchor | None = None  # the latest uploaded SWA on or before as_of: the actual, if any
+
+    @property
+    def has_actual(self) -> bool:
+        """There is an actual progress only once an SWA was uploaded (on or before as_of)."""
+        return self.swa is not None
 
     @property
     def late_critical(self) -> list[ActivityProgress]:
@@ -195,6 +200,10 @@ class ProjectProgress:
 
 def _round(value: float) -> float:
     return round(value + 0.0, PERCENT_DIGITS)
+
+
+def _clamp(value: float) -> float:
+    return min(max(value, 0.0), 100.0)
 
 
 def status_for(slippage: float) -> str:
@@ -215,11 +224,12 @@ def _plain(value: float) -> str:
 
 def status_message(progress: "ProjectProgress") -> str:
     """The contractor's notice, e.g. "As of 2026-10-20 the project is ahead of schedule: planned 40%,
-    actual 46%, slippage +6%." """
+    actual 46% (SWA as of 2026-09-30), slippage +6%." """
     sign = "+" if progress.slippage > 0 else ""
+    source = f" (SWA as of {progress.swa.as_of.isoformat()})" if progress.swa is not None else ""
     return (
         f"As of {progress.as_of.isoformat()} the project is {STATUS_PHRASES[progress.status]}: planned "
-        f"{_plain(progress.planned_percent)}%, actual {_plain(progress.actual_percent)}%, slippage {sign}{_plain(progress.slippage)}%."
+        f"{_plain(progress.planned_percent)}%, actual {_plain(progress.actual_percent)}%{source}, slippage {sign}{_plain(progress.slippage)}%."
     )
 
 
@@ -264,7 +274,7 @@ def weights(activities: list[PlannedActivity]) -> tuple[dict[str, float], str]:
     return {a.code: (a.duration_days / total_days if a.duration_days > 0 else 0.0) for a in activities}, WEIGHT_BY_DURATION
 
 
-# --- Work days ---------------------------------------------------------------------------------------
+# --- Site records: logbook work days ------------------------------------------------------------------
 
 
 def heavy_rain_hours(weather: Mapping[str, str] | None) -> int:
@@ -272,82 +282,69 @@ def heavy_rain_hours(weather: Mapping[str, str] | None) -> int:
     return sum(1 for slot in WORK_HOUR_SLOTS if (weather or {}).get(slot) == HEAVY_RAIN)
 
 
-def weather_factor(weather: Mapping[str, str] | None) -> float:
-    """Share of the working hours NOT marked heavy rain; 1.0 without weather data."""
-    return (len(WORK_HOUR_SLOTS) - heavy_rain_hours(weather)) / len(WORK_HOUR_SLOTS)
-
-
-def work_days(
-    activity: PlannedActivity, matches: list[ApprovedMatch], logbooks: Mapping[date, Mapping[str, str] | None]
-) -> list[WorkDay]:
+def work_days(code: str, matches: list[ApprovedMatch], logbooks: Mapping[date, Mapping[str, str] | None]) -> list[WorkDay]:
     """The activity's work days, oldest first: one per date with an approved match (several lines
     of one date count once). `logbooks` maps each verified logbook date to its weather clock."""
     by_date: dict[date, list[ApprovedMatch]] = {}
     for match in matches:
-        if match.activity_code == activity.code:
+        if match.activity_code == code:
             by_date.setdefault(match.log_date, []).append(match)
-    days = []
-    for log_date in sorted(by_date):
-        weather = logbooks.get(log_date)
-        factor = weather_factor(weather)
-        lines = tuple(dict.fromkeys(match.line_text for match in by_date[log_date] if match.line_text))
-        quantities = [match.quantity for match in by_date[log_date] if match.quantity is not None]
-        percents = [match.percent for match in by_date[log_date] if match.percent is not None]
-        quantity = sum(quantities) if quantities else None
-        if quantity is not None and activity.quantity:
-            credit, measured = quantity / activity.quantity * 100, True
-        elif percents:
-            credit, measured = sum(percents), True
-        else:
-            credit, measured = (factor / activity.duration_days * 100 if activity.duration_days > 0 else 0.0), False
-        days.append(
-            WorkDay(
-                log_date=log_date,
-                weather_factor=factor,
-                heavy_rain_hours=heavy_rain_hours(weather),
-                credit=credit,
-                lines=lines,
-                completed=any(match.completed for match in by_date[log_date]),
-                measured=measured,
-                quantity=quantity if measured and quantities else None,
-            )
+    return [
+        WorkDay(
+            log_date=log_date,
+            heavy_rain_hours=heavy_rain_hours(logbooks.get(log_date)),
+            lines=tuple(dict.fromkeys(match.line_text for match in by_date[log_date] if match.line_text)),
         )
-    return days
+        for log_date in sorted(by_date)
+    ]
 
 
-def actual_percent_on(days: list[WorkDay], day: date) -> float:
-    """The activity's actual % at the end of `day`: its day credits so far, capped at 100, or 100
-    from an approved completion on."""
-    total = 0.0
-    for work_day in days:
-        if work_day.log_date > day:
+# --- The actual: the uploaded SWAs ---------------------------------------------------------------------
+
+
+def swa_steps(code: str, anchors: Sequence[SwaAnchor]) -> list[SwaStep]:
+    """The activity's % on each SWA (oldest first); missing from an SWA, it keeps the previous one's."""
+    steps: list[SwaStep] = []
+    previous = 0.0
+    for anchor in anchors:
+        previous = _clamp(anchor.shares.get(code, previous))
+        steps.append(SwaStep(anchor.as_of, previous, anchor.filename))
+    return steps
+
+
+def actual_percent_on(steps: Sequence[SwaStep], day: date) -> float:
+    """The activity's actual % at the end of `day`: its % on the latest SWA on or before that day,
+    0 before the first SWA."""
+    percent = 0.0
+    for step in steps:
+        if step.as_of > day:
             break
-        if work_day.completed:
-            return 100.0
-        total += work_day.credit
-    return min(total, 100.0)
+        percent = step.percent
+    return percent
 
 
-def activity_progress(activity: PlannedActivity, days: list[WorkDay], weight: float, as_of: date) -> ActivityProgress:
-    counted = [work_day for work_day in days if work_day.log_date <= as_of]
-    running = 0.0
-    actual_finish = completed_on = None
-    for work_day in counted:
-        running += work_day.credit
-        if work_day.completed and completed_on is None:
-            completed_on = work_day.log_date
-        if actual_finish is None and (work_day.completed or running >= 100 - _EPSILON):
-            actual_finish = work_day.log_date
+def activity_progress(
+    activity: PlannedActivity, steps: list[SwaStep], weight: float, as_of: date, days: list[WorkDay] | None = None,
+) -> ActivityProgress:
+    """One activity as of a date: planned from the PERT-CPM, actual from its SWA steps."""
+    counted = [step for step in steps if step.as_of <= as_of]
     actual = actual_percent_on(counted, as_of)
     planned = planned_percent(activity, as_of)
-    actual_start = counted[0].log_date if counted else None
-    last_date = counted[-1].log_date if counted else None
+    actual_start = next((step.as_of for step in counted if step.percent > _EPSILON), None)
+    actual_finish = next((step.as_of for step in counted if step.percent >= 100 - _EPSILON), None)
+    last_date, previous = None, 0.0
+    for step in counted:
+        if step.percent > previous + _EPSILON:
+            last_date = step.as_of
+        previous = step.percent
 
     forecast = None
     if actual_finish is None:
-        if actual_start is not None and last_date is not None and actual > 0:
-            rate = actual / ((last_date - actual_start).days + 1)  # percent per day so far
-            forecast = max(last_date + timedelta(days=math.ceil((100 - actual) / rate - _EPSILON)), as_of)
+        if actual_start is not None and actual > 0:
+            on = counted[-1].as_of  # the latest SWA's date
+            started = min(activity.planned_start, actual_start)
+            rate = actual / ((on - started).days + 1)  # percent per day so far, on the SWAs
+            forecast = max(on + timedelta(days=math.ceil((100 - actual) / rate - _EPSILON)), as_of)
         elif as_of > activity.planned_start:
             # Not started (or, a milestone, not completed) after its planned start: assumed to start today.
             forecast = as_of + timedelta(days=max(activity.duration_days - 1, 0))
@@ -371,27 +368,33 @@ def activity_progress(activity: PlannedActivity, days: list[WorkDay], weight: fl
         forecast_finish=forecast,
         delay_days=delay,
         late_critical=late_critical,
-        completed_on=completed_on,
-        work_days=counted,
+        completed_on=actual_finish,
+        work_days=[day for day in (days or []) if day.log_date <= as_of],
+        swa_steps=counted,
     )
 
 
+def project_actual_on(anchors: Sequence[SwaAnchor], day: date) -> float:
+    """The project's actual % at the end of `day`: the latest SWA's encoded total, 0 before the first."""
+    total = 0.0
+    for anchor in anchors:
+        if anchor.as_of > day:
+            break
+        total = anchor.total
+    return _clamp(total)
+
+
 def _curve(
-    activities: list[PlannedActivity], days_by_code: dict[str, list[WorkDay]], weight: dict[str, float], first: date, last: date,
-    actual_through: date | None, logbook_dates: set[date], swa_offset: tuple[date, float] | None = None,
+    activities: list[PlannedActivity], weight: dict[str, float], first: date, last: date, as_of: date,
+    anchors: list[SwaAnchor], logbook_dates: set[date],
 ) -> list[CurvePoint]:
-    """The project's planned and actual % for every day from `first` to `last`; the actual line
-    stops at `actual_through` (the latest verified logbook)."""
+    """The project's planned % for every day from `first` to `last`, and, once there is an SWA, its
+    actual % up to as_of: a step line (0 before the first SWA, then each SWA's total until the next)."""
     points: list[CurvePoint] = []
     day = first
     while day <= last:
         planned = sum(weight[a.code] * planned_percent(a, day) for a in activities)
-        actual = None
-        if actual_through is not None and day <= actual_through:
-            value = sum(weight[a.code] * actual_percent_on(days_by_code[a.code], day) for a in activities)
-            if swa_offset is not None and day >= swa_offset[0]:
-                value = min(max(value + swa_offset[1], 0.0), 100.0)
-            actual = _round(value)
+        actual = _round(project_actual_on(anchors, day)) if anchors and day <= as_of else None
         points.append(CurvePoint(day, _round(planned), actual, day in logbook_dates))
         day += timedelta(days=1)
     return points
@@ -403,46 +406,36 @@ def project_progress(
     as_of: date,
     *,
     logbooks: Mapping[date, Mapping[str, str] | None] | None = None,
-    actual_through: date | None = None,
     project_start: date | None = None,
-    swa: SwaAnchor | None = None,
+    swas: Sequence[SwaAnchor] = (),
 ) -> ProjectProgress | None:
     """The project's progress as of a date, or None without PERT-CPM activities.
 
-    logbooks: every verified logbook date with its weather clock (None: no weather data).
-    actual_through: the last day the actual curve is drawn to (the latest verified logbook,
-    never after as_of); without it the curve has no actual line.
+    matches / logbooks: the approved logbook lines and each verified logbook date with its weather
+    clock (site records: work days shown, no progress).
     project_start: the first day of the curve (default: the earliest planned start).
-    swa: the latest uploaded SWA on or before as_of: the official actual on its date.
+    swas: the uploaded SWAs; only those on or before as_of count. They are the only source of the
+    actual progress (one per date: the last given wins).
     """
     if not activities:
         return None
     logbooks = logbooks or {}
     weight, method = weights(activities)
     codes = {activity.code for activity in activities}
-    days_by_code = {activity.code: work_days(activity, matches, logbooks) for activity in activities}
-    offset: tuple[date, float] | None = None
-    if swa is not None and swa.as_of <= as_of:
-        for code, share in swa.shares.items():
-            if code in days_by_code:
-                days_by_code[code] = _with_swa(days_by_code[code], swa, share)
-        on_swa_date = sum(weight[a.code] * actual_percent_on(days_by_code[a.code], swa.as_of) for a in activities)
-        offset = (swa.as_of, swa.total - on_swa_date)  # the project's actual on the SWA's date is the SWA's total
-    else:
-        swa = None
+    by_date = {anchor.as_of: anchor for anchor in swas if anchor.as_of <= as_of}
+    anchors = [by_date[day] for day in sorted(by_date)]
+    latest = anchors[-1] if anchors else None
     orphaned: dict[str, set[date]] = {}
     for match in matches:
         if match.activity_code not in codes:
             orphaned.setdefault(match.activity_code, set()).add(match.log_date)
 
-    rows = [activity_progress(activity, days_by_code[activity.code], weight[activity.code], as_of) for activity in activities]
+    rows = [
+        activity_progress(activity, swa_steps(activity.code, anchors), weight[activity.code], as_of, work_days(activity.code, matches, logbooks))
+        for activity in activities
+    ]
     planned = sum(weight[a.code] * planned_percent(a, as_of) for a in activities)
-    actual = sum(weight[a.code] * actual_percent_on(days_by_code[a.code], as_of) for a in activities)
-    if offset is not None:
-        actual = min(max(actual + offset[1], 0.0), 100.0)
-    through = min(actual_through, as_of) if actual_through is not None else None
-    if swa is not None:
-        through = max(through or swa.as_of, swa.as_of)
+    actual = project_actual_on(anchors, as_of)
     first = min(activity.planned_start for activity in activities)
     if project_start is not None:
         first = min(first, project_start)
@@ -456,21 +449,8 @@ def project_progress(
         slippage=_round(slippage),
         status=status_for(_round(slippage)),
         activities=rows,
-        curve=_curve(activities, days_by_code, weight, first, last, through, set(logbooks), offset),
+        curve=_curve(activities, weight, first, last, as_of, anchors, set(logbooks)),
         orphaned=[OrphanedProgress(code, len(dates), max(dates)) for code, dates in sorted(orphaned.items())],
-        work_days_counted=sum(1 for row in rows for work_day in row.work_days if not work_day.from_swa),
-        swa=swa,
+        work_days_counted=sum(len(row.work_days) for row in rows),
+        swa=latest,
     )
-
-
-def _with_swa(days: list[WorkDay], swa: SwaAnchor, share: float) -> list[WorkDay]:
-    """The activity's days with the SWA's % done on its date: a correction day after the logbook
-    days up to that date, so the activity is at the SWA's % there; later days add to it."""
-    before = [day for day in days if day.log_date <= swa.as_of]
-    after = [day for day in days if day.log_date > swa.as_of]
-    correction = WorkDay(
-        log_date=swa.as_of, weather_factor=1.0, heavy_rain_hours=0, credit=share - sum(day.credit for day in before),
-        lines=(f"SWA as of {swa.as_of.isoformat()}" + (f" ({swa.filename})" if swa.filename else ""),),
-        completed=False, measured=True, from_swa=True,
-    )
-    return [*before, correction, *after]
