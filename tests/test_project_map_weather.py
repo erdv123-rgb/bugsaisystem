@@ -4,7 +4,7 @@ Open-Meteo and Nominatim are replaced by httpx mock transports, so no test calls
 internet. maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
 """
 
-from datetime import date
+from datetime import date, datetime, timezone
 
 import httpx
 import pytest
@@ -74,7 +74,7 @@ class Recorder:
 @pytest.fixture
 def weather(client):
     recorder = Recorder(lambda request: httpx.Response(200, json=open_meteo_body()))
-    weather_client = OpenMeteoClient(transport=recorder.transport())
+    weather_client = OpenMeteoClient(transport=recorder.transport(), sleep=_no_sleep)
     app.dependency_overrides[routes.get_weather_client] = lambda: weather_client
     return recorder
 
@@ -192,6 +192,128 @@ async def test_failed_forecast_is_not_cached(client, people, weather) -> None:  
     assert (await client.get(weather_url(project), headers=people["headers"]["ana"])).status_code == 503
     weather.handler = lambda request: httpx.Response(200, json=open_meteo_body())
     assert (await client.get(weather_url(project), headers=people["headers"]["ana"])).status_code == 200
+
+
+def fails_then(first, then):
+    """A handler whose first answer is made by `first` and every later one by `then` (factories
+    of a response or an exception, which is raised)."""
+    calls = [0]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls[0] += 1
+        answer = (first if calls[0] == 1 else then)()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return handler
+
+
+def client_with(handler, *, waits: list[float] | None = None, **options) -> tuple[OpenMeteoClient, Recorder]:
+    recorder = Recorder(handler)
+
+    async def sleep(seconds: float) -> None:
+        if waits is not None:
+            waits.append(seconds)
+
+    return OpenMeteoClient(transport=recorder.transport(), sleep=sleep, **options), recorder
+
+
+@pytest.mark.parametrize(
+    ("first", "expected"),
+    [
+        (lambda: httpx.Response(429, text='{"error":true,"reason":"API request limit exceeded"}'), "HTTP 429, body '{\"error\":true,\"reason\":\"API request limit exceeded\"}'"),
+        (lambda: httpx.Response(503, text="x" * 500), "HTTP 503, body '" + "x" * 300 + "'"),
+        (lambda: httpx.ReadTimeout("read timed out"), "ReadTimeout: read timed out"),
+        (lambda: httpx.ConnectError("[Errno -3] Temporary failure in name resolution"), "ConnectError: [Errno -3] Temporary failure in name resolution"),
+        (lambda: httpx.Response(200, text="<html>not json</html>"), "the response is not JSON (HTTP 200), body '<html>not json</html>'"),
+    ],
+    ids=["429-limit", "503-body-cut-at-300", "timeout", "connect-error", "not-json"],
+)
+async def test_the_cause_of_a_failed_request_is_logged(first, expected, caplog) -> None:
+    weather_client, _ = client_with(fails_then(first, first))
+    with caplog.at_level("WARNING", logger="rag_backend.services.weather_service"), pytest.raises(WeatherUnavailableError):
+        await weather_client.forecast(LAT, LON)
+    messages = [record.getMessage() for record in caplog.records if record.name == "rag_backend.services.weather_service"]
+    assert messages, "nothing was logged"
+    assert all(record.levelname == "WARNING" for record in caplog.records if record.name == "rag_backend.services.weather_service")
+    assert messages[-1].endswith(expected), messages[-1]
+    assert "17.6132,121.7270" in messages[-1]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        lambda: httpx.Response(429, text="API request limit exceeded"), lambda: httpx.Response(500), lambda: httpx.Response(502),
+        lambda: httpx.ConnectTimeout("timed out"), lambda: httpx.ReadTimeout("timed out"), lambda: httpx.ConnectError("no network"),
+    ],
+    ids=["429", "500", "502", "connect-timeout", "read-timeout", "connect-error"],
+)
+async def test_a_passing_failure_is_retried_once_after_a_second(first, caplog) -> None:
+    waits: list[float] = []
+    weather_client, recorder = client_with(fails_then(first, lambda: httpx.Response(200, json=open_meteo_body())), waits=waits)
+    with caplog.at_level("WARNING", logger="rag_backend.services.weather_service"):
+        forecast = await weather_client.forecast(LAT, LON)
+    assert len(forecast.daily) == 7
+    assert len(recorder.requests) == 2 and waits == [1.0]
+    (message,) = [record.getMessage() for record in caplog.records if record.name == "rag_backend.services.weather_service"]
+    assert "attempt 1 of 2, retrying" in message
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [lambda: httpx.Response(400, text='{"reason":"Invalid latitude"}'), lambda: httpx.Response(404), lambda: httpx.Response(200, text="not json")],
+    ids=["400", "404", "not-json"],
+)
+async def test_other_failures_are_not_retried(answer) -> None:
+    waits: list[float] = []
+    weather_client, recorder = client_with(fails_then(answer, answer), waits=waits)
+    with pytest.raises(WeatherUnavailableError):
+        await weather_client.forecast(LAT, LON)
+    assert len(recorder.requests) == 1 and waits == []
+
+
+async def test_a_retry_that_fails_again_is_unavailable_after_two_requests(caplog) -> None:
+    waits: list[float] = []
+    weather_client, recorder = client_with(lambda request: httpx.Response(429, text="API request limit exceeded"), waits=waits)
+    with caplog.at_level("WARNING", logger="rag_backend.services.weather_service"), pytest.raises(WeatherUnavailableError):
+        await weather_client.forecast(LAT, LON)
+    assert len(recorder.requests) == 2 and waits == [1.0]
+    messages = [record.getMessage() for record in caplog.records if record.name == "rag_backend.services.weather_service"]
+    assert len(messages) == 2
+    assert "attempt 1 of 2, retrying" in messages[0] and "attempt 2 of 2)" in messages[1]
+
+
+def test_the_default_timeout_is_twelve_seconds() -> None:
+    assert OpenMeteoClient().timeout_seconds == 12.0
+
+
+async def test_a_failed_refresh_shows_the_last_forecast_with_its_time(client, people) -> None:  # noqa: F811
+    clock = [1000.0]
+    fetched = datetime(2026, 11, 30, 2, 5, tzinfo=timezone.utc)
+    weather_client, recorder = client_with(
+        lambda request: httpx.Response(200, json=open_meteo_body()), clock=lambda: clock[0], wall_clock=lambda: fetched
+    )
+    app.dependency_overrides[routes.get_weather_client] = lambda: weather_client
+    project = await project_with(client, people, "PRJ-W9", coordinates=True)
+
+    fresh = (await client.get(weather_url(project), headers=people["headers"]["ana"])).json()
+    assert (fresh["stale"], fresh["fetched_at"]) == (False, "2026-11-30T02:05:00Z")
+
+    clock[0] += weather_client.cache_seconds + 1  # older than the page's cache: fetched again, and it fails
+    recorder.handler = lambda request: httpx.Response(429, text="API request limit exceeded")
+    response = await client.get(weather_url(project), headers=people["headers"]["ana"])
+    assert response.status_code == 200, response.text
+    stale = response.json()
+    assert (stale["stale"], stale["fetched_at"]) == (True, "2026-11-30T02:05:00Z")
+    assert stale["daily"] == fresh["daily"] and stale["advisories"] == fresh["advisories"]
+    assert len(recorder.requests) == 3  # the first fetch, then the failed refresh and its retry
+
+    # Another project with no forecast fetched for its place: still 503.
+    other = await create_project(client, people["headers"]["ana"], "PRJ-W10")
+    moved = await client.patch(location_url(other), json={"latitude": 10.0, "longitude": 120.0}, headers=people["headers"]["ana"])
+    assert moved.status_code == 200, moved.text
+    assert (await client.get(weather_url(other), headers=people["headers"]["ana"])).status_code == 503
 
 
 async def test_weather_notes_for_site_engineer_and_manager_only(client, people, weather) -> None:  # noqa: F811

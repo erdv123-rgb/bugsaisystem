@@ -6,11 +6,14 @@ Forecasts are cached per location, so reloading a page does not call the API aga
 project page accepts a forecast up to WEATHER_CACHE_MINUTES old, the dashboard Alerts up to
 WEATHER_ALERT_CACHE_MINUTES. Each location has its own lock (a burst of loads for one place
 makes one call) and at most MAX_CONCURRENT_FETCHES calls run at once. Nothing is invented: an
-invalid or failed response is reported as unavailable; the Alerts may fall back to the last
-forecast fetched, shown with the time it was fetched.
+invalid or failed response is reported as unavailable; the project page and the Alerts may fall
+back to the last forecast fetched, shown with the time it was fetched. A timeout, connection
+error, 429 or 5xx is retried once after RETRY_DELAY_SECONDS, and the cause of every failure is
+logged at WARNING (status code and the start of the body, or the httpx error).
 """
 
 import asyncio
+import logging
 import math
 import time
 from dataclasses import dataclass
@@ -42,6 +45,13 @@ WORK_HOUR_STARTS = tuple(range(7, 17))
 MANILA_UTC_OFFSET_SECONDS = 8 * 3600
 _MAX_CACHED_LOCATIONS = 256
 MAX_CONCURRENT_FETCHES = 4
+# One request is at most TIMEOUT_SECONDS; with the one retry a fetch takes at most about
+# 2 x 12 + 1 = 25 s, below the Next.js timeout in loadProjectWeather (src/lib/projects.ts, 30 s).
+TIMEOUT_SECONDS = 12.0
+RETRY_DELAY_SECONDS = 1.0
+_LOGGED_BODY_CHARS = 300
+
+logger = logging.getLogger(__name__)
 
 
 class WeatherUnavailableError(RuntimeError):
@@ -218,15 +228,19 @@ class OpenMeteoClient:
         self,
         *,
         base_url: str = OPEN_METEO_URL,
-        timeout_seconds: float = 8.0,
+        timeout_seconds: float = TIMEOUT_SECONDS,
         cache_seconds: float = 600.0,
         transport: httpx.AsyncBaseTransport | None = None,
         clock=time.monotonic,
         wall_clock=lambda: datetime.now(timezone.utc),
         max_concurrent_fetches: int = MAX_CONCURRENT_FETCHES,
+        retry_delay_seconds: float = RETRY_DELAY_SECONDS,
+        sleep=asyncio.sleep,
     ) -> None:
         self.base_url = base_url
         self.timeout_seconds = timeout_seconds
+        self.retry_delay_seconds = retry_delay_seconds
+        self.sleep = sleep
         self.cache_seconds = cache_seconds
         self.transport = transport
         self.clock = clock
@@ -298,11 +312,49 @@ class OpenMeteoClient:
             return CachedForecast(cached[2], cached[1], stale=True)
 
     async def _fetch(self, latitude: float, longitude: float) -> Forecast:
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
-                response = await client.get(self.base_url, params=self.params(latitude, longitude))
-            response.raise_for_status()
-            data = response.json()
-        except (httpx.HTTPError, ValueError) as error:
-            raise WeatherUnavailableError("The weather service could not be reached.") from error
-        return parse_forecast(data)
+        attempts = 2  # the first request and one retry
+        for attempt in range(1, attempts + 1):
+            response: httpx.Response | None = None
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout_seconds, transport=self.transport) as client:
+                    response = await client.get(self.base_url, params=self.params(latitude, longitude))
+                response.raise_for_status()
+                data = response.json()
+            except (httpx.HTTPError, ValueError) as error:
+                retry = attempt < attempts and _retryable(error)
+                logger.warning(
+                    "Open-Meteo request for %.4f,%.4f failed (attempt %d of %d%s): %s",
+                    latitude, longitude, attempt, attempts, ", retrying" if retry else "", _failure_cause(error, response),
+                )
+                if retry:
+                    await self.sleep(self.retry_delay_seconds)
+                    continue
+                raise WeatherUnavailableError("The weather service could not be reached.") from error
+            return parse_forecast(data)
+        raise AssertionError("unreachable")  # every attempt returns, continues or raises
+
+
+def _retryable(error: Exception) -> bool:
+    """Timeouts, connection errors, 429 and 5xx may pass; other errors would fail again."""
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        return status == 429 or status >= 500
+    return isinstance(error, (httpx.TimeoutException, httpx.NetworkError))
+
+
+def _body_start(response: httpx.Response) -> str:
+    try:
+        return repr(response.text[:_LOGGED_BODY_CHARS])
+    except Exception:  # an undecodable body
+        return "<unreadable body>"
+
+
+def _failure_cause(error: Exception, response: httpx.Response | None) -> str:
+    """What went wrong, for the log: HTTP status and the start of the body (e.g. 429 "API request
+    limit exceeded"), a body that is not JSON, or the httpx error class and message."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return f"HTTP {error.response.status_code}, body {_body_start(error.response)}"
+    if isinstance(error, ValueError) and response is not None:
+        return f"the response is not JSON (HTTP {response.status_code}), body {_body_start(response)}"
+    message = str(error)
+    return f"{type(error).__name__}: {message}" if message else type(error).__name__

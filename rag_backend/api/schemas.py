@@ -461,6 +461,10 @@ class ProjectWeatherResponse(BaseModel):
     activities_at_risk: list[ActivityAtRiskResponse] | None = None
     has_schedule: bool | None = None
     missing_project_data: list[str] = []
+    # Project weather only: when the forecast was fetched, and stale=True when the latest refresh
+    # failed and this is the last forecast fetched for the place.
+    fetched_at: datetime | None = None
+    stale: bool = False
     source: str = "Open-Meteo.com (CC BY 4.0)"
 
 

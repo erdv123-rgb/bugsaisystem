@@ -169,7 +169,8 @@ export async function loadProgressByProject(projects: { id: string }[], asOf: st
 export async function loadProjectWeather(projectId: string, hasCoordinates: boolean): Promise<ProjectWeather> {
   if (!hasCoordinates) return { status: "no-coordinates" };
   // proxyToBackend turns network errors and timeouts into error responses (it never throws).
-  const response = await proxyToBackend(`/api/v1/projects/${projectId}/weather`, {}, { timeoutMs: 15_000 });
+  // 30 s stays above the backend's worst case: two 12 s Open-Meteo requests and a 1 s pause.
+  const response = await proxyToBackend(`/api/v1/projects/${projectId}/weather`, {}, { timeoutMs: 30_000 });
   if (response.status === 401) redirect("/");
   if (!response.ok) return { status: "unavailable", message: WEATHER_UNAVAILABLE };
   try {

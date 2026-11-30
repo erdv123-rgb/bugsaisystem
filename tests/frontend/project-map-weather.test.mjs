@@ -14,7 +14,7 @@ import {
   pickedCoordinates,
   roundCoordinates,
 } from "../../src/lib/project-location.ts";
-import { describeWeatherCode, forecastDayLabel, parseProjectWeather, WEATHER_UNAVAILABLE, weatherIcon, withUnit } from "../../src/lib/weather.ts";
+import { describeWeatherCode, forecastDayLabel, lastUpdatedLabel, parseProjectWeather, WEATHER_UNAVAILABLE, weatherIcon, withUnit } from "../../src/lib/weather.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -61,6 +61,39 @@ describe("weather forecast from the backend (Open-Meteo at the project's coordin
     const older = parseProjectWeather(BACKEND_FORECAST);
     assert.deepEqual(older.activities_at_risk, []);
     assert.equal(older.has_schedule, null);
+  });
+
+  it("keeps when the forecast was fetched and whether it is the last one after a failed refresh", () => {
+    const fresh = parseProjectWeather({ ...BACKEND_FORECAST, fetched_at: "2026-11-30T02:05:00Z", stale: false });
+    assert.equal(fresh.fetched_at, "2026-11-30T02:05:00Z");
+    assert.equal(fresh.stale, false);
+    const stale = parseProjectWeather({ ...BACKEND_FORECAST, fetched_at: "2026-11-30T02:05:00Z", stale: true });
+    assert.equal(stale.stale, true);
+    // Older answers and the general weather have neither; odd values are dropped.
+    const older = parseProjectWeather(BACKEND_FORECAST);
+    assert.equal(older.fetched_at, null);
+    assert.equal(older.stale, false);
+    const odd = parseProjectWeather({ ...BACKEND_FORECAST, fetched_at: "yesterday", stale: "yes" });
+    assert.equal(odd.fetched_at, null);
+    assert.equal(odd.stale, false);
+  });
+
+  it("labels the fetch time in Manila time", () => {
+    assert.equal(lastUpdatedLabel("2026-11-30T02:05:00Z"), "Last updated 30 Nov 2026, 10:05");
+    assert.equal(lastUpdatedLabel("2026-11-30T23:30:00+00:00"), "Last updated 1 Dec 2026, 07:30");
+    assert.equal(lastUpdatedLabel(null), null);
+    assert.equal(lastUpdatedLabel("not a time"), null);
+  });
+
+  it("shows 'Last updated' on the project card only for a stale forecast", () => {
+    const card = source("src/components/ProjectWeather.tsx");
+    assert.match(card, /weather\.status === "ok" && weather\.stale \? lastUpdatedLabel\(weather\.fetched_at\) : null/);
+    assert.match(card, /\{lastUpdated && <p className="pd-card-sub">\{lastUpdated\}<\/p>\}/);
+  });
+
+  it("waits longer than the backend's request, retry and pause (2 x 12 s + 1 s)", () => {
+    assert.match(source("src/lib/projects.ts"), /\/weather`, \{\}, \{ timeoutMs: 30_000 \}\)/);
+    assert.match(source("src/app/api/weather/route.ts"), /\{ timeoutMs: 30_000 \}\)/);
   });
 
   it("labels days, units and conditions", () => {

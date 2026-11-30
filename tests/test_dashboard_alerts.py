@@ -21,7 +21,7 @@ from rag_backend.services.project_alerts import heat_conditions, severe_weather,
 from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk
 from rag_backend.services.weather_service import DAILY_FIELDS, DailyForecast, OpenMeteoClient, WeatherUnavailableError
 
-from test_project_map_weather import LAT, LON, Recorder, location_url, open_meteo_body, project_with
+from test_project_map_weather import LAT, LON, Recorder, _no_sleep, location_url, open_meteo_body, project_with
 from test_project_members import people  # noqa: F401
 
 
@@ -161,7 +161,7 @@ class Clock:
 
 async def test_a_forecast_is_reused_up_to_its_max_age_and_the_last_one_kept_on_failure() -> None:
     recorder, clock = Recorder(lambda request: httpx.Response(200, json=stormy_body())), Clock()
-    client = OpenMeteoClient(transport=recorder.transport(), clock=clock, wall_clock=lambda: datetime(2026, 11, 17, 1, 0, tzinfo=timezone.utc))
+    client = OpenMeteoClient(transport=recorder.transport(), clock=clock, wall_clock=lambda: datetime(2026, 11, 17, 1, 0, tzinfo=timezone.utc), sleep=_no_sleep)
     first = await client.forecast_or_last(LAT, LON, max_age=3600)
     clock.now += 1800
     assert (await client.forecast_or_last(LAT, LON, max_age=3600)).forecast is first.forecast
@@ -170,7 +170,7 @@ async def test_a_forecast_is_reused_up_to_its_max_age_and_the_last_one_kept_on_f
     recorder.handler = lambda request: httpx.Response(502)
     stale = await client.forecast_or_last(LAT, LON, max_age=3600)
     assert (stale.stale, stale.forecast, stale.fetched_at) == (True, first.forecast, datetime(2026, 11, 17, 1, 0, tzinfo=timezone.utc))
-    assert len(recorder.requests) == 2
+    assert len(recorder.requests) == 3  # the failed refresh was tried twice (one retry on 5xx)
     with pytest.raises(WeatherUnavailableError):  # the project page never gets an old one
         await client.forecast(LAT, LON)
     with pytest.raises(WeatherUnavailableError):  # no forecast at all for another place
@@ -207,7 +207,7 @@ async def test_one_fetch_per_place_and_at_most_four_at_once() -> None:
 @pytest.fixture
 def stormy(client):
     recorder = Recorder(lambda request: httpx.Response(200, json=stormy_body()))
-    weather_client = OpenMeteoClient(transport=recorder.transport())
+    weather_client = OpenMeteoClient(transport=recorder.transport(), sleep=_no_sleep)
     app.dependency_overrides[routes.get_weather_client] = lambda: weather_client
     return recorder
 

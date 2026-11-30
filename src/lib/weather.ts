@@ -53,6 +53,10 @@ export type ProjectForecast = {
   /** Whether the project has an imported PERT-CPM schedule (null when this role is not shown notes). */
   has_schedule: boolean | null;
   missing_project_data: string[];
+  /** When the forecast was fetched (ISO time; null for the general weather). */
+  fetched_at: string | null;
+  /** True when the latest refresh failed and this is the last forecast fetched. */
+  stale: boolean;
 };
 
 export type ProjectWeather = ProjectForecast | { status: "no-coordinates" } | { status: "unavailable"; message: string };
@@ -105,7 +109,19 @@ export function parseProjectWeather(data: unknown): ProjectWeather {
     activities_at_risk: Array.isArray(body.activities_at_risk) ? body.activities_at_risk.filter((item) => typeof item?.date === "string" && typeof item.code === "string") : [],
     has_schedule: typeof body.has_schedule === "boolean" ? body.has_schedule : null,
     missing_project_data: Array.isArray(body.missing_project_data) ? body.missing_project_data : [],
+    fetched_at: typeof body.fetched_at === "string" && !Number.isNaN(Date.parse(body.fetched_at)) ? body.fetched_at : null,
+    stale: body.stale === true,
   };
+}
+
+/** "Last updated 30 Nov 2026, 14:05" (Manila time) for a forecast's fetch time, or null. */
+export function lastUpdatedLabel(fetchedAt: string | null): string | null {
+  const time = fetchedAt === null ? Number.NaN : Date.parse(fetchedAt);
+  if (Number.isNaN(time)) return null;
+  const text = new Date(time).toLocaleString("en-GB", {
+    day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Manila",
+  });
+  return `Last updated ${text}`;
 }
 
 /** "Sat 10 Oct" for a forecast date (YYYY-MM-DD, already in the project's time zone). */

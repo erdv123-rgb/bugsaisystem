@@ -56,6 +56,10 @@ from rag_backend.services.weather_service import OpenMeteoClient  # noqa: E402
 def _offline(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError("Tests never call Open-Meteo; use the weather fixture.")
 
+
+async def _no_retry_wait(_seconds: float) -> None:
+    return None  # the weather client's retry pause, skipped in tests
+
 PASSWORDS = {"alice": "alice-password-123", "bob": "bob-password-456"}
 ROLES = {"alice": "site_engineer", "bob": "manager"}
 
@@ -171,7 +175,7 @@ async def client(session_factory, vector_store):
         async with session_factory() as session:
             yield session
 
-    offline_weather = OpenMeteoClient(transport=httpx.MockTransport(_offline))
+    offline_weather = OpenMeteoClient(transport=httpx.MockTransport(_offline), sleep=_no_retry_wait)
     app.dependency_overrides = {
         get_db_session: test_db_session,
         get_session_factory: lambda: session_factory,

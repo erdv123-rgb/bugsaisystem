@@ -1573,12 +1573,17 @@ async def get_project_weather(
     if project.latitude is None or project.longitude is None:
         return ProjectWeatherResponse(status="no-coordinates")  # the weather service is not called
     try:
-        forecast = await weather_client.forecast(project.latitude, project.longitude)
+        # When a refresh fails, the last forecast fetched for this place is shown (stale, with
+        # its time); 503 only when there is no forecast at all.
+        cached = await weather_client.forecast_or_last(project.latitude, project.longitude, max_age=weather_client.cache_seconds)
     except WeatherUnavailableError as error:
         logger.warning("Weather forecast unavailable for project %s: %s", project.id, error)
         raise HTTPException(
             status_code=503, detail="The weather forecast could not be loaded right now. Please try again later."
         ) from None
+    if cached.stale:
+        logger.warning("Weather refresh failed for project %s; showing the forecast fetched at %s", project.id, cached.fetched_at.isoformat())
+    forecast = cached.forecast
     show_notes = current_user.role in WEATHER_ADVISORY_ROLES
     notes = weather_advisories(forecast.daily) if show_notes else []
     activities = await _scheduled_activities(project, db_session) if show_notes else []
@@ -1594,6 +1599,8 @@ async def get_project_weather(
         activities_at_risk=[asdict(item) for item in activities_at_risk(notes, activities)] if show_notes else None,
         has_schedule=bool(activities) if show_notes else None,
         missing_project_data=missing_project_data(bool(activities)) if show_notes else [],
+        fetched_at=cached.fetched_at,
+        stale=cached.stale,
     )
 
 

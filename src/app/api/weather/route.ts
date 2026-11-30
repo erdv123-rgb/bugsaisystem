@@ -13,5 +13,5 @@ export async function GET(request: Request) {
   if (!COORDINATE.test(latitude) || !COORDINATE.test(longitude)) {
     return Response.json({ detail: "Choose a location first." }, { status: 422 });
   }
-  return proxyToBackend(`/api/v1/weather?${new URLSearchParams({ latitude, longitude })}`, {}, { timeoutMs: 15_000 });
+  return proxyToBackend(`/api/v1/weather?${new URLSearchParams({ latitude, longitude })}`, {}, { timeoutMs: 30_000 });
 }
