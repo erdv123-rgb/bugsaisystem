@@ -32,7 +32,7 @@ from rag_backend.database.repositories import ProjectDeletionRepository
 from rag_backend.services.logbook_matching import LlmLineMatch, LlmLineMatches
 from rag_backend.services.roles import MANAGER, PROJECT_DELETER_ROLES
 
-from test_daily_logbooks import model, project_id, stored_files, storage  # noqa: F401
+from test_daily_logbooks import model, project_id, stored_keys, storage  # noqa: F401
 from test_dashboard_feeds import existing_letter, review, upload_revision
 from test_project_documents import assign
 from test_project_members import create_project, people  # noqa: F401
@@ -138,7 +138,7 @@ async def test_a_manager_deletes_the_project_and_all_its_data(client, people, tw
     async with session_factory() as session:
         own_files = {d.storage_key for d in (await session.execute(select(DocumentMetadata).where(DocumentMetadata.project_id == uuid.UUID(project)))).scalars()}
     assert len(own_files) == 3  # baseline, revision, logbook scan
-    assert own_files <= {str(path.relative_to(storage.root)).replace("\\", "/") for path in stored_files(storage)}
+    assert own_files <= await stored_keys(storage)
 
     summary = await client.get(f"/api/v1/projects/{project}/deletion-summary", headers=people["headers"]["ana"])
     assert summary.status_code == 200, summary.text
@@ -158,7 +158,7 @@ async def test_a_manager_deletes_the_project_and_all_its_data(client, people, tw
 
     # Nothing of the project remains in any table, and its stored files are removed.
     assert set((await rows(session_factory, project)).values()) == {0}
-    remaining_files = {str(path.relative_to(storage.root)).replace("\\", "/") for path in stored_files(storage)}
+    remaining_files = await stored_keys(storage)
     assert not own_files & remaining_files
     # The other project is untouched (data and files).
     assert await rows(session_factory, other) == other_before
@@ -191,7 +191,7 @@ async def test_an_unknown_project_is_404(client, people) -> None:  # noqa: F811
 async def test_a_failure_in_the_middle_rolls_everything_back(client, people, two_projects, storage, session_factory, monkeypatch) -> None:  # noqa: F811
     project, other = two_projects
     before, other_before = await rows(session_factory, project), await rows(session_factory, other)
-    files_before = stored_files(storage)
+    files_before = await stored_keys(storage)
     original = ProjectDeletionRepository._scopes
 
     def failing_after_letters(self, project_id, document_ids):
@@ -205,7 +205,7 @@ async def test_a_failure_in_the_middle_rolls_everything_back(client, people, two
     assert response.json()["detail"] == "The project could not be deleted. Nothing was removed; please try again."
     assert await rows(session_factory, project) == before
     assert await rows(session_factory, other) == other_before
-    assert stored_files(storage) == files_before  # files are only removed after a commit
+    assert await stored_keys(storage) == files_before  # files are only removed after a commit
 
 
 async def test_a_file_that_cannot_be_removed_does_not_fail_the_request(client, people, two_projects, storage, session_factory, monkeypatch, caplog) -> None:  # noqa: F811

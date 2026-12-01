@@ -3,7 +3,7 @@ import { lastUpdatedLabel } from "@/lib/weather";
 import type { ProjectWeather as Weather } from "@/lib/weather";
 
 // Current weather and the 7-day forecast at the project's stored coordinates (loaded on the
-// server from the backend, which calls Open-Meteo). Without coordinates, or when the weather
+// server from the backend, which calls Open-Meteo, or MET Norway when it fails). Without coordinates, or when the weather
 // service cannot be reached, nothing is invented. When only the latest refresh failed, the last
 // forecast fetched is shown with the time it was fetched.
 export default function ProjectWeather({ weather, location }: { weather: Weather; location: string }) {

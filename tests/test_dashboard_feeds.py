@@ -346,7 +346,8 @@ async def test_general_weather_works_with_no_projects(client, people, weather, s
         assert (body["status"], len(body["daily"]), body["latitude"], body["longitude"]) == ("ok", 7, 14.5995, 120.9842)
         assert body["advisories"] is None and body["missing_project_data"] == []
     params = weather.requests[0].url.params
-    assert (params["latitude"], params["longitude"]) == ("14.5995", "120.9842")
+    assert (params["latitude"], params["longitude"]) == ("14.60", "120.98")  # the place: 2 decimals
+    assert body["provider"] == "open-meteo" and "Open-Meteo" in body["source"]
     async with session_factory() as session:
         assert (await session.execute(select(func.count()).select_from(Project))).scalar_one() == 0  # nothing saved
 

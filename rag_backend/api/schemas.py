@@ -465,6 +465,8 @@ class ProjectWeatherResponse(BaseModel):
     # failed and this is the last forecast fetched for the place.
     fetched_at: datetime | None = None
     stale: bool = False
+    # Who gave the forecast: Open-Meteo, or MET Norway when Open-Meteo failed (both CC BY 4.0).
+    provider: Literal["open-meteo", "met-norway"] = "open-meteo"
     source: str = "Open-Meteo.com (CC BY 4.0)"
 
 

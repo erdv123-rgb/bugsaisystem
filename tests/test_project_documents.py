@@ -6,9 +6,9 @@ import pytest
 from sqlalchemy import func, select
 
 from rag_backend.api import routes
-from rag_backend.database.models import DocumentMetadata, ManagerAlert
+from rag_backend.database.models import DocumentMetadata, ManagerAlert, StoredFile
 from rag_backend.main import app
-from rag_backend.services.document_storage import DocumentStorage
+from rag_backend.services.document_storage import DiskDocumentStorage, DocumentStorage
 
 # Reuse the accounts and helpers of the project-assignment tests:
 # maria admin, ana manager, juan/rosa site engineers, pedro contractor, nobody pending.
@@ -18,8 +18,8 @@ PDF = b"%PDF-1.4\n% PERT-CPM schedule\n%%EOF\n"
 
 
 @pytest.fixture
-def storage(client, tmp_path):
-    files = DocumentStorage(tmp_path / "document-files")
+def storage(client, session_factory, tmp_path):
+    files = DocumentStorage(session_factory, legacy_root=tmp_path / "document-files")
     app.dependency_overrides[routes.get_document_storage] = lambda: files
     return files
 
@@ -48,8 +48,10 @@ async def document_rows(session_factory) -> list[DocumentMetadata]:
         return list((await session.execute(select(DocumentMetadata))).scalars().all())
 
 
-def stored_files(storage: DocumentStorage) -> list:
-    return [path for path in storage.root.rglob("*") if path.is_file()] if storage.root.exists() else []
+async def stored_files(storage: DocumentStorage) -> list[bytes]:
+    """The contents of the stored files (the stored_files table), oldest first."""
+    async with storage.session_factory() as session:
+        return list((await session.execute(select(StoredFile.content).order_by(StoredFile.created_at))).scalars())
 
 
 @pytest.fixture
@@ -82,7 +84,7 @@ async def test_a_manager_uploads_the_baseline_of_a_project_created_without_one(c
     assert row.storage_key == f"pert_cpm/{body['file_id']}.pdf"
 
     # The original file is kept byte for byte, and nothing was parsed or indexed.
-    assert (storage.root / row.storage_key).read_bytes() == PDF
+    assert await storage.load(row.storage_key) == PDF
     # The manager is the uploader, so no "PERT-CPM uploaded" alert is created.
     async with session_factory() as session:
         assert (await session.execute(select(func.count()).select_from(ManagerAlert))).scalar_one() == 0
@@ -94,14 +96,14 @@ async def test_a_second_baseline_is_refused(client, people, project_id, storage,
     assert response.status_code == 409
     assert response.json()["detail"] == "This project already has a PERT-CPM baseline. Upload later changes as a revision."
     assert len(await document_rows(session_factory)) == 1
-    assert [path.read_bytes() for path in stored_files(storage)] == [PDF]
+    assert await stored_files(storage) == [PDF]
 
 
 async def test_unknown_project_gets_the_same_answer(client, people, project_id, storage) -> None:  # noqa: F811
     response = await upload_pert(client, people["headers"]["ana"], str(uuid.uuid4()))
     assert response.status_code == 404
     assert response.json()["detail"] == "Project not found."
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 @pytest.mark.parametrize("username", ["maria", "pedro", "juan", "nobody"])
@@ -114,7 +116,7 @@ async def test_only_managers_may_upload_pert_cpm(client, people, project_id, sto
 
     assert response.status_code == 403
     assert await document_rows(session_factory) == []
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 async def test_requires_sign_in(client, project_id, storage) -> None:
@@ -126,7 +128,7 @@ async def test_requires_sign_in(client, project_id, storage) -> None:
 async def test_document_type_must_be_pert_cpm(client, people, project_id, storage, document_type) -> None:  # noqa: F811
     response = await upload_pert(client, people["headers"]["ana"], project_id, document_type=document_type)
     assert response.status_code == 422
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 async def test_file_is_required(client, people, project_id, storage) -> None:  # noqa: F811
@@ -152,7 +154,7 @@ async def test_existing_file_validation_applies(client, people, project_id, stor
     response = await upload_pert(client, people["headers"]["ana"], project_id, filename=filename, content=content)
     assert response.status_code == status
     assert await document_rows(session_factory) == []
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 async def test_the_baseline_is_deleted_only_with_its_project(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
@@ -167,14 +169,79 @@ async def test_the_baseline_is_deleted_only_with_its_project(client, people, pro
     overview = (await client.get("/api/v1/dashboards/admin", headers=maria)).json()["admin"]
     assert "documents_total" not in overview
 
-    assert len(stored_files(storage)) == 1
+    assert len(await stored_files(storage)) == 1
     async with session_factory() as session:
         assert (await session.execute(select(func.count()).select_from(DocumentMetadata))).scalar_one() == 1
     assert (await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"]["ana"])).content == PDF
 
 
-def test_storage_refuses_keys_it_did_not_build(tmp_path) -> None:
-    files = DocumentStorage(tmp_path)
+async def test_storage_refuses_keys_it_did_not_build(session_factory, tmp_path) -> None:
+    files = DocumentStorage(session_factory, legacy_root=tmp_path)
     for key in ["../secret.txt", "pert_cpm/../../x.pdf", "pert_cpm/name.pdf", "/etc/passwd"]:
+        for call in (files.save(key, b"x"), files.load(key), files.delete(key)):
+            with pytest.raises(ValueError):
+                await call
+    for key in ["../secret.txt", "pert_cpm/name.pdf"]:
         with pytest.raises(ValueError):
-            files.save(key, b"x")
+            DiskDocumentStorage(tmp_path).read(key)
+
+
+KEY = f"pert_cpm/{uuid.UUID(int=1)}.pdf"
+
+
+async def test_files_are_kept_in_the_database_not_on_the_disk(session_factory, tmp_path) -> None:
+    disk = tmp_path / "document-files"
+    files = DocumentStorage(session_factory, legacy_root=disk)
+    await files.save(KEY, PDF)
+    assert not disk.exists()  # nothing written to the disk (Render empties it on restart)
+    # A new storage (a restarted server) still has it.
+    assert await DocumentStorage(session_factory).load(KEY) == PDF
+    async with session_factory() as session:
+        row = await session.get(StoredFile, KEY)
+        assert (row.size_bytes, row.created_at is not None) == (len(PDF), True)
+
+    await files.save(KEY, PDF + b"% replaced")
+    assert await files.load(KEY) == PDF + b"% replaced"
+    await files.delete(KEY)
+    assert await files.load(KEY) is None
+    await files.delete(KEY)  # already gone: fine
+
+
+async def test_a_file_still_on_the_disk_is_copied_into_the_database(session_factory, tmp_path, caplog) -> None:
+    disk = tmp_path / "document-files"
+    DiskDocumentStorage(disk).save(KEY, PDF)  # uploaded before migration 0030
+    files = DocumentStorage(session_factory, legacy_root=disk)
+
+    with caplog.at_level("INFO", logger="rag_backend.services.document_storage"):
+        assert await files.load(KEY) == PDF
+    assert f"Stored file {KEY} copied from the disk into the database" in caplog.text
+    assert await DocumentStorage(session_factory).load(KEY) == PDF  # now in the table
+
+    await files.delete(KEY)  # removed from both
+    assert not (disk / KEY).exists()
+    assert await files.load(KEY) is None
+
+
+async def test_a_missing_file_is_none(session_factory, tmp_path) -> None:
+    assert await DocumentStorage(session_factory, legacy_root=tmp_path / "missing").load(KEY) is None
+    assert await DocumentStorage(session_factory).load(KEY) is None
+
+
+async def test_the_served_file_keeps_the_download_headers(client, people, project_id, storage) -> None:  # noqa: F811
+    assert (await upload_pert(client, people["headers"]["ana"], project_id, filename="Gent's schedule.pdf")).status_code == 201
+    response = await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"]["ana"])
+    assert response.status_code == 200
+    assert response.content == PDF
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"] == "inline; filename*=utf-8''Gent%27s%20schedule.pdf"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+async def test_a_baseline_whose_file_is_gone_is_a_clear_404(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
+    assert (await upload_pert(client, people["headers"]["ana"], project_id)).status_code == 201
+    [row] = await document_rows(session_factory)
+    await storage.delete(row.storage_key)
+    response = await client.get(f"/api/v1/projects/{project_id}/pert-cpm/file", headers=people["headers"]["ana"])
+    assert response.status_code == 404
+    assert response.json()["detail"] == "The PERT-CPM file could not be found."

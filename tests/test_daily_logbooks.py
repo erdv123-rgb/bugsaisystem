@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 
 from conftest import audit_log, gemini_reply, real_model_replying
 from rag_backend.api import routes
-from rag_backend.database.models import DailyLogbook, DocumentMetadata
+from rag_backend.database.models import DailyLogbook, DocumentMetadata, StoredFile
 from rag_backend.main import app
 from rag_backend.services import logbook_extraction
 from rag_backend.services.document_storage import DocumentStorage
@@ -135,8 +135,8 @@ class FakeModel:
 
 
 @pytest.fixture
-def storage(client, tmp_path):
-    files = DocumentStorage(tmp_path / "document-files")
+def storage(client, session_factory, tmp_path):
+    files = DocumentStorage(session_factory, legacy_root=tmp_path / "document-files")
     app.dependency_overrides[routes.get_document_storage] = lambda: files
     return files
 
@@ -181,8 +181,16 @@ async def counts(session_factory) -> tuple[int, int]:
     return int(logbooks), int(documents)
 
 
-def stored_files(storage: DocumentStorage) -> list[Path]:
-    return [path for path in storage.root.rglob("*") if path.is_file()] if storage.root.exists() else []
+async def stored_files(storage: DocumentStorage) -> list[bytes]:
+    """The contents of the stored files (the stored_files table), oldest first."""
+    async with storage.session_factory() as session:
+        return list((await session.execute(select(StoredFile.content).order_by(StoredFile.created_at))).scalars())
+
+
+async def stored_keys(storage: DocumentStorage) -> set[str]:
+    """The storage keys of the stored files."""
+    async with storage.session_factory() as session:
+        return set((await session.execute(select(StoredFile.storage_key))).scalars())
 
 
 def confirmed(data: dict) -> dict:
@@ -243,7 +251,7 @@ async def test_site_engineer_member_uploads_and_values_are_extracted(client, peo
     assert document.document_type == "daily_logbook"
     assert str(document.project_id) == project_id
     assert document.storage_key == f"daily_logbook/{body['file']['file_id']}.png"
-    assert (storage.root / document.storage_key).read_bytes() == PNG
+    assert await storage.load(document.storage_key) == PNG
     assert body["file"] == {"file_id": str(document.file_id), "filename": "logbook.png", "content_type": "image/png", "size_bytes": len(PNG)}
 
 
@@ -257,7 +265,7 @@ async def test_only_site_engineers_may_upload(client, people, project_id, storag
     assert response.status_code == 403
     assert model.calls == []
     assert await counts(session_factory) == (0, 0)
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 async def test_site_engineer_who_is_not_a_member_cannot_upload(client, people, project_id, storage, model, session_factory) -> None:  # noqa: F811
@@ -292,7 +300,7 @@ async def test_upload_input_is_checked_before_the_model(client, people, project_
     assert response.status_code == status, response.text
     assert model.calls == []
     assert await counts(session_factory) == (0, 0)
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 async def test_a_pdf_scan_is_sent_as_a_pdf(client, people, project_id, storage, model) -> None:  # noqa: F811
@@ -384,7 +392,7 @@ async def test_an_unverified_draft_is_replaced_only_on_request(client, people, p
     second = response.json()
     assert second["id"] != first["id"] and second["cl_no"] == "0046"
     assert await counts(session_factory) == (1, 1)
-    assert [path.read_bytes() for path in stored_files(storage)] == [PNG + b"rescanned"]
+    assert await stored_files(storage) == [PNG + b"rescanned"]
     assert (await client.get(url(project_id, first["id"]), headers=people["headers"]["juan"])).status_code == 404
 
 
@@ -506,7 +514,7 @@ async def test_site_engineer_deletes_an_unverified_draft(client, people, project
     assert response.status_code == 200
     assert response.json() == {"deleted": logbook["id"]}
     assert await counts(session_factory) == (0, 0)
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 # --- Failures leave nothing behind ------------------------------------------------------------------
@@ -524,7 +532,7 @@ async def test_nothing_is_saved_when_the_model_fails(client, people, project_id,
     assert "extraction service is unavailable" in response.json()["detail"]
     assert "Gemini" not in response.text  # no internal error text
     assert await counts(session_factory) == (0, 0)
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 async def test_a_model_that_does_not_answer_in_time_is_cut_off(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
@@ -587,7 +595,7 @@ async def test_gemini_is_busy_when_the_fallback_fails_too(client, people, projec
     assert response.json()["detail"] == routes.GEMINI_BUSY
     assert len(fallback.calls) == 1
     assert await counts(session_factory) == (0, 0)
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 async def test_gemini_is_busy_without_a_fallback(client, people, project_id, storage, session_factory) -> None:  # noqa: F811
@@ -662,7 +670,7 @@ async def test_gemini_is_busy_when_the_fallback_also_fails_after_a_timeout(clien
     response = await upload(client, people["headers"]["juan"], project_id)
     assert (response.status_code, response.json()["detail"]) == (503, routes.GEMINI_BUSY)
     assert await counts(session_factory) == (0, 0)
-    assert stored_files(storage) == []
+    assert await stored_files(storage) == []
 
 
 def test_the_time_limits_leave_the_fallback_room_within_the_upload() -> None:
@@ -768,7 +776,7 @@ async def test_a_failed_replacement_keeps_the_existing_draft(client, people, pro
     assert response.status_code == 503
     assert await counts(session_factory) == (1, 1)
     assert (await client.get(url(project_id, first["id"]), headers=people["headers"]["juan"])).status_code == 200
-    assert len(stored_files(storage)) == 1
+    assert len(await stored_files(storage)) == 1
 
 
 async def test_the_reader_refuses_other_files_and_oversized_scans() -> None:

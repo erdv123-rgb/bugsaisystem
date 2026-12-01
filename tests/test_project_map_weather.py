@@ -21,11 +21,14 @@ from rag_backend.services.weather_advisory import (
     weather_advisories,
     work_setting,
 )
+from rag_backend.services.weather_cache import DatabaseWeatherStore
 from rag_backend.services.weather_service import (
     DailyForecast,
     OpenMeteoClient,
     WeatherUnavailableError,
+    met_weather_code,
     parse_forecast,
+    parse_met_norway,
 )
 
 from schedule_files import save_schedule
@@ -138,12 +141,12 @@ async def test_weather_uses_the_project_coordinates_and_returns_seven_days(clien
     assert body["current"]["temperature"] == 30.4
     assert body["units"] == {"temperature": "°C", "precipitation": "mm", "precipitation_probability": "%", "wind_speed": "km/h"}
     assert body["timezone"] == "Asia/Manila"
-    assert "Open-Meteo" in body["source"]
+    assert "Open-Meteo" in body["source"] and body["provider"] == "open-meteo"
 
     (request,) = weather.requests
     assert request.url.host == "api.open-meteo.com"
     params = request.url.params
-    assert (params["latitude"], params["longitude"]) == ("17.6132", "121.7270")
+    assert (params["latitude"], params["longitude"]) == ("17.61", "121.73")  # the place: 2 decimals
     assert params["forecast_days"] == "7"
     assert params["timezone"] == "auto"
     for field in ("temperature_2m_max", "temperature_2m_min", "precipitation_sum", "precipitation_probability_max", "wind_speed_10m_max", "weather_code"):
@@ -237,17 +240,20 @@ async def test_the_cause_of_a_failed_request_is_logged(first, expected, caplog) 
     messages = [record.getMessage() for record in caplog.records if record.name == "rag_backend.services.weather_service"]
     assert messages, "nothing was logged"
     assert all(record.levelname == "WARNING" for record in caplog.records if record.name == "rag_backend.services.weather_service")
-    assert messages[-1].endswith(expected), messages[-1]
-    assert "17.6132,121.7270" in messages[-1]
+    open_meteo = [message for message in messages if message.startswith("Open-Meteo request")]
+    assert open_meteo[-1].endswith(expected), open_meteo[-1]
+    assert "17.6100,121.7300" in open_meteo[-1]
+    # MET Norway was tried after it, and its failure is logged the same way.
+    assert any(message.startswith("MET Norway request for 17.6100,121.7300 failed: ") for message in messages)
 
 
 @pytest.mark.parametrize(
     "first",
     [
-        lambda: httpx.Response(429, text="API request limit exceeded"), lambda: httpx.Response(500), lambda: httpx.Response(502),
+        lambda: httpx.Response(500), lambda: httpx.Response(502),
         lambda: httpx.ConnectTimeout("timed out"), lambda: httpx.ReadTimeout("timed out"), lambda: httpx.ConnectError("no network"),
     ],
-    ids=["429", "500", "502", "connect-timeout", "read-timeout", "connect-error"],
+    ids=["500", "502", "connect-timeout", "read-timeout", "connect-error"],
 )
 async def test_a_passing_failure_is_retried_once_after_a_second(first, caplog) -> None:
     waits: list[float] = []
@@ -262,30 +268,35 @@ async def test_a_passing_failure_is_retried_once_after_a_second(first, caplog) -
 
 @pytest.mark.parametrize(
     "answer",
-    [lambda: httpx.Response(400, text='{"reason":"Invalid latitude"}'), lambda: httpx.Response(404), lambda: httpx.Response(200, text="not json")],
-    ids=["400", "404", "not-json"],
+    [
+        lambda: httpx.Response(429, text="Daily API request limit exceeded"), lambda: httpx.Response(400, text='{"reason":"Invalid latitude"}'),
+        lambda: httpx.Response(404), lambda: httpx.Response(200, text="not json"),
+    ],
+    ids=["429", "400", "404", "not-json"],
 )
 async def test_other_failures_are_not_retried(answer) -> None:
     waits: list[float] = []
     weather_client, recorder = client_with(fails_then(answer, answer), waits=waits)
     with pytest.raises(WeatherUnavailableError):
         await weather_client.forecast(LAT, LON)
-    assert len(recorder.requests) == 1 and waits == []
+    # One Open-Meteo request, then MET Norway once (it fails the same way here).
+    assert hosts(recorder) == ["api.open-meteo.com", "api.met.no"] and waits == []
 
 
-async def test_a_retry_that_fails_again_is_unavailable_after_two_requests(caplog) -> None:
+async def test_a_retry_that_fails_again_goes_to_met_norway(caplog) -> None:
     waits: list[float] = []
-    weather_client, recorder = client_with(lambda request: httpx.Response(429, text="API request limit exceeded"), waits=waits)
+    weather_client, recorder = client_with(lambda request: httpx.Response(503, text="busy"), waits=waits)
     with caplog.at_level("WARNING", logger="rag_backend.services.weather_service"), pytest.raises(WeatherUnavailableError):
         await weather_client.forecast(LAT, LON)
-    assert len(recorder.requests) == 2 and waits == [1.0]
+    assert hosts(recorder) == ["api.open-meteo.com", "api.open-meteo.com", "api.met.no"] and waits == [1.0]
     messages = [record.getMessage() for record in caplog.records if record.name == "rag_backend.services.weather_service"]
-    assert len(messages) == 2
     assert "attempt 1 of 2, retrying" in messages[0] and "attempt 2 of 2)" in messages[1]
+    assert messages[-1].startswith("MET Norway request for 17.6100,121.7300 failed: HTTP 503")
 
 
-def test_the_default_timeout_is_twelve_seconds() -> None:
-    assert OpenMeteoClient().timeout_seconds == 12.0
+def test_the_default_timeout_is_eight_seconds() -> None:
+    # Open-Meteo, its retry and MET Norway: 3 x 8 + 1 = 25 s, below the page's 30 s.
+    assert OpenMeteoClient().timeout_seconds == 8.0
 
 
 async def test_a_failed_refresh_shows_the_last_forecast_with_its_time(client, people) -> None:  # noqa: F811
@@ -305,15 +316,207 @@ async def test_a_failed_refresh_shows_the_last_forecast_with_its_time(client, pe
     response = await client.get(weather_url(project), headers=people["headers"]["ana"])
     assert response.status_code == 200, response.text
     stale = response.json()
-    assert (stale["stale"], stale["fetched_at"]) == (True, "2026-11-30T02:05:00Z")
+    assert (stale["stale"], stale["fetched_at"], stale["provider"]) == (True, "2026-11-30T02:05:00Z", "open-meteo")
     assert stale["daily"] == fresh["daily"] and stale["advisories"] == fresh["advisories"]
-    assert len(recorder.requests) == 3  # the first fetch, then the failed refresh and its retry
+    # The first fetch, then the failed refresh: Open-Meteo's 429 (not retried) and MET Norway.
+    assert hosts(recorder) == ["api.open-meteo.com", "api.open-meteo.com", "api.met.no"]
 
     # Another project with no forecast fetched for its place: still 503.
     other = await create_project(client, people["headers"]["ana"], "PRJ-W10")
     moved = await client.patch(location_url(other), json={"latitude": 10.0, "longitude": 120.0}, headers=people["headers"]["ana"])
     assert moved.status_code == 200, moved.text
     assert (await client.get(weather_url(other), headers=people["headers"]["ana"])).status_code == 503
+
+
+def hosts(recorder: Recorder) -> list[str]:
+    return [request.url.host for request in recorder.requests]
+
+
+# --- MET Norway (the fallback) and the weather_cache table -------------------------------------
+
+
+def met_step(time: str, temperature: float, *, wind: float = 2.0, gust: float | None = None, one=None, six=None) -> dict:
+    """A Locationforecast step: one = (symbol, mm) for the next hour, six = (symbol, mm, max, min)."""
+    details = {"air_temperature": temperature, "wind_speed": wind, "relative_humidity": 80.0}
+    if gust is not None:
+        details["wind_speed_of_gust"] = gust
+    data: dict = {"instant": {"details": details}}
+    if one is not None:
+        data["next_1_hours"] = {"summary": {"symbol_code": one[0]}, "details": {"precipitation_amount": one[1]}}
+    if six is not None:
+        data["next_6_hours"] = {
+            "summary": {"symbol_code": six[0]},
+            "details": {"precipitation_amount": six[1], "air_temperature_max": six[2], "air_temperature_min": six[3]},
+        }
+    return {"time": time, "data": data}
+
+
+def met_body(hourly: dict[int, tuple[str, float]] | None = None, *, six_hourly: bool = True, gust: float | None = None) -> dict:
+    """MET Norway's answer: hourly steps for 10 Oct 2026 (Manila; 00:00 Manila = 16:00 UTC the day
+    before), then 6-hourly steps. hourly maps a Manila hour to (symbol, mm in the next hour)."""
+    hourly = hourly or {}
+    steps = []
+    for hour in range(24):
+        utc_hour = (hour + 16) % 24
+        day = "09" if hour < 8 else "10"
+        steps.append(met_step(f"2026-10-{day}T{utc_hour:02d}:00:00Z", 24.0 + hour / 3, wind=10.0 if hour == 14 else 2.0,
+                              gust=gust, one=hourly.get(hour, ("cloudy", 0.0))))
+    if six_hourly:
+        steps += [
+            met_step("2026-10-10T18:00:00Z", 25.0, six=("rain", 12.0, 30.0, 24.0)),  # 02:00 on 11 Oct, Manila
+            met_step("2026-10-11T00:00:00Z", 27.0, six=("partlycloudy_day", 0.0, 32.0, 25.0)),
+            met_step("2026-10-11T06:00:00Z", 30.0, six=("lightrainshowers_day", 1.0, 31.0, 26.0)),
+            met_step("2026-10-11T12:00:00Z", 26.0, six=("lightrain", 5.0, 27.0, 24.5)),  # 20:00-02:00: counts on 11 Oct
+            met_step("2026-10-11T18:00:00Z", 24.0, six=("fair_night", 0.0, 26.0, 23.0)),
+        ]
+    return {"type": "Feature", "properties": {"meta": {"units": {"air_temperature": "celsius", "wind_speed": "m/s"}}, "timeseries": steps}}
+
+
+def by_host(open_meteo, met):
+    """A handler answering Open-Meteo and MET Norway requests with their own factories."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        answer = (open_meteo if request.url.host == "api.open-meteo.com" else met)()
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return handler
+
+
+def test_met_symbols_become_wmo_codes() -> None:
+    assert [met_weather_code(symbol) for symbol in ("clearsky_day", "partlycloudy_night", "cloudy", "heavyrain", "rainshowers_day")] == [0, 2, 3, 65, 81]
+    assert met_weather_code("rainshowersandthunder_day") == 95 and met_weather_code("heavyrainandthunder") == 95
+    assert met_weather_code("something_new") is None and met_weather_code(None) is None
+
+
+def test_parse_met_norway_makes_manila_days_in_open_meteo_units() -> None:
+    forecast = parse_met_norway(met_body({12: ("rainandthunder_day", 2.0), 15: ("heavyrain", 7.6), 18: ("lightrain", 1.0)}, gust=25.0))
+    assert forecast.timezone == "Asia/Manila"
+    assert forecast.units == {"temperature": "°C", "precipitation": "mm", "precipitation_probability": "%", "wind_speed": "km/h"}
+    first, second, *rest = forecast.daily
+    assert first.date == "2026-10-10" and second.date == "2026-10-11"
+    assert first.weather_code == 95  # the most severe symbol of the day
+    assert (first.temperature_min, first.temperature_max) == (24.0, pytest.approx(24.0 + 23 / 3))
+    assert first.precipitation_sum == 10.6
+    assert first.wind_speed_max == 36.0 and first.wind_gusts_max == 90.0  # m/s to km/h
+    assert first.apparent_temperature_max is None  # MET Norway gives no feels-like value
+    # The PAGASA hourly rule: the hours starting 07:00-16:00 Manila, each from its own hourly step.
+    assert first.work_hours_max_precipitation == 7.6 and first.work_hours_complete is True
+    # 6-hourly days: the steps' max/min and rain, a 6-hour step counted on the day it starts.
+    assert (second.temperature_max, second.temperature_min, second.precipitation_sum) == (32.0, 24.0, 18.0)
+    assert second.work_hours_max_precipitation is None and second.work_hours_complete is False
+    assert second.weather_code == 80  # the highest WMO code of the day, as Open-Meteo's daily code
+    assert [day.date for day in rest] == ["2026-10-12"]
+    assert forecast.current is not None
+    assert (forecast.current.time, forecast.current.temperature, forecast.current.weather_code) == ("2026-10-10T00:00", 24.0, 3)
+
+
+def test_heavy_rain_from_a_met_norway_answer() -> None:
+    forecast = parse_met_norway(met_body({15: ("heavyrain", 7.6)}, six_hourly=False))
+    assert [note.title for note in weather_advisories(forecast.daily)] == ["Heavy rain (PAGASA: 7.5 mm or more in an hour)"]
+    # 7.4 mm at most in an hour, and less than 20 mm in the day: no note.
+    assert weather_advisories(parse_met_norway(met_body({15: ("heavyrain", 7.4)}, six_hourly=False)).daily) == []
+
+
+@pytest.mark.parametrize("body", [None, {}, {"properties": {"timeseries": []}}, {"properties": {"timeseries": [{"time": "x", "data": {}}]}}])
+def test_parse_met_norway_rejects_unusable_answers(body) -> None:
+    with pytest.raises(WeatherUnavailableError):
+        parse_met_norway(body)
+
+
+async def test_met_norway_is_used_when_open_meteo_fails(client, people) -> None:  # noqa: F811
+    recorder = Recorder(by_host(lambda: httpx.Response(503, text="busy"), lambda: httpx.Response(200, json=met_body())))
+    weather_client = OpenMeteoClient(transport=recorder.transport(), sleep=_no_sleep)
+    app.dependency_overrides[routes.get_weather_client] = lambda: weather_client
+    project = await project_with(client, people, "PRJ-W11", coordinates=True)
+    response = await client.get(weather_url(project), headers=people["headers"]["ana"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["provider"], body["source"], body["stale"]) == ("met-norway", "MET Norway (CC BY 4.0)", False)
+    assert body["timezone"] == "Asia/Manila" and body["daily"][0]["date"] == "2026-10-10"
+    met = recorder.requests[-1]
+    assert met.url.host == "api.met.no" and met.url.path == "/weatherapi/locationforecast/2.0/complete"
+    assert (met.url.params["lat"], met.url.params["lon"]) == ("17.61", "121.73")
+    assert met.headers["User-Agent"] == "BugsAI/1.0 https://github.com/erdv123-rgb/bugsaisystem"
+    # Reloading uses the cached MET Norway forecast: no new request.
+    again = await client.get(weather_url(project), headers=people["headers"]["ana"])
+    assert again.json()["provider"] == "met-norway" and len(recorder.requests) == 3
+
+
+async def test_a_429_pauses_open_meteo_for_an_hour() -> None:
+    clock = [1000.0]
+    weather_client, recorder = client_with(
+        by_host(lambda: httpx.Response(429, text="Daily API request limit exceeded"), lambda: httpx.Response(200, json=met_body())),
+        clock=lambda: clock[0],
+    )
+    assert (await weather_client.fetch(LAT, LON, max_age=60)).provider == "met-norway"
+    assert hosts(recorder) == ["api.open-meteo.com", "api.met.no"]  # the 429 was not retried
+    clock[0] += 61  # the forecast is older than 60 s; Open-Meteo is still paused
+    await weather_client.fetch(LAT, LON, max_age=60)
+    assert hosts(recorder)[2:] == ["api.met.no"]
+    clock[0] += 3600  # the hour is over: Open-Meteo is tried again
+    recorder.handler = by_host(lambda: httpx.Response(200, json=open_meteo_body()), lambda: httpx.Response(500))
+    assert (await weather_client.fetch(LAT, LON, max_age=60)).provider == "open-meteo"
+    assert hosts(recorder)[3:] == ["api.open-meteo.com"]
+
+
+async def test_forcing_met_norway_skips_open_meteo() -> None:
+    weather_client, recorder = client_with(by_host(lambda: httpx.Response(200, json=open_meteo_body()), lambda: httpx.Response(200, json=met_body())),
+                                           force_met_norway=True)
+    assert (await weather_client.fetch(LAT, LON)).provider == "met-norway"
+    assert hosts(recorder) == ["api.met.no"]
+    assert OpenMeteoClient().force_met_norway is False
+
+
+async def test_the_forecast_is_kept_in_the_database_across_restarts(session_factory) -> None:
+    store = DatabaseWeatherStore(session_factory)
+    fetched = datetime(2026, 11, 30, 2, 0, tzinfo=timezone.utc)
+    now = [fetched]
+
+    def restarted(handler):
+        """A new client (as after a restart: empty memory) on the same table."""
+        return client_with(handler, wall_clock=lambda: now[0], store=store)
+
+    first, recorder = restarted(by_host(lambda: httpx.Response(429), lambda: httpx.Response(200, json=met_body())))
+    saved = await first.forecast_or_last(LAT, LON, max_age=3600)
+    assert saved.provider == "met-norway"
+
+    now[0] = datetime(2026, 11, 30, 2, 59, tzinfo=timezone.utc)  # 59 minutes later: fresh, no call
+    second, recorder = restarted(lambda request: httpx.Response(500))
+    found = await second.forecast_or_last(LAT, LON, max_age=3600)
+    assert recorder.requests == [] and (found.provider, found.fetched_at, found.stale) == ("met-norway", fetched, False)
+    assert found.forecast == saved.forecast
+
+    now[0] = datetime(2026, 11, 30, 3, 1, tzinfo=timezone.utc)  # 61 minutes: fetched again; both fail
+    third, recorder = restarted(lambda request: httpx.Response(500))
+    stale = await third.forecast_or_last(LAT, LON, max_age=3600)
+    assert (stale.stale, stale.fetched_at, stale.provider) == (True, fetched, "met-norway") and len(recorder.requests) == 3
+    with pytest.raises(WeatherUnavailableError):  # without the fallback (the general weather, the memo)
+        await third.forecast(LAT, LON, max_age=3600)
+
+    now[0] = datetime(2026, 12, 1, 2, 1, tzinfo=timezone.utc)  # more than 24 hours old: not shown
+    fourth, _ = restarted(lambda request: httpx.Response(500))
+    with pytest.raises(WeatherUnavailableError):
+        await fourth.forecast_or_last(LAT, LON, max_age=3600)
+
+    # A new forecast replaces the row of the place.
+    fifth, _ = restarted(by_host(lambda: httpx.Response(200, json=open_meteo_body()), lambda: httpx.Response(500)))
+    assert (await fifth.forecast_or_last(LAT, LON, max_age=3600)).provider == "open-meteo"
+    reloaded = await store.load(OpenMeteoClient.location_key(LAT, LON))
+    assert reloaded is not None and reloaded.provider == "open-meteo" and reloaded.fetched_at == now[0]
+
+
+async def test_a_broken_table_does_not_break_the_forecast(caplog) -> None:
+    def broken():
+        raise RuntimeError("database is down")
+
+    weather_client, recorder = client_with(lambda request: httpx.Response(200, json=open_meteo_body()), store=DatabaseWeatherStore(broken))
+    with caplog.at_level("WARNING", logger="rag_backend.services.weather_cache"):
+        assert (await weather_client.forecast_or_last(LAT, LON, max_age=3600)).provider == "open-meteo"
+    assert len(recorder.requests) == 1
+    assert any("could not be read" in record.getMessage() for record in caplog.records)
+    assert any("could not be saved" in record.getMessage() for record in caplog.records)
 
 
 async def test_weather_notes_for_site_engineer_and_manager_only(client, people, weather) -> None:  # noqa: F811

@@ -13,12 +13,14 @@ from datetime import date
 
 import openpyxl
 import pytest
+from sqlalchemy import select
 
 from conftest import audit_log
+from rag_backend.database.models import StoredFile
 from rag_backend.services.boq import BoqItem
 from rag_backend.services.swa_excel import NO_TOTAL, SwaExcelError, activity_shares, build_content, read_swa_excel
 
-from test_daily_logbooks import model, project_id, storage, stored_files  # noqa: F401
+from test_daily_logbooks import model, project_id, storage  # noqa: F401
 from test_progress_api import progress_url, setup  # noqa: F401
 from test_project_members import people  # noqa: F401
 
@@ -340,12 +342,17 @@ async def test_a_saved_swa_opens_with_its_checks_and_items(client, people, setup
 async def test_the_swa_excel_is_kept_downloaded_and_removed_with_its_swa(client, people, setup, storage) -> None:  # noqa: F811
     project, _ = setup
     ana = people["headers"]["ana"]
-    swa_files = lambda: [path for path in stored_files(storage) if path.parent.name == "swa_upload"]  # noqa: E731 (not the PERT-CPM)
+    async def swa_files() -> list[str]:
+        """The upload ids of the stored SWA files (not the PERT-CPM)."""
+        async with storage.session_factory() as session:
+            keys = (await session.execute(select(StoredFile.storage_key).where(StoredFile.storage_key.like("swa_upload/%")))).scalars()
+            return [key.removeprefix("swa_upload/").removesuffix(".xlsx") for key in keys]
+
     content = monthly_workbook(MONTHS_BOOK[:1])
     preview = (await client.post(swa_url(project, "preview"), headers=ana, **upload_file(content))).json()
-    assert swa_files() == []  # a preview keeps nothing
+    assert await swa_files() == []  # a preview keeps nothing
     saved = (await client.post(swa_url(project), headers=ana, **upload_file(content, file_hash=preview["file_hash"]))).json()
-    assert saved["has_file"] is True and len(swa_files()) == 1
+    assert saved["has_file"] is True and await swa_files() == [saved["id"]]
 
     download = await client.get(swa_url(project, saved["id"], "file"), headers=ana)
     assert download.status_code == 200 and download.content == content
@@ -354,6 +361,6 @@ async def test_the_swa_excel_is_kept_downloaded_and_removed_with_its_swa(client,
 
     # Saved again for the same date: the new file replaces the old one.
     again = (await client.post(swa_url(project), headers=ana, **upload_file(content, file_hash=preview["file_hash"]))).json()
-    assert [path.stem for path in swa_files()] == [again["id"]]
+    assert await swa_files() == [again["id"]]
     assert (await client.delete(swa_url(project, again["id"]), headers=ana)).status_code == 200
-    assert swa_files() == []
+    assert await swa_files() == []

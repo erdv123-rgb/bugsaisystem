@@ -188,7 +188,7 @@ async def counts(session_factory) -> tuple[int, int]:
 
 async def test_the_manager_previews_the_baseline_and_nothing_is_saved(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await xlsx_project(client, people)
-    before_files = [hashlib.sha256(content).hexdigest() for content in stored(storage)]
+    before_files = [hashlib.sha256(content).hexdigest() for content in await stored(storage)]
     before_counts = await counts(session_factory)
 
     response = await client.post(import_url(project), headers=people["headers"]["ana"])
@@ -210,7 +210,7 @@ async def test_the_manager_previews_the_baseline_and_nothing_is_saved(client, pe
     # A preview only: the activities read at upload are unchanged, no new files or document
     # records, the stored file unchanged.
     assert await counts(session_factory) == before_counts == (4, 1)
-    assert [hashlib.sha256(content).hexdigest() for content in stored(storage)] == before_files
+    assert [hashlib.sha256(content).hexdigest() for content in await stored(storage)] == before_files
     activities = await client.get(f"/api/v1/projects/{project}/activities", headers=people["headers"]["ana"])
     assert [a["code"] for a in activities.json()["activities"]] == ["1.1", "1.2", "2.1", "2.2"]
 
@@ -218,7 +218,7 @@ async def test_the_manager_previews_the_baseline_and_nothing_is_saved(client, pe
 async def test_a_chosen_csv_file_is_previewed_without_being_stored(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await xlsx_project(client, people)
     before = await counts(session_factory)
-    files_before = len(stored(storage))
+    files_before = len(await stored(storage))
     content = b"Item No.,Work Description,No. of Days,Depends on\nA,Excavation,10,\nB,Footings,5,A\n"
     response = await client.post(import_url(project), headers=people["headers"]["ana"], files={"file": ("revised.csv", content)})
     assert response.status_code == 200, response.text
@@ -232,7 +232,7 @@ async def test_a_chosen_csv_file_is_previewed_without_being_stored(client, peopl
     assert body["critical_path"] == ["A", "B"]
     assert body["import_hash"] == hashlib.sha256(content).hexdigest()
     assert await counts(session_factory) == before
-    assert len(stored(storage)) == files_before
+    assert len(await stored(storage)) == files_before
 
 
 async def test_only_managers_may_import(client, people, storage) -> None:  # noqa: F811

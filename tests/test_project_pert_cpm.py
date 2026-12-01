@@ -11,6 +11,7 @@ from rag_backend.api import routes
 from rag_backend.database.models import DocumentMetadata
 from rag_backend.main import app
 from rag_backend.services.document_storage import DocumentStorage
+from test_project_documents import stored_files
 
 from conftest import RecordingProjectIndexer
 
@@ -22,8 +23,8 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 
 @pytest.fixture
-def storage(client, tmp_path):
-    files = DocumentStorage(tmp_path / "document-files")
+def storage(client, session_factory, tmp_path):
+    files = DocumentStorage(session_factory, legacy_root=tmp_path / "document-files")
     app.dependency_overrides[routes.get_document_storage] = lambda: files
     return files
 
@@ -75,7 +76,7 @@ async def test_upload_is_stored_unchanged_without_parsing_embedding_or_indexing(
         [document] = (await session.execute(select(DocumentMetadata))).scalars().all()
     assert document.document_type == "pert_cpm"
     assert str(document.project_id) == project_id
-    assert (storage.root / document.storage_key).read_bytes() == PDF
+    assert await storage.load(document.storage_key) == PDF
     assert no_ai_pipeline.synced == [project_id]  # the project's records are re-indexed
 
 
@@ -89,7 +90,7 @@ async def test_a_project_keeps_its_first_baseline(client, people, project_id, st
     async with session_factory() as session:
         documents = (await session.execute(select(DocumentMetadata))).scalars().all()
     assert [document.filename for document in documents] == ["pert-cpm.pdf"]
-    assert [path.read_bytes() for path in storage.root.rglob("*") if path.is_file()] == [PDF]
+    assert await stored_files(storage) == [PDF]
 
 
 async def test_the_projects_contractor_cannot_upload(client, people, project_id, storage) -> None:  # noqa: F811
@@ -97,7 +98,7 @@ async def test_the_projects_contractor_cannot_upload(client, people, project_id,
     response = await upload(client, people["headers"]["pedro"], project_id)
 
     assert response.status_code == 403
-    assert not storage.root.exists() or not any(path.is_file() for path in storage.root.rglob("*"))
+    assert await stored_files(storage) == []
 
 
 async def test_the_manager_uploads_to_the_chosen_project(client, people, project_id, storage, session_factory) -> None:  # noqa: F811

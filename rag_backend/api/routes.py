@@ -5,11 +5,12 @@ import hashlib
 import logging
 from functools import lru_cache
 from typing import Any, cast
+from urllib.parse import quote
 
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -344,7 +345,8 @@ from rag_backend.services.schedule_edit import NO_SCHEDULE_YET, EditedActivity, 
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
 from rag_backend.services.project_alerts import SLIPPAGE_TITLES, SevereWeather, severe_weather, slippage_alert_kind
 from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk, missing_project_data, weather_advisories
-from rag_backend.services.weather_service import CachedForecast, OpenMeteoClient, WeatherUnavailableError
+from rag_backend.services.weather_cache import DatabaseWeatherStore
+from rag_backend.services.weather_service import MET_NORWAY, CachedForecast, OpenMeteoClient, WeatherUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -375,14 +377,43 @@ def get_llm_service() -> GeminiChatService:
     return GeminiChatService()
 
 
-def get_document_storage() -> DocumentStorage:
-    return DocumentStorage(get_settings().document_storage_dir)
+def get_document_storage(
+    session_factory: async_sessionmaker[AsyncSession] = Depends(get_session_factory),
+) -> DocumentStorage:
+    """The stored_files table; files still in DOCUMENT_STORAGE_DIR (kept there before 0030) are read too."""
+    return DocumentStorage(session_factory, legacy_root=get_settings().document_storage_dir)
+
+
+def _stored_file_response(content: bytes, storage_key: str, filename: str, *, inline: bool = True) -> Response:
+    """A stored file, byte for byte, with the headers FileResponse sent when the files were on disk
+    (PDF and images open in the browser when inline; every other type is downloaded)."""
+    media_type = media_type_for(storage_key)
+    disposition = "inline" if inline and media_type in INLINE_MEDIA_TYPES else "attachment"
+    quoted = quote(filename)
+    disposition += f"; filename*=utf-8''{quoted}" if quoted != filename else f'; filename="{filename}"'
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": disposition, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
 
 
 # Shared so their caches (and Nominatim's 1-request-per-second spacing) cover every request.
+# The weather client keeps the last forecast per place in the weather_cache table too, so a
+# restart or a failed refresh still has one (services/weather_service.py).
 @lru_cache(maxsize=1)
 def get_weather_client() -> OpenMeteoClient:
-    return OpenMeteoClient(cache_seconds=get_settings().weather_cache_minutes * 60)
+    settings = get_settings()
+    return OpenMeteoClient(
+        cache_seconds=settings.weather_cache_minutes * 60,
+        store=DatabaseWeatherStore(get_session_factory()),
+        force_met_norway=settings.weather_force_met_norway,
+    )
+
+
+def _weather_source(provider: str) -> dict:
+    """The provider of a forecast and its CC BY 4.0 credit, for ProjectWeatherResponse."""
+    return {"provider": provider, "source": "MET Norway (CC BY 4.0)" if provider == MET_NORWAY else "Open-Meteo.com (CC BY 4.0)"}
 
 
 @lru_cache(maxsize=1)
@@ -1193,7 +1224,7 @@ async def delete_project(
     for document in documents:
         if document.storage_key:
             try:
-                await asyncio.to_thread(document_storage.delete, document.storage_key)
+                await document_storage.delete(document.storage_key)
             except Exception as error:
                 logger.warning("Stored file %s of deleted project %s could not be removed: %s", document.storage_key, code, error)
     index.changed(deleted_id)  # the project no longer exists: its records are removed
@@ -1465,7 +1496,7 @@ async def upload_project_document(
 
     file_id = uuid.uuid4()
     storage_key = f"{document_type}/{file_id}.{file_ext}"
-    await asyncio.to_thread(document_storage.save, storage_key, content)
+    await document_storage.save(storage_key, content)
     try:
         document = await documents.create_project_document(
             file_id=file_id,
@@ -1479,7 +1510,7 @@ async def upload_project_document(
     except Exception:
         # Never keep a stored file without its metadata row.
         await db_session.rollback()
-        await asyncio.to_thread(document_storage.delete, storage_key)
+        await document_storage.delete(storage_key)
         raise
     response = ProjectDocumentResponse(
         file_id=str(document.file_id),
@@ -1535,23 +1566,17 @@ async def get_pert_cpm_file(
     current_user: CurrentUser = Depends(require_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
-) -> FileResponse:
+) -> Response:
     """The project's original PERT-CPM file, byte for byte (PDF and images open in the browser)."""
     project = await _accessible_project(project_id, current_user, db_session)
     baseline = await DocumentMetadataRepository(db_session).get_project_document(project.id, PERT_CPM)
     if baseline is None or not baseline.storage_key:
         raise HTTPException(status_code=404, detail="This project has no PERT-CPM baseline yet.")
-    if not await asyncio.to_thread(document_storage.exists, baseline.storage_key):
+    content = await document_storage.load(baseline.storage_key)
+    if content is None:
         logger.error("Stored PERT-CPM file is missing for document %s", baseline.file_id)
         raise HTTPException(status_code=404, detail="The PERT-CPM file could not be found.")
-    media_type = media_type_for(baseline.storage_key)
-    return FileResponse(
-        document_storage.path(baseline.storage_key),
-        media_type=media_type,
-        filename=baseline.filename,
-        content_disposition_type="inline" if media_type in INLINE_MEDIA_TYPES else "attachment",
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
-    )
+    return _stored_file_response(content, baseline.storage_key, baseline.filename)
 
 
 # --- Project location and weather -------------------------------------------------------
@@ -1570,7 +1595,8 @@ async def get_project_weather(
     db_session: AsyncSession = Depends(get_db_session),
     weather_client: OpenMeteoClient = Depends(get_weather_client),
 ) -> ProjectWeatherResponse:
-    """The 7-day forecast at the project's coordinates (Open-Meteo), with weather notes."""
+    """The 7-day forecast at the project's coordinates (Open-Meteo, or MET Norway when it
+    fails), with weather notes."""
     project = await _accessible_project(project_id, current_user, db_session)
     if project.latitude is None or project.longitude is None:
         return ProjectWeatherResponse(status="no-coordinates")  # the weather service is not called
@@ -1603,6 +1629,7 @@ async def get_project_weather(
         missing_project_data=missing_project_data(bool(activities)) if show_notes else [],
         fetched_at=cached.fetched_at,
         stale=cached.stale,
+        **_weather_source(cached.provider),
     )
 
 
@@ -1740,7 +1767,7 @@ async def upload_pert_cpm_revision(
     number = await revisions.next_number(project.id)
     file_id = uuid.uuid4()
     storage_key = f"{PERT_CPM}/{file_id}.{file_ext}"
-    await asyncio.to_thread(document_storage.save, storage_key, content)
+    await document_storage.save(storage_key, content)
     document = DocumentMetadata(
         file_id=file_id, filename=filename, user_id=current_user.username, project_id=project.id,
         document_type=PERT_CPM, storage_key=storage_key, size_bytes=len(content),
@@ -1753,13 +1780,13 @@ async def upload_pert_cpm_revision(
         revision = await revisions.create(document, revision)
     except IntegrityError as error:
         # Nothing was saved, so the stored file goes too.
-        await asyncio.to_thread(document_storage.delete, storage_key)
+        await document_storage.delete(storage_key)
         if violates_unique(error, "uq_pert_cpm_revisions_project_number", "pert_cpm_revisions.project_id", "pert_cpm_revisions.revision_number"):
             raise HTTPException(status_code=409, detail="Another revision was uploaded at the same time. Please try again.") from None
         logger.error("Revision could not be saved for project %s: %s", project.id, error.orig)
         raise HTTPException(status_code=500, detail="The revision could not be uploaded.") from None
     except Exception:
-        await asyncio.to_thread(document_storage.delete, storage_key)
+        await document_storage.delete(storage_key)
         raise
     await db_session.refresh(document)
     await audit.record(
@@ -1776,23 +1803,17 @@ async def get_pert_cpm_revision_file(
     current_user: CurrentUser = Depends(require_workspace_user),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
-) -> FileResponse:
+) -> Response:
     project = await _accessible_project(project_id, current_user, db_session)
     found = await PertCpmRevisionRepository(db_session).get(project.id, revision_id)
     if found is None or not found[1].storage_key:
         raise HTTPException(status_code=404, detail="Revision not found.")
     document = found[1]
-    if not await asyncio.to_thread(document_storage.exists, document.storage_key):
+    content = await document_storage.load(document.storage_key)
+    if content is None:
         logger.error("Stored PERT-CPM revision file is missing for document %s", document.file_id)
         raise HTTPException(status_code=404, detail="The revision file could not be found.")
-    media_type = media_type_for(document.storage_key)
-    return FileResponse(
-        document_storage.path(document.storage_key),
-        media_type=media_type,
-        filename=document.filename,
-        content_disposition_type="inline" if media_type in INLINE_MEDIA_TYPES else "attachment",
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
-    )
+    return _stored_file_response(content, document.storage_key, document.filename)
 
 
 @router.post("/projects/{project_id}/pert-cpm/revisions/{revision_id}/review", response_model=PertCpmRevisionResponse)
@@ -2611,9 +2632,9 @@ async def _delete_swa_file(storage: DocumentStorage, upload_storage_key: str | N
     """The SWA's stored Excel goes with it (a file already missing is fine)."""
     if upload_storage_key:
         try:
-            await asyncio.to_thread(storage.delete, upload_storage_key)
-        except OSError:
-            logger.warning("The stored SWA file %s could not be deleted", upload_storage_key)
+            await storage.delete(upload_storage_key)
+        except Exception as error:
+            logger.warning("The stored SWA file %s could not be deleted: %s", upload_storage_key, error)
 
 
 @router.get("/projects/{project_id}/swa")
@@ -2682,7 +2703,7 @@ async def save_swa_upload(
     # The Excel file is kept (downloaded again from the list); never a stored file without its row.
     upload_id = uuid.uuid4()
     storage_key = f"{SWA_STORAGE}/{upload_id}.xlsx"
-    await asyncio.to_thread(document_storage.save, storage_key, file_bytes)
+    await document_storage.save(storage_key, file_bytes)
     try:
         upload = await repository.add(
             SwaUpload(
@@ -2739,7 +2760,7 @@ async def download_swa_file(
     current_user: CurrentUser = Depends(require_swa_uploader),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
-) -> FileResponse:
+) -> Response:
     """The SWA's original Excel file, byte for byte (downloaded)."""
     project = await _accessible_project(project_id, current_user, db_session)
     upload = await SwaUploadRepository(db_session).get(project.id, upload_id)
@@ -2747,13 +2768,11 @@ async def download_swa_file(
         raise HTTPException(status_code=404, detail=SWA_NOT_FOUND)
     if not upload.storage_key:
         raise HTTPException(status_code=404, detail="This SWA was uploaded before the files were kept: upload it again to keep its Excel file.")
-    if not await asyncio.to_thread(document_storage.exists, upload.storage_key):
+    content = await document_storage.load(upload.storage_key)
+    if content is None:
         logger.error("Stored SWA file is missing for upload %s", upload.id)
         raise HTTPException(status_code=404, detail="The SWA's Excel file could not be found.")
-    return FileResponse(
-        document_storage.path(upload.storage_key), media_type=media_type_for(upload.storage_key), filename=upload.filename,
-        content_disposition_type="attachment", headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
-    )
+    return _stored_file_response(content, upload.storage_key, upload.filename, inline=False)
 
 
 @router.delete("/projects/{project_id}/swa/{upload_id}")
@@ -3135,14 +3154,15 @@ async def get_general_weather(
     weather_client: OpenMeteoClient = Depends(get_weather_client),
 ) -> ProjectWeatherResponse:
     try:
-        forecast = await weather_client.forecast(latitude, longitude)
+        cached = await weather_client.fetch(latitude, longitude)
     except WeatherUnavailableError as error:
         logger.warning("General weather unavailable: %s", error)
         raise HTTPException(status_code=503, detail="The weather forecast could not be loaded right now. Please try again later.") from None
+    forecast = cached.forecast
     return ProjectWeatherResponse(
         status="ok", latitude=round(latitude, 4), longitude=round(longitude, 4), timezone=forecast.timezone,
         units=forecast.units, current=asdict(forecast.current) if forecast.current else None,
-        daily=[asdict(day) for day in forecast.daily],
+        daily=[asdict(day) for day in forecast.daily], **_weather_source(cached.provider),
     )
 
 
@@ -3393,13 +3413,13 @@ async def _import_source(
     if file is not None:
         filename, _, content = await _read_valid_upload(file)
         return "upload", filename, content
-    if not baseline.storage_key or not await asyncio.to_thread(document_storage.exists, baseline.storage_key):
+    content = await document_storage.load(baseline.storage_key) if baseline.storage_key else None
+    if content is None:
         logger.error("Stored PERT-CPM file is missing for document %s", baseline.file_id)
         raise HTTPException(status_code=404, detail="The PERT-CPM file could not be found.")
-    path = document_storage.path(baseline.storage_key)
-    if (await asyncio.to_thread(lambda: path.stat().st_size)) > MAX_IMPORT_BYTES:
+    if len(content) > MAX_IMPORT_BYTES:
         raise HTTPException(status_code=422, detail=f"The file is too large to import ({MAX_IMPORT_BYTES // (1024 * 1024)} MB at most).")
-    return "baseline", baseline.filename, await asyncio.to_thread(path.read_bytes)
+    return "baseline", baseline.filename, content
 
 
 async def _read_schedule(project: Project, filename: str, content: bytes) -> tuple[ImportedTable, ImportedSchedule]:
@@ -3469,7 +3489,7 @@ async def create_project_from_pert_cpm(
 
     file_id = uuid.uuid4()
     storage_key = f"{PERT_CPM}/{file_id}.{file_ext}"
-    await asyncio.to_thread(document_storage.save, storage_key, content)
+    await document_storage.save(storage_key, content)
     document = DocumentMetadata(
         file_id=file_id,
         filename=filename,
@@ -3494,11 +3514,11 @@ async def create_project_from_pert_cpm(
     except IntegrityError as error:
         # Nothing was saved (for example another project took the code meanwhile), so drop the file too.
         await db_session.rollback()
-        await asyncio.to_thread(document_storage.delete, storage_key)
+        await document_storage.delete(storage_key)
         raise _project_create_error(error) from None
     except Exception:
         await db_session.rollback()
-        await asyncio.to_thread(document_storage.delete, storage_key)
+        await document_storage.delete(storage_key)
         raise
 
     await db_session.refresh(document)
@@ -3641,7 +3661,7 @@ async def upload_daily_logbook(
     # 2. Store the original scan, then the logbook and its scan's row in one commit.
     file_id = uuid.uuid4()
     storage_key = f"{DAILY_LOGBOOK}/{file_id}.{file_ext}"
-    await asyncio.to_thread(document_storage.save, storage_key, content)
+    await document_storage.save(storage_key, content)
     document = DocumentMetadata(
         file_id=file_id, filename=filename, user_id=current_user.username, project_id=project.id,
         document_type=DAILY_LOGBOOK, storage_key=storage_key, size_bytes=len(content),
@@ -3654,7 +3674,7 @@ async def upload_daily_logbook(
     try:
         logbook = await logbooks.create(document, logbook, replacing=existing)
     except (IntegrityError, LookupError) as error:
-        await asyncio.to_thread(document_storage.delete, storage_key)
+        await document_storage.delete(storage_key)
         same_day = isinstance(error, LookupError) or violates_unique(
             error, "uq_daily_logbooks_project_date", "daily_logbooks.project_id", "daily_logbooks.log_date"
         )
@@ -3663,10 +3683,10 @@ async def upload_daily_logbook(
         logger.error("Logbook for project %s on %s could not be saved: %s", project.id, day, error.orig)
         raise HTTPException(status_code=500, detail="The logbook could not be saved.") from None
     except Exception:
-        await asyncio.to_thread(document_storage.delete, storage_key)
+        await document_storage.delete(storage_key)
         raise
     if existing is not None and existing[1].storage_key:
-        await asyncio.to_thread(document_storage.delete, existing[1].storage_key)  # the replaced draft's scan
+        await document_storage.delete(existing[1].storage_key)  # the replaced draft's scan
     await db_session.refresh(document)
     return _logbook_response(logbook, document)
 
@@ -3698,20 +3718,14 @@ async def get_daily_logbook_file(
     current_user: CurrentUser = Depends(require_logbook_viewer),
     db_session: AsyncSession = Depends(get_db_session),
     document_storage: DocumentStorage = Depends(get_document_storage),
-) -> FileResponse:
+) -> Response:
     """The original scan, byte for byte (PDF and images open in the browser)."""
     _, document = await _project_logbook(project_id, logbook_id, current_user, db_session)
-    if not document.storage_key or not await asyncio.to_thread(document_storage.exists, document.storage_key):
+    content = await document_storage.load(document.storage_key) if document.storage_key else None
+    if content is None:
         logger.error("Stored logbook scan is missing for document %s", document.file_id)
         raise HTTPException(status_code=404, detail="The logbook scan could not be found.")
-    media_type = media_type_for(document.storage_key)
-    return FileResponse(
-        document_storage.path(document.storage_key),
-        media_type=media_type,
-        filename=document.filename,
-        content_disposition_type="inline" if media_type in INLINE_MEDIA_TYPES else "attachment",
-        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
-    )
+    return _stored_file_response(content, document.storage_key, document.filename)
 
 
 async def _save_logbook_review(
@@ -3805,7 +3819,7 @@ async def delete_daily_logbook(
     if logbook.status == "verified" or not await DailyLogbookRepository(db_session).delete_draft(logbook):
         raise locked
     if document.storage_key:
-        await asyncio.to_thread(document_storage.delete, document.storage_key)
+        await document_storage.delete(document.storage_key)
     return DeletedLogbookResponse(deleted=str(logbook_id))
 
 

@@ -2,7 +2,7 @@ import { formatProjectDate } from "@/lib/project-home";
 import { describeWeatherCode, forecastDayLabel, weatherIcon, withUnit } from "@/lib/weather";
 import type { ProjectForecast } from "@/lib/weather";
 
-// Current weather and the 7-day forecast from the backend (Open-Meteo), shown the same way
+// Current weather and the 7-day forecast from the backend (Open-Meteo or MET Norway), shown the same way
 // for a project's site and for the general weather on the main dashboard. Values missing
 // from the forecast are shown as "—", never filled in.
 export default function ForecastDetails({ weather }: { weather: ProjectForecast }) {
@@ -54,8 +54,12 @@ export default function ForecastDetails({ weather }: { weather: ProjectForecast 
         </tbody>
       </table>
       <p className="pd-card-note">
-        A forecast, not a guarantee. Rain is the day&apos;s total; wind is the day&apos;s maximum at 10 m. Weather data by{" "}
-        <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).
+        A forecast, not a guarantee. Rain is the day&apos;s total; wind is the day&apos;s maximum at 10 m.{" "}
+        {weather.provider === "met-norway" ? (
+          <>Weather data: <a href="https://www.met.no/en" target="_blank" rel="noopener">MET Norway</a> (CC BY 4.0).</>
+        ) : (
+          <>Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0).</>
+        )}
       </p>
     </>
   );

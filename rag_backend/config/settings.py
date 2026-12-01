@@ -109,7 +109,8 @@ class Settings(BaseSettings):
     allowed_file_types: str = Field(
         default="pdf,docx,doc,txt,pptx,xlsx,csv,jpg,jpeg,png", alias="ALLOWED_FILE_TYPES"
     )
-    # Where uploaded project files are stored; in Docker, the document_files volume (/app/storage/documents).
+    # Where uploaded project files were stored before migration 0030 (now the stored_files table); still
+    # read as a fallback, and copied into the table when opened. In Docker, the document_files volume.
     document_storage_dir: str = Field(default="storage/documents", alias="DOCUMENT_STORAGE_DIR")
 
     # Project map and weather (Open-Meteo, Nominatim; no API keys). Nominatim requires an identifying
@@ -117,9 +118,11 @@ class Settings(BaseSettings):
     geocoding_user_agent: str = Field(
         default="ConstructionManagementSystem/1.0 (thesis project)", alias="GEOCODING_USER_AGENT"
     )
-    weather_cache_minutes: int = Field(default=10, ge=1, le=180, alias="WEATHER_CACHE_MINUTES")
+    weather_cache_minutes: int = Field(default=60, ge=1, le=180, alias="WEATHER_CACHE_MINUTES")
     # The dashboard Alerts check every project's forecast, so they accept an older one.
     weather_alert_cache_minutes: int = Field(default=60, ge=1, le=360, alias="WEATHER_ALERT_CACHE_MINUTES")
+    # For testing the fallback only: skip Open-Meteo and always use MET Norway. Keep it false.
+    weather_force_met_norway: bool = Field(default=False, alias="WEATHER_FORCE_MET_NORWAY")
 
     @field_validator("app_env")
     @classmethod

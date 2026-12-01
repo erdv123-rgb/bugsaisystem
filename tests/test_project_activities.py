@@ -21,7 +21,7 @@ from rag_backend.services.pert_cpm import ScheduleError, ScheduleInput, compute_
 from rag_backend.services.progress import PlannedActivity, planned_percent
 
 from schedule_files import activities_url, import_url, save_schedule, schedule_csv
-from test_pert_cpm_submission import DETAILS, PDF, storage, submit  # noqa: F401
+from test_pert_cpm_submission import DETAILS, PDF, storage, stored, submit  # noqa: F401
 from test_project_members import create_project, people  # noqa: F401
 from test_schedule_build import bar_chart_workbook
 
@@ -318,14 +318,14 @@ async def test_an_uploaded_pert_cpm_file_is_required_first(client, people, stora
 
 async def test_the_original_file_and_other_records_are_untouched(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await manager_project(client, people)
-    files_before = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in storage.root.rglob("*") if path.is_file()}
+    files_before = {hashlib.sha256(content).hexdigest() for content in await stored(storage)}
     records_before = await other_records(session_factory)
     detail_before = (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])).json()
 
     assert (await save(client, people["headers"]["ana"], project)).status_code == 200
     assert (await save(client, people["headers"]["ana"], project, ACTIVITIES[:2])).status_code == 200
 
-    files_after = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in storage.root.rglob("*") if path.is_file()}
+    files_after = {hashlib.sha256(content).hexdigest() for content in await stored(storage)}
     assert files_after == files_before
     assert await other_records(session_factory) == records_before
     assert (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["ana"])).json() == detail_before

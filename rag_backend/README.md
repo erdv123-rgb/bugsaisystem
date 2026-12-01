@@ -23,7 +23,7 @@ Details: "Roles" below and `rag_backend/services/roles.py`.
 ```text
 Browser ──► Next.js 16 (pages + server-side API routes) ──► FastAPI backend
                                                               ├── PostgreSQL  (users, projects, schedules, logbooks, progress, letters, ...)
-                                                              ├── Files       (original PERT-CPM files, logbook scans; DOCUMENT_STORAGE_DIR)
+                                                              ├── Files       (original PERT-CPM files, logbook scans, SWA files; stored_files table)
                                                               ├── Qdrant      (the project records index, Stage 3)
                                                               └── External APIs: Gemini (logbook reading, line matching, memoranda, embeddings),
                                                                   Cohere (rerank), Open-Meteo, Nominatim
@@ -422,14 +422,16 @@ Each upload is checked on the backend:
   unsafe characters, and the name may be at most 255 characters.
 
 Every upload is first validated from a randomly named temporary file (`file_validation.py`).
-Project files (the PERT-CPM baseline and revisions, Daily Logbook scans) are then stored
-unchanged by `services/document_storage.py` under `DOCUMENT_STORAGE_DIR`, named by keys the
-backend builds (`<document type>/<file id>.<extension>`), never by the uploaded name. Each file
-is written to a temporary file and then renamed, so a partial file is never kept. In Docker the
-folder is the persistent `document_files` volume (`/app/storage/documents`). Outside Docker it
-is `storage/documents` by default. The files are served only through the project endpoints,
-to the roles allowed to open them, and are removed only with their project (or an unverified
-logbook's scan with that logbook).
+Project files (the PERT-CPM baseline and revisions, Daily Logbook scans, SWA Excel files) are
+then stored unchanged by `services/document_storage.py` in the `stored_files` table (migration
+0030), named by keys the backend builds (`<document type>/<file id>.<extension>`), never by the
+uploaded name. They are in the database so they survive restarts and redeploys of a host without
+a lasting disk (Render free empties its disk on every restart). Before 0030 they were written to
+`DOCUMENT_STORAGE_DIR` (in Docker the `document_files` volume, `/app/storage/documents`); a file
+still there and not yet in the table is read from there and copied into the table the first time
+it is opened, so nothing has to be copied by hand. The files are served only through the project
+endpoints, to the roles allowed to open them, and are removed only with their project (or an
+unverified logbook's scan with that logbook).
 
 ## API endpoints (backend, all under `/api/v1`, all require `X-API-Key` when set)
 
@@ -837,7 +839,7 @@ stored (`services/project_alerts.py`); the contractors' Notifications stay the h
   progress card's own figures as of today, with planned %, actual % (the latest SWA's),
   slippage, the latest SWA's date (`latest_swa_date`; the Note says when there is no SWA yet)
   and the latest verified logbook date.
-- **Severe weather** from the project's 7-day Open-Meteo forecast (PAGASA categories):
+- **Severe weather** from the project's 7-day forecast (Open-Meteo, or MET Norway; PAGASA categories):
   `weather_storm` at sustained wind >= 62 km/h, gusts >= 89 km/h, rain >= 50 mm in the day, or a
   thunderstorm (codes 95/96/99) with >= 20 mm rain or gusts >= 62 km/h; `weather_heat` at a
   feels-like high (apparent temperature) >= 42 °C, or a high >= 38 °C when the forecast has no
@@ -849,6 +851,31 @@ alerts. Forecasts are fetched by the backend only: one per location (projects at
 share it), at most 4 at once, reused for up to `WEATHER_ALERT_CACHE_MINUTES` (60); a failed fetch
 falls back to the last forecast (marked with its time), else the project is listed in
 `weather_unavailable` and its other alerts still load.
+
+### Weather providers and the weather_cache table (`services/weather_service.py`, `services/weather_cache.py`)
+
+The project page, the general weather, the Daily Weather Report and the Alerts share one weather
+client. A place is the latitude/longitude rounded to 2 decimals (about 1 km).
+
+1. A forecast fetched less than the cache time ago (`WEATHER_CACHE_MINUTES`, 60, for the pages;
+   `WEATHER_ALERT_CACHE_MINUTES`, 60, for the Alerts) comes from memory or the `weather_cache`
+   table (migration 0029), with no external call. The table survives restarts and redeploys.
+2. Otherwise Open-Meteo is called. A timeout, connection error or 5xx is retried once after 1 s
+   (8 s per request). A **429** (Open-Meteo's daily limit per IP, which other apps on a shared cloud
+   IP such as Render's can use up) is not retried: Open-Meteo is skipped for 1 hour.
+3. If Open-Meteo fails or is skipped, MET Norway's Locationforecast 2.0 (`api.met.no`, no key,
+   User-Agent `BugsAI/1.0 https://github.com/erdv123-rgb/bugsaisystem`) is called once. Its UTC
+   timeseries is normalized to the same forecast: Manila days, wind in km/h, MET symbols as WMO
+   codes (any thunder symbol = 95), hourly rain in the working hours for the PAGASA heavy-rain note
+   (hourly steps cover about the first 2-3 days; later days use the daily 20 mm rule), no
+   feels-like temperature (the heat alert then uses the actual high). Rain of a 6-hour step counts
+   on the Manila day it starts.
+4. The forecast is saved to memory and the table with its provider and fetch time.
+5. If both fail, the last saved forecast up to 24 hours old is shown with `stale: true` and its
+   `fetched_at` ("Last updated ..." on the page); with none, 503.
+
+`ProjectWeatherResponse.provider` is `open-meteo` or `met-norway`, and the page credits the provider
+shown (both CC BY 4.0). Every failed request is logged at WARNING with its cause; cache hits at DEBUG.
 
 ## Project knowledge index and retriever (Stage 3)
 

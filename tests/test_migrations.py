@@ -208,10 +208,30 @@ def test_0027_follows_0026_and_keeps_the_swa_file() -> None:
     assert len(migration.revision) <= 32
 
 
-def test_0028_is_the_only_head() -> None:
+def test_0029_follows_0028_and_matches_the_weather_cache_model() -> None:
+    from rag_backend.database.models import WeatherCache
+
+    migration = load("0029_weather_cache.py")
+    assert migration.down_revision == load("0028_project_creator_members.py").revision
+    assert len(migration.revision) <= 32
+    assert {c.name for c in WeatherCache.__table__.c} == {"location_key", "latitude", "longitude", "provider", "payload", "fetched_at"}
+    assert not any(column.nullable for column in WeatherCache.__table__.c)
+
+
+def test_0030_follows_0029_and_matches_the_stored_file_model() -> None:
+    from rag_backend.database.models import StoredFile
+
+    migration = load("0030_stored_files.py")
+    assert migration.down_revision == load("0029_weather_cache.py").revision
+    assert len(migration.revision) <= 32
+    assert {c.name for c in StoredFile.__table__.c} == {"storage_key", "content", "size_bytes", "created_at"}
+    assert not any(column.nullable for column in StoredFile.__table__.c)
+
+
+def test_0030_is_the_only_head() -> None:
     revisions = {}
     for path in VERSIONS.glob("*.py"):
         module = load(path.name)
         revisions[module.revision] = module.down_revision
     heads = set(revisions) - set(revisions.values())
-    assert heads == {"0028_project_creator_members"}
+    assert heads == {"0030_stored_files"}

@@ -69,7 +69,7 @@ async def test_deleting_a_contractor_keeps_the_letter_and_the_project(client, pe
 
 async def test_deleting_the_manager_keeps_the_projects_they_created(client, people, storage, session_factory) -> None:  # noqa: F811
     project = await project_with_history(client, people, session_factory)
-    files_before = stored(storage)
+    files_before = await stored(storage)
 
     response = await delete_user(client, people["headers"]["maria"], "ana")
     assert response.status_code == 200, response.text
@@ -81,7 +81,7 @@ async def test_deleting_the_manager_keeps_the_projects_they_created(client, peop
         letter = (await session.execute(select(ProjectLetter))).scalar_one()
     assert str(baseline.project_id) == project and baseline.user_id == "ana"
     assert letter.sender_username == "ana" and letter.recipient_username == "pedro"
-    assert stored(storage) == files_before == [PDF]
+    assert await stored(storage) == files_before == [PDF]
     # The project's members still open it.
     assert (await client.get(f"/api/v1/projects/{project}", headers=people["headers"]["juan"])).status_code == 200
 

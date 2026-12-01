@@ -29,7 +29,7 @@ DOCUMENTS_COLLECTION = "documents"
 
 def upgrade() -> None:
     from rag_backend.config.settings import get_settings
-    from rag_backend.services.document_storage import DocumentStorage
+    from rag_backend.services.document_storage import DiskDocumentStorage  # files were on disk until 0030
 
     connection = op.get_bind()
     rows = connection.execute(
@@ -50,7 +50,7 @@ def upgrade() -> None:
     ).all()
     if used:
         raise RuntimeError(f"Personal documents used by project data, nothing deleted: {[str(r.file_id) for r in used]}")
-    storage = DocumentStorage(get_settings().document_storage_dir)
+    storage = DiskDocumentStorage(get_settings().document_storage_dir)
     for row in rows:
         if row.storage_key:
             storage.delete(row.storage_key)

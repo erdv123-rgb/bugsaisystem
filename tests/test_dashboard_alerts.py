@@ -174,7 +174,9 @@ async def test_a_forecast_is_reused_up_to_its_max_age_and_the_last_one_kept_on_f
     recorder.handler = lambda request: httpx.Response(502)
     stale = await client.forecast_or_last(LAT, LON, max_age=3600)
     assert (stale.stale, stale.forecast, stale.fetched_at) == (True, first.forecast, datetime(2026, 11, 17, 1, 0, tzinfo=timezone.utc))
-    assert len(recorder.requests) == 3  # the failed refresh was tried twice (one retry on 5xx)
+    # The failed refresh: Open-Meteo twice (one retry on 5xx), then MET Norway once.
+    assert len(recorder.requests) == 4
+    assert [request.url.host for request in recorder.requests[1:]] == ["api.open-meteo.com", "api.open-meteo.com", "api.met.no"]
     with pytest.raises(WeatherUnavailableError):  # the project page never gets an old one
         await client.forecast(LAT, LON)
     with pytest.raises(WeatherUnavailableError):  # no forecast at all for another place

@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     JSON,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -824,3 +825,31 @@ class LogbookLineMatch(Base):
     decision: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
     decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WeatherCache(Base):
+    """The last forecast fetched for a place (services/weather_cache.py), so a restart or a failed
+    refresh still has one to show. Not project data: every project at the same place (latitude and
+    longitude rounded to 2 decimals) shares the row; payload is the normalized forecast."""
+
+    __tablename__ = "weather_cache"
+
+    location_key: Mapped[str] = mapped_column(String(32), primary_key=True)  # e.g. "8.96,125.6"
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)  # "open-meteo" or "met-norway"
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class StoredFile(Base):
+    """The bytes of an uploaded original file (services/document_storage.py): PERT-CPM files, logbook
+    scans and SWA Excel files, by the storage_key their own row holds ("daily_logbook/<id>.pdf").
+    Kept in the database so they survive restarts and redeploys of a server without a lasting disk."""
+
+    __tablename__ = "stored_files"
+
+    storage_key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False)

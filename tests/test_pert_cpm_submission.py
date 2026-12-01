@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import func, select, text
 
 from rag_backend.api import routes
-from rag_backend.database.models import DocumentMetadata, Project, ProjectMember
+from rag_backend.database.models import DocumentMetadata, Project, ProjectMember, StoredFile
 from rag_backend.database.repositories import ProjectRepository
 from rag_backend.main import app
 from rag_backend.services.document_storage import DocumentStorage
@@ -28,8 +28,8 @@ DETAILS = {
 
 
 @pytest.fixture
-def storage(client, tmp_path):
-    files = DocumentStorage(tmp_path / "document-files")
+def storage(client, session_factory, tmp_path):
+    files = DocumentStorage(session_factory, legacy_root=tmp_path / "document-files")
     app.dependency_overrides[routes.get_document_storage] = lambda: files
     return files
 
@@ -60,8 +60,10 @@ async def counts(session_factory) -> tuple[int, int, int]:
         return tuple([(await total(model)).scalar_one() for model in (Project, ProjectMember, DocumentMetadata)])
 
 
-def stored(storage: DocumentStorage) -> list[bytes]:
-    return [path.read_bytes() for path in storage.root.rglob("*") if path.is_file()] if storage.root.exists() else []
+async def stored(storage: DocumentStorage) -> list[bytes]:
+    """The contents of the stored files (the stored_files table), oldest first."""
+    async with storage.session_factory() as session:
+        return list((await session.execute(select(StoredFile.content).order_by(StoredFile.created_at))).scalars())
 
 
 async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, storage, no_ai_pipeline, vector_store, session_factory) -> None:  # noqa: F811
@@ -88,7 +90,7 @@ async def test_a_manager_creates_a_project_with_its_pert_cpm(client, people, sto
     # The creating manager is the first member (saved with the project); the others are added afterwards.
     assert [(member.project_id, str(member.user_id)) for member in members] == [(project.id, people["ids"]["ana"])]
     assert document.project_id == project.id and document.document_type == "pert_cpm"
-    assert stored(storage) == [PDF]  # original file, unchanged
+    assert await stored(storage) == [PDF]  # original file, unchanged
     assert no_ai_pipeline.synced == [body["id"]]  # the project's records are re-indexed
     assert await audit_log(session_factory, "project_created", "pert_cpm_uploaded") == [
         ("project_created", "ana", body["id"], {"project_code": "PRJ-PERT-1"}),
@@ -151,7 +153,7 @@ async def test_duplicate_project_code_is_rejected_without_changes(client, people
     assert second.status_code == 409
     assert second.json()["detail"] == "A project with this project code already exists."
     assert await counts(session_factory) == (1, 1, 1)  # project, its creator's membership, baseline
-    assert stored(storage) == [PDF]
+    assert await stored(storage) == [PDF]
     assert (await client.get(f"/api/v1/projects/{first.json()['id']}", headers=people["headers"]["ana"])).json()["name"] == DETAILS["name"]
 
 
@@ -167,12 +169,12 @@ async def test_code_taken_at_the_last_moment_leaves_nothing_behind(client, peopl
 
     assert response.status_code == 409
     assert await counts(session_factory) == (1, 1, 1)  # project, its creator's membership, baseline
-    assert stored(storage) == [PDF]  # the second file was removed again
+    assert await stored(storage) == [PDF]  # the second file was removed again
 
 
 async def test_storage_failure_creates_no_project(client, people, storage, session_factory, monkeypatch) -> None:  # noqa: F811
-    def broken(self, key, content):
-        raise OSError("disk full")
+    async def broken(self, key, content):
+        raise OSError("database full")
 
     monkeypatch.setattr(DocumentStorage, "save", broken)
     response = await submit(client, people["headers"]["ana"])
@@ -195,7 +197,7 @@ async def test_invalid_project_details_create_nothing(client, people, storage, s
     assert response.status_code == 422
     assert isinstance(response.json()["detail"], list)
     assert await counts(session_factory) == (0, 0, 0)
-    assert stored(storage) == []
+    assert await stored(storage) == []
 
 
 @pytest.mark.parametrize(
@@ -207,7 +209,7 @@ async def test_invalid_file_creates_nothing(client, people, storage, session_fac
     response = await submit(client, people["headers"]["ana"], filename=filename, content=content)
     assert response.status_code == status
     assert await counts(session_factory) == (0, 0, 0)
-    assert stored(storage) == []
+    assert await stored(storage) == []
 
 
 async def test_file_is_required(client, people, storage, session_factory) -> None:  # noqa: F811

@@ -91,7 +91,18 @@ describe("weather forecast from the backend (Open-Meteo at the project's coordin
     assert.match(card, /\{lastUpdated && <p className="pd-card-sub">\{lastUpdated\}<\/p>\}/);
   });
 
-  it("waits longer than the backend's request, retry and pause (2 x 12 s + 1 s)", () => {
+  it("keeps who gave the forecast and credits MET Norway when it is the provider", () => {
+    assert.equal(parseProjectWeather({ ...BACKEND_FORECAST, provider: "met-norway" }).provider, "met-norway");
+    // Older answers, and anything else, are Open-Meteo's.
+    assert.equal(parseProjectWeather(BACKEND_FORECAST).provider, "open-meteo");
+    assert.equal(parseProjectWeather({ ...BACKEND_FORECAST, provider: "elsewhere" }).provider, "open-meteo");
+    const details = source("src/components/ForecastDetails.tsx");
+    assert.match(details, /weather\.provider === "met-norway"/);
+    assert.match(details, /Weather data: <a href="https:\/\/www\.met\.no\/en"[^>]*>MET Norway<\/a> \(CC BY 4\.0\)/);
+    assert.match(details, /Weather data by <a href="https:\/\/open-meteo\.com\/"[^>]*>Open-Meteo\.com<\/a> \(CC BY 4\.0\)/);
+  });
+
+  it("waits longer than the backend's requests (two 8 s Open-Meteo requests, 1 s pause, one 8 s MET Norway request)", () => {
     assert.match(source("src/lib/projects.ts"), /\/weather`, \{\}, \{ timeoutMs: 30_000 \}\)/);
     assert.match(source("src/app/api/weather/route.ts"), /\{ timeoutMs: 30_000 \}\)/);
   });
@@ -124,7 +135,7 @@ describe("weather forecast from the backend (Open-Meteo at the project's coordin
     const forecast = source("src/components/ForecastDetails.tsx");
     assert.match(forecast, /<table className="pd-forecast">/);
     assert.match(forecast, /day\.precipitation_probability_max !== null/);
-    assert.match(forecast, /Weather data by\{" "\}\s*<a href="https:\/\/open-meteo\.com\/"/);
+    assert.match(forecast, /Weather data by <a href="https:\/\/open-meteo\.com\/"/);
     assert.match(forecast, /A forecast, not a guarantee\./);
     const card = source("src/components/ProjectWeather.tsx");
     assert.match(card, /<ForecastDetails weather=\{weather\} \/>/);

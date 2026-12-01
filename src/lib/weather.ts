@@ -1,6 +1,6 @@
 // The project's 7-day weather forecast, as returned by the backend
-// (GET /api/v1/projects/{id}/weather, which calls Open-Meteo at the PROJECT's stored
-// coordinates, never the user's location). No framework imports, so the labels and the
+// (GET /api/v1/projects/{id}/weather, which calls Open-Meteo, or MET Norway when it fails, at
+// the PROJECT's stored coordinates, never the user's location). No framework imports, so the labels and the
 // response check are unit-tested.
 
 export type WeatherUnits = { temperature: string; precipitation: string; precipitation_probability: string; wind_speed: string };
@@ -57,7 +57,11 @@ export type ProjectForecast = {
   fetched_at: string | null;
   /** True when the latest refresh failed and this is the last forecast fetched. */
   stale: boolean;
+  /** Who gave the forecast (credited under the table): Open-Meteo, or MET Norway when it failed. */
+  provider: WeatherProvider;
 };
+
+export type WeatherProvider = "open-meteo" | "met-norway";
 
 export type ProjectWeather = ProjectForecast | { status: "no-coordinates" } | { status: "unavailable"; message: string };
 
@@ -111,6 +115,7 @@ export function parseProjectWeather(data: unknown): ProjectWeather {
     missing_project_data: Array.isArray(body.missing_project_data) ? body.missing_project_data : [],
     fetched_at: typeof body.fetched_at === "string" && !Number.isNaN(Date.parse(body.fetched_at)) ? body.fetched_at : null,
     stale: body.stale === true,
+    provider: body.provider === "met-norway" ? "met-norway" : "open-meteo",
   };
 }
 
