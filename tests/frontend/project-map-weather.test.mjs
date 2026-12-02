@@ -14,7 +14,7 @@ import {
   pickedCoordinates,
   roundCoordinates,
 } from "../../src/lib/project-location.ts";
-import { describeWeatherCode, forecastDayLabel, lastUpdatedLabel, parseProjectWeather, WEATHER_UNAVAILABLE, weatherIcon, withUnit } from "../../src/lib/weather.ts";
+import { clockTime, describeWeatherCode, forecastDayLabel, lastUpdatedLabel, parseProjectWeather, timeZoneLabel, WEATHER_UNAVAILABLE, weatherIcon, withUnit } from "../../src/lib/weather.ts";
 
 const source = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -28,6 +28,21 @@ const BACKEND_FORECAST = {
   missing_project_data: ["Daily Log Book entries (OCR of the Daily Log Book is not available yet)."],
   source: "Open-Meteo.com (CC BY 4.0)",
 };
+
+describe("the current weather's time", () => {
+  it("is shown on a 12-hour clock in Philippine time", () => {
+    assert.equal(clockTime("22:00"), "10:00 PM");
+    assert.equal(clockTime("00:15"), "12:15 AM");
+    assert.equal(clockTime("12:00"), "12:00 PM");
+    assert.equal(clockTime("09:30"), "9:30 AM");
+    assert.equal(clockTime("bad"), "bad");
+    assert.equal(timeZoneLabel("Asia/Manila"), "Philippine time");
+    assert.equal(timeZoneLabel("Asia/Tokyo"), "Asia/Tokyo");
+    const details = source("src/components/ForecastDetails.tsx");
+    assert.match(details, /clockTime\(weather\.current\.time\.slice\(11, 16\)\)/);
+    assert.doesNotMatch(details, /earlier than your clock/);
+  });
+});
 
 describe("weather forecast from the backend (Open-Meteo at the project's coordinates)", () => {
   it("keeps the 7 days, units, current weather and notes the backend sent", () => {

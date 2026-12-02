@@ -1,5 +1,5 @@
 import { formatProjectDate } from "@/lib/project-home";
-import { describeWeatherCode, forecastDayLabel, weatherIcon, withUnit } from "@/lib/weather";
+import { clockTime, describeWeatherCode, forecastDayLabel, timeZoneLabel, weatherIcon, withUnit } from "@/lib/weather";
 import type { ProjectForecast } from "@/lib/weather";
 
 // Current weather and the 7-day forecast from the backend (Open-Meteo or MET Norway), shown the same way
@@ -20,7 +20,7 @@ export default function ForecastDetails({ weather }: { weather: ProjectForecast 
             {weather.current.wind_speed !== null && <div><dt>Wind</dt><dd>{withUnit(weather.current.wind_speed, weather.units.wind_speed)}</dd></div>}
           </dl>
           <p className="pd-card-note">
-            As of {formatProjectDate(weather.current.time.slice(0, 10))} {weather.current.time.slice(11, 16)}{weather.timezone ? ` (${weather.timezone})` : ""}.
+            As of {formatProjectDate(weather.current.time.slice(0, 10))} {clockTime(weather.current.time.slice(11, 16))}{weather.timezone ? ` (${timeZoneLabel(weather.timezone)})` : ""}
           </p>
         </>
       )}

@@ -136,6 +136,20 @@ export function forecastDayLabel(date: string): string {
   return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 }
 
+/** "22:00" as "10:00 PM"; anything else is returned unchanged. */
+export function clockTime(time: string): string {
+  const match = /^(\d{2}):(\d{2})$/.exec(time);
+  if (!match) return time;
+  const hour = Number(match[1]);
+  if (hour > 23) return time;
+  return `${hour % 12 || 12}:${match[2]} ${hour < 12 ? "AM" : "PM"}`;
+}
+
+/** The forecast's time zone for people: Asia/Manila is Philippine time (UTC+8, the whole country). */
+export function timeZoneLabel(timezone: string): string {
+  return timezone === "Asia/Manila" ? "Philippine time" : timezone;
+}
+
 /** A value with its unit, or "—" when the forecast does not include it. */
 export function withUnit(value: number | null, unit: string, digits = 0): string {
   if (value === null || !Number.isFinite(value)) return "—";
