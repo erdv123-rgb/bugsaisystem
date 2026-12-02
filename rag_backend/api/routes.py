@@ -344,7 +344,7 @@ from rag_backend.services.swa_excel import SwaExcelError, activity_shares, build
 from rag_backend.services.schedule_edit import NO_SCHEDULE_YET, EditedActivity, ScheduleEditError, rebuild as rebuild_schedule
 from rag_backend.services.schedule_import import MAX_IMPORT_BYTES, ImportedTable, ScheduleImportError, file_type_problem, import_schedule_table
 from rag_backend.services.project_alerts import SLIPPAGE_TITLES, SevereWeather, severe_weather, slippage_alert_kind
-from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk, missing_project_data, weather_advisories
+from rag_backend.services.weather_advisory import ScheduledActivity, activities_at_risk, missing_project_data, raining_now, weather_advisories
 from rag_backend.services.weather_cache import DatabaseWeatherStore
 from rag_backend.services.weather_service import MET_NORWAY, CachedForecast, OpenMeteoClient, WeatherUnavailableError
 
@@ -1613,7 +1613,8 @@ async def get_project_weather(
         logger.warning("Weather refresh failed for project %s; showing the forecast fetched at %s", project.id, cached.fetched_at.isoformat())
     forecast = cached.forecast
     show_notes = current_user.role in WEATHER_ADVISORY_ROLES
-    notes = weather_advisories(forecast.daily) if show_notes else []
+    now = raining_now(forecast.current) if show_notes and not cached.stale else None
+    notes = ([now] if now else []) + (weather_advisories(forecast.daily) if show_notes else [])
     activities = await _scheduled_activities(project, db_session) if show_notes else []
     return ProjectWeatherResponse(
         status="ok",

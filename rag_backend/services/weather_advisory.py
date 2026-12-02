@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from rag_backend.services.project_context import MISSING_DATA
-from rag_backend.services.weather_service import DailyForecast
+from rag_backend.services.weather_service import CurrentWeather, DailyForecast
 
 # Thresholds (forecast daily values, except the hourly heavy-rain rule).
 RAIN_PROBABILITY_PERCENT = 70  # rain likely
@@ -28,6 +28,11 @@ RAIN_PROBABILITY_PERCENT = 70  # rain likely
 HEAVY_RAIN_MM_PER_HOUR = 7.5
 HEAVY_RAIN_TITLE = "Heavy rain (PAGASA: 7.5 mm or more in an hour)"
 HEAVY_RAIN_MM = 20.0  # fallback: a wet day for outdoor work (daily total)
+# Rain expected: when the forecast gives no chance of rain (MET Norway at this site), a day whose
+# total is 10 mm or more gets the "rain-likely" note instead.
+RAIN_EXPECTED_MM = 10.0
+# WMO codes of rain falling now (drizzle, rain, freezing rain, showers, thunderstorms).
+RAIN_CODES = frozenset({51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, 95, 96, 99})
 STRONG_WIND_KMH = 40.0  # check crane, lifting and work-at-height limits
 HOT_DAY_C = 35.0  # heat stress and fresh concrete
 THUNDERSTORM_CODES = frozenset({95, 96, 99})
@@ -45,7 +50,7 @@ def missing_project_data(has_activities: bool) -> list[str]:
 @dataclass(frozen=True)
 class WeatherAdvisory:
     date: str
-    kind: str  # "thunderstorm" | "heavy-rain" | "rain-likely" | "strong-wind" | "heat"
+    kind: str  # "raining-now" | "thunderstorm" | "heavy-rain" | "rain-likely" | "strong-wind" | "heat"
     title: str
     detail: str
 
@@ -58,6 +63,23 @@ HEAVY_RAIN_DETAIL = (
     "Consider reviewing concrete pouring, earthworks and other outdoor work, "
     "and whether suitable indoor tasks can be done instead."
 )
+RAIN_LIKELY_DETAIL = "Consider preparing covers for materials and fresh concrete, and planning indoor tasks as an alternative."
+
+
+def raining_now(current: CurrentWeather | None) -> WeatherAdvisory | None:
+    """The "Raining now" note when the current weather is rain (its code, or any precipitation).
+    The caller leaves it out when the forecast is an old one kept after a failed refresh."""
+    if current is None:
+        return None
+    mm = current.precipitation
+    if current.weather_code not in RAIN_CODES and not (mm is not None and mm > 0):
+        return None
+    amount = f" ({mm:g} mm)" if mm else ""
+    return WeatherAdvisory(
+        current.time[:10], "raining-now", f"Raining now{amount}",
+        "Consider covering materials and fresh concrete, and checking whether outdoor work, "
+        "work at height and electrical work can continue safely.",
+    )
 
 
 def _heavy_rain(day: DailyForecast) -> WeatherAdvisory | None:
@@ -95,7 +117,14 @@ def weather_advisories(days: list[DailyForecast]) -> list[WeatherAdvisory]:
         elif chance is not None and chance >= RAIN_PROBABILITY_PERCENT:
             notes.append(WeatherAdvisory(
                 day.date, "rain-likely", f"Rain likely ({chance:g}% chance){_rain_amount(day)}",
-                "Consider preparing covers for materials and fresh concrete, and planning indoor tasks as an alternative.",
+                RAIN_LIKELY_DETAIL,
+            ))
+        elif chance is None and (day.precipitation_sum or 0.0) >= RAIN_EXPECTED_MM:
+            # No chance of rain in the forecast: the day's total is used.
+            notes.append(WeatherAdvisory(
+                day.date, "rain-likely", f"Rain expected{_rain_amount(day)}",
+                f"{RAIN_LIKELY_DETAIL} The forecast gives no chance of rain, so the day's total "
+                f"({RAIN_EXPECTED_MM:g} mm or more) was used.",
             ))
         if day.wind_speed_max is not None and day.wind_speed_max >= STRONG_WIND_KMH:
             notes.append(WeatherAdvisory(

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import LogbookDocument from "@/components/forms/LogbookDocument";
@@ -168,10 +168,13 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
       <div className="lb-review no-print">
         <section className="pd-card lb-scan" aria-label="Original scan">
           <h2>Original scan</h2>
-          {preview === "pdf" && <iframe className="lb-scan-frame" src={scanUrl} title={`Scanned logbook ${logbook.file.filename}`} />}
-          {/* eslint-disable-next-line @next/next/no-img-element -- the stored scan, shown unchanged */}
-          {preview === "image" && <img className="lb-scan-image" src={scanUrl} alt={`Scanned logbook sheet for ${formatProjectDate(logbook.log_date)}`} />}
-          <p className="pd-card-note"><a href={scanUrl} target="_blank" rel="noopener">Open the scan in a new tab</a> ({logbook.file.filename})</p>
+          <ScanPreview
+            url={scanUrl}
+            kind={preview}
+            title={`Scanned logbook ${logbook.file.filename}`}
+            alt={`Scanned logbook sheet for ${formatProjectDate(logbook.log_date)}`}
+            filename={logbook.file.filename}
+          />
         </section>
 
         <section className="pd-card lb-fields" aria-label="Values read from the scan">
@@ -326,6 +329,52 @@ export default function LogbookReview({ projectId, project, logbook, canEdit }: 
           <LogbookDocument extracted={{ project, data }} />
         </div>
       </section>
+    </>
+  );
+}
+
+type ScanState = { kind: "loading" } | { kind: "ready"; src: string } | { kind: "missing"; message: string };
+
+// The stored scan, loaded once through this app's server. When the file is gone (for example a
+// scan uploaded before files were kept in the database), a plain message is shown instead of the
+// server's error text.
+function ScanPreview({ url, kind, title, alt, filename }: { url: string; kind: "pdf" | "image" | "download"; title: string; alt: string; filename: string }) {
+  const [scan, setScan] = useState<ScanState>({ kind: "loading" });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let objectUrl = "";
+    (async () => {
+      try {
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        if (!response.ok) {
+          const message = response.status === 404
+            ? "The scan file is missing. It was likely lost before uploads were kept in the database. Delete this logbook and upload the scan again (only an unverified logbook can be deleted)."
+            : response.status === 401
+              ? "Your session has ended. Sign in again to view the scan."
+              : "The scan could not be loaded. Please try again later.";
+          return setScan({ kind: "missing", message });
+        }
+        objectUrl = URL.createObjectURL(await response.blob());
+        setScan({ kind: "ready", src: objectUrl });
+      } catch {
+        if (!controller.signal.aborted) setScan({ kind: "missing", message: "The scan could not be loaded. Please try again later." });
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url]);
+
+  if (scan.kind === "loading") return <p className="pd-card-note" role="status">Loading the scan…</p>;
+  if (scan.kind === "missing") return <p className="pd-location-error" role="alert">{scan.message}</p>;
+  return (
+    <>
+      {kind === "pdf" && <iframe className="lb-scan-frame" src={scan.src} title={title} />}
+      {/* eslint-disable-next-line @next/next/no-img-element -- the stored scan, shown unchanged */}
+      {kind === "image" && <img className="lb-scan-image" src={scan.src} alt={alt} />}
+      <p className="pd-card-note"><a href={url} target="_blank" rel="noopener">Open the scan in a new tab</a> ({filename})</p>
     </>
   );
 }

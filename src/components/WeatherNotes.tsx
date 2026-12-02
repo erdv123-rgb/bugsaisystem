@@ -9,7 +9,7 @@ import type { ActivityAtRisk, WeatherAdvisory } from "@/lib/weather";
 type Props = { advisories: WeatherAdvisory[]; activities: ActivityAtRisk[]; hasSchedule: boolean };
 
 // The card's colour follows the day's most serious note.
-const SEVERITY = ["thunderstorm", "heavy-rain", "strong-wind", "rain-likely", "heat"];
+const SEVERITY = ["thunderstorm", "heavy-rain", "raining-now", "strong-wind", "rain-likely", "heat"];
 
 export default function WeatherNotes({ advisories, activities, hasSchedule }: Props) {
   const days = [...new Set(advisories.map((note) => note.date))];
@@ -17,7 +17,10 @@ export default function WeatherNotes({ advisories, activities, hasSchedule }: Pr
     <section className="pd-card pd-notes" aria-label="Weather Recommendations">
       <h2>Weather Recommendations</h2>
       {advisories.length === 0 ? (
-        <p className="pd-card-empty">No heavy rain, thunderstorms, strong wind or very hot days in the 7-day forecast.</p>
+        <p className="pd-card-empty">
+          No rain at the site now, and no thunderstorm, heavy rain (7.5 mm or more in an hour), rain likely or expected
+          (10 mm or more in a day), strong wind or very hot day in the 7-day forecast.
+        </p>
       ) : (
         <ul className="pd-notes-list">
           {days.map((day) => {

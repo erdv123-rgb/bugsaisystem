@@ -106,7 +106,7 @@
 .pd-note p { font-size: .85rem; line-height: 1.4; margin: 0; }
 .pd-note p + p { color: var(--muted); margin-top: 4px; }
 .pd-note-thunderstorm, .pd-note-heavy-rain { border-left-color: #a23b1d; }
-.pd-note-rain-likely, .pd-note-strong-wind, .pd-note-heat { border-left-color: #c58a2b; }
+.pd-note-raining-now, .pd-note-rain-likely, .pd-note-strong-wind, .pd-note-heat { border-left-color: #c58a2b; }
 /* One card per day: its notes, then the outdoor or critical activities planned that day. */
 .pd-note-day { color: var(--muted); font-size: .72rem !important; letter-spacing: .04em; text-transform: uppercase; }
 .pd-note-item { margin-top: 6px; }

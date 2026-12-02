@@ -18,11 +18,13 @@ from rag_backend.services.weather_advisory import (
     ScheduledActivity,
     activities_at_risk,
     missing_project_data,
+    raining_now,
     weather_advisories,
     work_setting,
 )
 from rag_backend.services.weather_cache import DatabaseWeatherStore
 from rag_backend.services.weather_service import (
+    CurrentWeather,
     DailyForecast,
     OpenMeteoClient,
     WeatherUnavailableError,
@@ -317,7 +319,9 @@ async def test_a_failed_refresh_shows_the_last_forecast_with_its_time(client, pe
     assert response.status_code == 200, response.text
     stale = response.json()
     assert (stale["stale"], stale["fetched_at"], stale["provider"]) == (True, "2026-11-30T02:05:00Z", "open-meteo")
-    assert stale["daily"] == fresh["daily"] and stale["advisories"] == fresh["advisories"]
+    # The same forecast notes; "Raining now" only from a fresh forecast, since the old one's current weather is past.
+    assert any(note["kind"] == "raining-now" for note in fresh["advisories"])
+    assert stale["daily"] == fresh["daily"] and stale["advisories"] == [note for note in fresh["advisories"] if note["kind"] != "raining-now"]
     # The first fetch, then the failed refresh: Open-Meteo's 429 (not retried) and MET Norway.
     assert hosts(recorder) == ["api.open-meteo.com", "api.open-meteo.com", "api.met.no"]
 
@@ -786,6 +790,33 @@ def test_heavy_rain_falls_back_to_daily_total_without_hourly_data() -> None:
     assert weather_advisories([day(precipitation_sum=19.9)]) == []
     # Hourly values for only some working hours, none of them 7.5 mm: the daily rule still applies.
     assert [n.kind for n in weather_advisories([day(precipitation_sum=25.0, work_hours_max_precipitation=3.0)])] == ["heavy-rain"]
+
+
+def test_rain_expected_from_daily_total_when_no_chance_is_given() -> None:
+    hourly = dict(work_hours_complete=True, work_hours_max_precipitation=3.0, precipitation_probability_max=None)
+    (note,) = weather_advisories([day(precipitation_sum=24.5, **hourly)])  # MET Norway: no chance of rain
+    assert note.kind == "rain-likely" and note.title == "Rain expected (24.5 mm forecast)"
+    assert note.detail.startswith("Consider") and "10 mm" in note.detail
+    assert [n.kind for n in weather_advisories([day(precipitation_sum=10.0, **hourly)])] == ["rain-likely"]
+    assert weather_advisories([day(precipitation_sum=9.9, **hourly)]) == []
+    # With a chance of rain given, only the chance decides "rain likely".
+    assert weather_advisories([day(precipitation_sum=15.0, precipitation_probability_max=40.0, work_hours_complete=True, work_hours_max_precipitation=3.0)]) == []
+    # Heavy rain still takes its place.
+    assert [n.kind for n in weather_advisories([day(precipitation_sum=24.5, **{**hourly, "work_hours_max_precipitation": 8.0})])] == ["heavy-rain"]
+
+
+def test_raining_now_follows_the_current_weather() -> None:
+    def current(code: int | None, mm: float | None) -> CurrentWeather:
+        return CurrentWeather(time="2026-12-02T20:00", temperature=24.0, weather_code=code, relative_humidity=99.0, precipitation=mm, wind_speed=13.0)
+
+    note = raining_now(current(65, 1.9))
+    assert note is not None and note.kind == "raining-now" and note.date == "2026-12-02"
+    assert note.title == "Raining now (1.9 mm)" and note.detail.startswith("Consider")
+    assert raining_now(current(3, 0.4)) is not None  # rain measured, whatever the code
+    assert raining_now(current(80, None)).title == "Raining now"  # type: ignore[union-attr]
+    assert raining_now(current(3, 0.0)) is None
+    assert raining_now(current(None, None)) is None
+    assert raining_now(None) is None
 
 
 def test_heavy_rain_from_an_open_meteo_answer() -> None:

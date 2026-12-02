@@ -194,8 +194,11 @@ describe("pages and server routes", () => {
 
   it("shows the scan beside the fields, the official form, and blocks Verify until reviewed", () => {
     const review = source("src/components/LogbookReview.tsx");
-    assert.match(review, /<iframe className="lb-scan-frame" src=\{scanUrl\}/);
-    assert.match(review, /<img className="lb-scan-image" src=\{scanUrl\}/);
+    assert.match(review, /<ScanPreview\s+url=\{scanUrl\}/);
+    assert.match(review, /<iframe className="lb-scan-frame" src=\{scan\.src\}/);
+    assert.match(review, /<img className="lb-scan-image" src=\{scan\.src\}/);
+    // A missing scan shows a plain message, not the server's JSON.
+    assert.match(review, /response\.status === 404\s*\?\s*"The scan file is missing\./);
     assert.match(review, /<LogbookDocument extracted=\{\{ project, data \}\} \/>/);
     assert.match(review, /disabled=\{busy !== "" \|\| pending\.length > 0\}/);
     assert.match(review, /Confirm as read/);
